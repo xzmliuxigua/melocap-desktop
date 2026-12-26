@@ -52,6 +52,9 @@ Name: "{autoprograms}\西瓜录制 MeloCap"; Filename: "{app}\MeloCap.exe"; Work
 Name: "{autoprograms}\卸载 西瓜录制 MeloCap"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\西瓜录制 MeloCap"; Filename: "{app}\MeloCap.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "MeloCap"; Flags: uninsdeletevalue dontcreatekey
+
 [Run]
 Filename: "{app}\MeloCap.exe"; Description: "立即启动 西瓜录制 MeloCap"; Flags: nowait postinstall skipifsilent
 

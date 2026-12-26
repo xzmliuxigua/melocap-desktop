@@ -24,6 +24,48 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 import java.security.SecureRandom
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 斗鱼靓号/短号/字母别名 -> 真实数字 `room_id` 进程级缓存。
+ * 供导入、开播检测、取流及弹幕连接共享，避免重复请求移动端落地页。
+ */
+internal object DouyuRoomAliasCache {
+    private const val NEGATIVE_TTL_MILLIS = 10 * 60 * 1000L
+    private val map = ConcurrentHashMap<String, String>()
+    private val negativeUntil = ConcurrentHashMap<String, Long>()
+
+    fun get(alias: String): String? = map[alias.trim().lowercase()]
+
+    fun put(alias: String, realRoomId: String) {
+        val key = alias.trim().lowercase()
+        val value = realRoomId.trim()
+        if (key.isNotEmpty() && value.isNotEmpty()) {
+            map[key] = value
+            negativeUntil.remove(key)
+        }
+    }
+
+    fun isRecentlyUnresolvable(alias: String, nowMillis: Long = System.currentTimeMillis()): Boolean {
+        val key = alias.trim().lowercase()
+        val until = negativeUntil[key] ?: return false
+        if (nowMillis < until) return true
+        negativeUntil.remove(key, until)
+        return false
+    }
+
+    fun markUnresolvable(alias: String, nowMillis: Long = System.currentTimeMillis()) {
+        val key = alias.trim().lowercase()
+        if (key.isNotEmpty() && !map.containsKey(key)) {
+            negativeUntil[key] = nowMillis + NEGATIVE_TTL_MILLIS
+        }
+    }
+
+    fun clear() {
+        map.clear()
+        negativeUntil.clear()
+    }
+}
 
 /**
  * 斗鱼直播取流。
@@ -38,12 +80,68 @@ class DouyuPlatform(
     override val qualityOptions: List<QualityOption> =
         listOf(QualityOption(QUALITY_AUTO, "自动（最高可用）")) + DOUYU_QUALITY_LADDER
 
-    override suspend fun normalizeRoomId(input: String): String? = normalizeDouyuRoomId(input)
+    override suspend fun normalizeRoomId(input: String): String? = withContext(Dispatchers.IO) {
+        val ref = parseDouyuInputRef(input) ?: return@withContext null
+        DouyuRoomAliasCache.get(ref.candidate)?.let { return@withContext it }
+
+        if (ref.isNumeric) {
+            try {
+                val text = getText(betardUrl(ref.candidate))
+                val info = parseRoomInfo(text)
+                if (info != null) {
+                    if (info.roomId != ref.candidate) {
+                        DouyuRoomAliasCache.put(ref.candidate, info.roomId)
+                    }
+                    return@withContext info.roomId
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: HttpStatusException) {
+                if (e.code != 404) {
+                    AppLog.w(TAG, "规范化斗鱼房间号 ${ref.candidate} 查询 betard HTTP ${e.code}，尝试反查真实房间号")
+                    val resolved = resolveRealRoomIdFromPage(ref.candidate, allowNegativeCache = false)
+                    if (resolved != null) {
+                        DouyuRoomAliasCache.put(ref.candidate, resolved)
+                        return@withContext resolved
+                    }
+                    // 非 404（如 429/502/503）属于瞬态服务异常，保留合法数字输入避免阻断添加
+                    return@withContext ref.candidate
+                }
+            } catch (e: IOException) {
+                // 断网/临时波动时先尝试页面反查，仍失败则保留数字输入避免阻断离线添加
+                AppLog.w(TAG, "规范化斗鱼房间号 ${ref.candidate} 网络异常：${e.message}")
+                val resolved = resolveRealRoomIdFromPage(ref.candidate, allowNegativeCache = false)
+                if (resolved != null) {
+                    DouyuRoomAliasCache.put(ref.candidate, resolved)
+                    return@withContext resolved
+                }
+                return@withContext ref.candidate
+            }
+
+            // betard 返回非 JSON（靓号常见 1.5KB XHTML 错误页）或 error!=0 时，从移动端/桌面页反查真实 room_id
+            val resolved = resolveRealRoomIdFromPage(ref.candidate, allowNegativeCache = false)
+            if (resolved != null) {
+                DouyuRoomAliasCache.put(ref.candidate, resolved)
+                AppLog.i(TAG, "斗鱼靓号 ${ref.candidate} 已反查真实房间号：$resolved")
+                return@withContext resolved
+            }
+            return@withContext null
+        }
+
+        // 字母靓号（如 douyu.com/yjj）必须反查到真实数字 room_id
+        val resolved = resolveRealRoomIdFromPage(ref.candidate, allowNegativeCache = false)
+        if (resolved != null) {
+            DouyuRoomAliasCache.put(ref.candidate, resolved)
+            AppLog.i(TAG, "斗鱼字母靓号 ${ref.candidate} 已反查真实房间号：$resolved")
+            return@withContext resolved
+        }
+        null
+    }
 
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
+        val effectiveId = DouyuRoomAliasCache.get(roomId) ?: roomId
         try {
-            val text = getText(betardUrl(roomId))
-            val info = parseRoomInfo(text)
+            val (text, info) = fetchBetardOrHeal(originalId = roomId, effectiveId = effectiveId)
             when {
                 info != null -> if (info.isLiving) LiveState.Living() else LiveState.Offline
                 !text.trimStart().startsWith("{") ->
@@ -73,6 +171,7 @@ class DouyuPlatform(
 
     override suspend fun resolveStream(roomId: String, quality: Int?): StreamInfo =
         withContext(Dispatchers.IO) {
+            var effectiveId = DouyuRoomAliasCache.get(roomId) ?: roomId
             val cookie = cookieHeader()
             val did = extractDouyuDid(cookie) ?: processDid
             val requestedRate = quality?.takeIf { it >= 0 } ?: 0
@@ -84,19 +183,18 @@ class DouyuPlatform(
             val enc = parseEncryption(encText)
                 ?: throw IOException("getEncryption 响应解析失败（前 120 字符）：${encText.take(120)}")
 
-            // ── ② 签名 ──────────────────────────────────────────────────────
-            val auth = douyuAuth(
+            // ── ② 签名 & ③ getH5PlayV1（若旧配置存了靓号返回 -3 房间不存在，自愈反查真实房号重试一次） ──
+            var auth = douyuAuth(
                 randStr = enc.randStr,
                 key = enc.key,
                 encTime = enc.encTime,
                 isSpecial = enc.isSpecial,
-                rid = roomId,
+                rid = effectiveId,
                 tt = tt,
             )
 
-            // ── ③ getH5PlayV1 ───────────────────────────────────────────────
-            val firstPlayText = postPlay(
-                roomId = roomId,
+            var firstPlayText = postPlay(
+                roomId = effectiveId,
                 form = buildPlayForm(
                     encData = enc.encData,
                     tt = tt,
@@ -107,12 +205,42 @@ class DouyuPlatform(
                 cookie = cookie,
             )
 
-            val firstStream = when (val result = parsePlayResponse(firstPlayText)) {
-                is DouyuPlayResult.Ok -> result.stream
+            var firstResult = parsePlayResponse(firstPlayText)
+            if (firstResult is DouyuPlayResult.Unavailable && firstResult.reason == "房间不存在") {
+                val healed = resolveRealRoomIdFromPage(roomId)
+                if (healed != null && healed != effectiveId) {
+                    DouyuRoomAliasCache.put(roomId, healed)
+                    AppLog.i(TAG, "取流自愈：斗鱼靓号 $roomId -> 真实房间号 $healed")
+                    effectiveId = healed
+                    auth = douyuAuth(
+                        randStr = enc.randStr,
+                        key = enc.key,
+                        encTime = enc.encTime,
+                        isSpecial = enc.isSpecial,
+                        rid = effectiveId,
+                        tt = tt,
+                    )
+                    firstPlayText = postPlay(
+                        roomId = effectiveId,
+                        form = buildPlayForm(
+                            encData = enc.encData,
+                            tt = tt,
+                            did = did,
+                            auth = auth,
+                            rate = requestedRate,
+                        ),
+                        cookie = cookie,
+                    )
+                    firstResult = parsePlayResponse(firstPlayText)
+                }
+            }
+
+            val firstStream = when (firstResult) {
+                is DouyuPlayResult.Ok -> firstResult.stream
                 is DouyuPlayResult.Unavailable ->
-                    throw StreamNotAvailableException(result.reason)
+                    throw StreamNotAvailableException(firstResult.reason)
                 is DouyuPlayResult.ApiError ->
-                    throw IOException("取流失败 error=${result.error}：${result.reason}")
+                    throw IOException("取流失败 error=${firstResult.error}：${firstResult.reason}")
             }
 
             // ── ④ CDN 避让 scdn：命中 scdn 且有非 scdn 节点时，用同组签名重取一次 ──
@@ -121,7 +249,7 @@ class DouyuPlatform(
                 if (targetCdn != null) {
                     val retried = try {
                         val retryText = postPlay(
-                            roomId = roomId,
+                            roomId = effectiveId,
                             form = buildPlayForm(
                                 encData = enc.encData,
                                 tt = tt,
@@ -220,17 +348,101 @@ class DouyuPlatform(
 
     override suspend fun roomInfo(roomId: String): RoomInfo? = withContext(Dispatchers.IO) {
         try {
-            val info = parseRoomInfo(getText(betardUrl(roomId)))
+            val effectiveId = DouyuRoomAliasCache.get(roomId) ?: roomId
+            val (_, info) = fetchBetardOrHeal(originalId = roomId, effectiveId = effectiveId)
+            if (info == null) return@withContext null
             RoomInfo(
-                title = info?.roomName,
-                anchorName = info?.nickname,
-                avatarUrl = info?.avatarUrl,
+                title = info.roomName,
+                anchorName = info.nickname,
+                avatarUrl = info.avatarUrl,
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
         }
+    }
+
+    /**
+     * 查询 `betard` 并在命中靓号 HTML 错误页或无效房间时自动通过移动端/桌面页反查真实 `room_id` 重试一次。
+     */
+    private fun fetchBetardOrHeal(originalId: String, effectiveId: String): Pair<String, DouyuRoomInfo?> {
+        val text = try {
+            getText(betardUrl(effectiveId))
+        } catch (e: HttpStatusException) {
+            if (e.code == 404) {
+                val healed = resolveRealRoomIdFromPage(originalId)
+                if (healed != null && healed != effectiveId) {
+                    DouyuRoomAliasCache.put(originalId, healed)
+                    AppLog.i(TAG, "检测到斗鱼靓号房间 $originalId（betard 404），已自愈反查真实房间号：$healed")
+                    val retriedText = getText(betardUrl(healed))
+                    return retriedText to parseRoomInfo(retriedText)
+                }
+            }
+            throw e
+        }
+        val info = parseRoomInfo(text)
+        if (info != null) {
+            if (info.roomId != originalId) {
+                DouyuRoomAliasCache.put(originalId, info.roomId)
+            }
+            return text to info
+        }
+        val healed = resolveRealRoomIdFromPage(originalId)
+        if (healed != null && healed != effectiveId) {
+            DouyuRoomAliasCache.put(originalId, healed)
+            AppLog.i(TAG, "检测到斗鱼靓号/别名房间 $originalId，已自愈反查真实房间号：$healed")
+            val retriedText = getText(betardUrl(healed))
+            return retriedText to parseRoomInfo(retriedText)
+        }
+        return text to null
+    }
+
+    /**
+     * 先查 `m.douyu.com/<alias>`（返回轻量化内联 `roomInfo.rid`），失败再回退 `www.douyu.com/<alias>`。
+     * 对 `alias` 严格白名单校验，防止异常历史配置拼接非法路径，并对无效房号做短时负缓存避免轮询放大。
+     */
+    internal fun resolveRealRoomIdFromPage(
+        alias: String,
+        allowNegativeCache: Boolean = true,
+    ): String? {
+        val clean = alias.trim()
+        if (!SAFE_ALIAS_REGEX.matches(clean)) return null
+        if (allowNegativeCache && DouyuRoomAliasCache.isRecentlyUnresolvable(clean)) return null
+
+        val mobileHtml = try {
+            get(
+                url = "$DOUYU_MOBILE_BASE/$clean",
+                userAgent = DOUYU_MOBILE_UA,
+                referer = DOUYU_MOBILE_REFERER,
+            ).first
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "反查斗鱼移动端页面 m.douyu.com/$clean 失败：${e.message}")
+            null
+        }
+        if (mobileHtml != null) {
+            parseDouyuRealRoomIdFromHtml(mobileHtml)?.let { return it }
+        }
+
+        val webHtml = try {
+            get(
+                url = "$DOUYU_WEB_BASE/$clean",
+                userAgent = DOUYU_UA,
+                referer = DOUYU_REFERER,
+            ).first
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "反查斗鱼桌面页面 www.douyu.com/$clean 失败：${e.message}")
+            null
+        }
+        val resolved = webHtml?.let(::parseDouyuRealRoomIdFromHtml)
+        if (resolved == null && allowNegativeCache) {
+            DouyuRoomAliasCache.markUnresolvable(clean)
+        }
+        return resolved
     }
 
     private fun cookieHeader(): String? =
@@ -278,11 +490,16 @@ class DouyuPlatform(
         }
     }
 
-    private fun get(url: String, cookie: String? = null): Pair<String, Headers> {
+    private fun get(
+        url: String,
+        cookie: String? = null,
+        userAgent: String = DOUYU_UA,
+        referer: String = DOUYU_REFERER,
+    ): Pair<String, Headers> {
         val builder = Request.Builder()
             .url(url)
-            .header("User-Agent", DOUYU_UA)
-            .header("Referer", DOUYU_REFERER)
+            .header("User-Agent", userAgent)
+            .header("Referer", referer)
         if (cookie != null) builder.header("Cookie", cookie)
 
         client.newCall(builder.build()).execute().use { response ->
@@ -309,6 +526,7 @@ class DouyuPlatform(
 
     private companion object {
         const val TAG = "Douyu"
+        val SAFE_ALIAS_REGEX = Regex("""^[A-Za-z0-9_-]{1,64}$""")
     }
 }
 

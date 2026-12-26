@@ -7,10 +7,18 @@ import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuUnavailableException
 import com.liverec.desktop.danmaku.runDanmakuReconnectLoop
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.douyu.DOUYU_MOBILE_BASE
+import com.liverec.desktop.platform.douyu.DOUYU_MOBILE_REFERER
+import com.liverec.desktop.platform.douyu.DOUYU_MOBILE_UA
+import com.liverec.desktop.platform.douyu.DOUYU_REFERER
 import com.liverec.desktop.platform.douyu.DOUYU_UA
 import com.liverec.desktop.platform.douyu.DOUYU_WEB_BASE
+import com.liverec.desktop.platform.douyu.DouyuPlatform
+import com.liverec.desktop.platform.douyu.DouyuRoomAliasCache
 import com.liverec.desktop.platform.douyu.normalizeDouyuRoomId
+import com.liverec.desktop.platform.douyu.parseDouyuRealRoomIdFromHtml
 import com.liverec.desktop.platform.douyu.parseRoomInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -45,10 +53,19 @@ class DouyuDanmaku(
     private var activeCall: Call? = null
 
     override suspend fun run(roomId: String, onItem: (DanmakuItem) -> Unit) {
-        val rid = normalizeDouyuRoomId(roomId) ?: run {
-            AppLog.e(TAG, "弹幕无法连接，放弃：认不出斗鱼房间号「$roomId」")
-            return
-        }
+        val rid = DouyuRoomAliasCache.get(roomId)
+            ?: normalizeDouyuRoomId(roomId)
+            ?: try {
+                DouyuPlatform().normalizeRoomId(roomId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            ?: run {
+                AppLog.e(TAG, "弹幕无法连接，放弃：认不出斗鱼房间号「$roomId」")
+                return
+            }
 
         var attempt = 0
         runDanmakuReconnectLoop(
@@ -56,7 +73,8 @@ class DouyuDanmaku(
             isStopped = { stopped },
         ) {
             val curAttempt = attempt++
-            val delivered = connectOnce(rid, onItem, curAttempt)
+            val effectiveRid = DouyuRoomAliasCache.get(roomId) ?: DouyuRoomAliasCache.get(rid) ?: rid
+            val delivered = connectOnce(effectiveRid, onItem, curAttempt)
             if (delivered > 0) attempt = 0
             delivered
         }
@@ -73,10 +91,10 @@ class DouyuDanmaku(
         onItem: (DanmakuItem) -> Unit,
         attempt: Int,
     ): Int = withContext(Dispatchers.IO) {
-        verifyRoom(roomId)
+        val verifiedRoomId = verifyRoom(roomId)
 
         val host = DouyuProtocol.host(attempt)
-        AppLog.i(TAG, "弹幕连接 $host:${DouyuProtocol.PORT}（房间 $roomId）")
+        AppLog.i(TAG, "弹幕连接 $host:${DouyuProtocol.PORT}（房间 $verifiedRoomId）")
 
         val socket = Socket()
         activeSocket = socket
@@ -86,7 +104,7 @@ class DouyuDanmaku(
         try {
             socket.tcpNoDelay = true
             socket.connect(InetSocketAddress(host, DouyuProtocol.PORT), DouyuProtocol.CONNECT_TIMEOUT_MILLIS)
-            Session(socket, roomId, onItem).readLoop()
+            Session(socket, verifiedRoomId, onItem).readLoop()
         } finally {
             cancelHandle?.dispose()
             activeSocket = null
@@ -94,41 +112,105 @@ class DouyuDanmaku(
         }
     }
 
-    private suspend fun verifyRoom(roomId: String) {
+    private suspend fun executeCancellableGet(
+        url: String,
+        userAgent: String = DOUYU_UA,
+        referer: String = DOUYU_REFERER,
+    ): Pair<Int, String> {
         val request = Request.Builder()
-            .url("$DOUYU_WEB_BASE/betard/$roomId")
-            .header("User-Agent", DOUYU_UA)
+            .url(url)
+            .header("User-Agent", userAgent)
+            .header("Referer", referer)
             .build()
 
         val call = Http.client.newCall(request)
         activeCall = call
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
-        val text = try {
+        return try {
             call.execute().use { response ->
-                if (!response.isSuccessful) throw IOException("HTTP ${response.code} @ betard/$roomId")
-                response.body?.string().orEmpty()
+                response.code to response.body?.string().orEmpty()
             }
         } finally {
             cancelHandle?.dispose()
             if (activeCall === call) activeCall = null
         }
+    }
 
-        val info = parseRoomInfo(text)
+    private suspend fun healRoomIdCancellable(alias: String): String? {
+        val clean = alias.trim()
+        if (!clean.matches(Regex("""^[A-Za-z0-9_-]{1,64}$"""))) return null
+        if (DouyuRoomAliasCache.isRecentlyUnresolvable(clean)) return null
+        val mobile = try {
+            executeCancellableGet(
+                url = "$DOUYU_MOBILE_BASE/$clean",
+                userAgent = DOUYU_MOBILE_UA,
+                referer = DOUYU_MOBILE_REFERER,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (mobile != null && mobile.first in 200..299) {
+            parseDouyuRealRoomIdFromHtml(mobile.second)?.let { return it }
+        }
+        val web = try {
+            executeCancellableGet(
+                url = "$DOUYU_WEB_BASE/$clean",
+                userAgent = DOUYU_UA,
+                referer = DOUYU_REFERER,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        val resolved = if (web != null && web.first in 200..299) parseDouyuRealRoomIdFromHtml(web.second) else null
+        if (resolved == null) DouyuRoomAliasCache.markUnresolvable(clean)
+        return resolved
+    }
+
+    private suspend fun verifyRoom(roomId: String): String {
+        var targetId = DouyuRoomAliasCache.get(roomId) ?: roomId
+        var (statusCode, text) = executeCancellableGet("$DOUYU_WEB_BASE/betard/$targetId")
+        var info = if (statusCode in 200..299) parseRoomInfo(text) else null
+
+        if (info == null && (statusCode == 404 || statusCode in 200..299)) {
+            val healed = healRoomIdCancellable(roomId)
+            if (healed != null && healed != targetId) {
+                DouyuRoomAliasCache.put(roomId, healed)
+                AppLog.i(TAG, "斗鱼弹幕自愈：靓号 $roomId -> 真实房间号 $healed")
+                targetId = healed
+                val retried = executeCancellableGet("$DOUYU_WEB_BASE/betard/$targetId")
+                statusCode = retried.first
+                text = retried.second
+                info = if (statusCode in 200..299) parseRoomInfo(text) else null
+            }
+        }
+
+        if (statusCode !in 200..299) {
+            if (statusCode == 404) {
+                throw DanmakuUnavailableException("房间 $targetId 不存在（HTTP 404）")
+            }
+            throw IOException("HTTP $statusCode @ betard/$targetId")
+        }
+
         if (info == null) {
             val trimmed = text.trimStart()
             if (!trimmed.startsWith("{")) {
-                throw IOException("betard/$roomId 响应非 JSON，可能被拦截（响应 ${text.length} 字节）")
+                throw IOException("betard/$targetId 响应非 JSON，可能被拦截（响应 ${text.length} 字节）")
             }
             val errorCode = runCatching { JSONObject(trimmed).optInt("error", 0) }.getOrDefault(0)
             if (errorCode == 0) {
-                throw IOException("betard/$roomId 缺少房间数据（响应 ${text.length} 字节）")
+                throw IOException("betard/$targetId 缺少房间数据（响应 ${text.length} 字节）")
             }
             throw DanmakuUnavailableException(
-                "房间 $roomId 不存在（betard error=$errorCode，响应 ${text.length} 字节）",
+                "房间 $targetId 不存在（betard error=$errorCode，响应 ${text.length} 字节）",
             )
         }
 
-        if (!info.isLiving) AppLog.w(TAG, "房间 $roomId 当前没在播（show_status=${info.showStatus}），照样连")
+        if (!info.isLiving) AppLog.w(TAG, "房间 ${info.roomId} 当前没在播（show_status=${info.showStatus}），照样连")
+        return info.roomId
     }
 
     private inner class Session(

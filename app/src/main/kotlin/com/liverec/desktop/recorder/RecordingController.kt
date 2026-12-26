@@ -504,8 +504,42 @@ object RecordingController {
                 )
             }
 
+            val currentConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()
+            val dirTemplate = currentConfig?.sessionDirNameTemplate
+                ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE
+            var roomTitleForDir = meta.roomTitle?.takeIf { it.isNotBlank() }
+            if (roomTitleForDir == null && com.liverec.desktop.core.FileNamingTemplate.usesTitleToken(dirTemplate)) {
+                val fetchedInfo = try {
+                    live.roomInfo(roomId)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (fetchedInfo != null) {
+                    RoomDirectory.remember(directoryKey, fetchedInfo)
+                }
+                roomTitleForDir = fetchedInfo?.title?.takeIf { it.isNotBlank() }
+                    ?: RoomDirectory.titleOf(directoryKey)?.takeIf { it.isNotBlank() }
+                if (roomTitleForDir != null) {
+                    meta = meta.copy(roomTitle = roomTitleForDir)
+                }
+            }
+            val qualityLabelForDir = if (quality == QUALITY_AUTO) {
+                "自动"
+            } else {
+                live.qualityOptions.firstOrNull { it.code == quality }?.label
+            }
+
             mutate(key, recordingId) { it.copy(message = "正在取流…", anchorName = anchorName ?: it.anchorName) }
-            val dir = RecordingStorage.newSessionDir(platform, roomId, streamerName = anchorName)
+            val dir = RecordingStorage.newSessionDir(
+                platform = platform,
+                roomId = roomId,
+                streamerName = anchorName,
+                roomTitle = roomTitleForDir,
+                qualityLabel = qualityLabelForDir,
+                nameTemplate = dirTemplate,
+            )
             sessionDir = dir
             AppLog.i(TAG, "会话目录 ${dir.absolutePath}")
 

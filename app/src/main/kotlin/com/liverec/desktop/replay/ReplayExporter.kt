@@ -205,6 +205,8 @@ object ReplayExporter {
                     replayPeakBurstCount = metadata.replayPeakBurstCount,
                     replayHighlightScore = metadata.replayHighlightScore?.takeIf { it.isFinite() },
                 )
+                val sessionDirTemplate = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.sessionDirNameTemplate
+                    ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE
                 val sessionDir = RecordingStorage.importReplaySession(
                     mp4Source = outTmp,
                     meta = meta,
@@ -214,6 +216,7 @@ object ReplayExporter {
                     rootDir = recordingsRoot,
                     zone = zone,
                     initialMarkers = autoMarkers,
+                    nameTemplate = sessionDirTemplate,
                 ) ?: throw IOException("即时回放已转封装，但归档到录播媒体库失败")
                 val archivedFile = RecordingStorage.mp4In(sessionDir)
                 ReplayExportOutcome(

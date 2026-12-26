@@ -36,6 +36,7 @@ internal object ConfigTransfer {
                 remove("recordingRootPath")
                 remove("ffmpegPath")
                 remove("customPlayerPath")
+                remove("autoStartOnBoot")
                 // 全局热键、纯内存缓冲策略、媒体库排序与剪辑工作台布局仅保存在本机，不随跨端配置传播。
                 remove("replayHotkeyEnabled")
                 remove("replayHotkey")
@@ -233,6 +234,16 @@ internal object ConfigTransfer {
                 )
             } else local.replayCleanup,
             // 媒体库卡片排序与剪辑工作台布局属于本机视图习惯，导入配置时保留本地设置。
+            sessionDirNameTemplate = if (raw.has("sessionDirNameTemplate") && !raw.isNull("sessionDirNameTemplate")) {
+                decoded.sessionDirNameTemplate
+            } else {
+                local.sessionDirNameTemplate
+            },
+            exportFileNameTemplate = if (raw.has("exportFileNameTemplate") && !raw.isNull("exportFileNameTemplate")) {
+                decoded.exportFileNameTemplate
+            } else {
+                local.exportFileNameTemplate
+            },
             libraryRoomOrder = local.libraryRoomOrder,
             clipEditorLayout = local.clipEditorLayout,
         ).sanitized()

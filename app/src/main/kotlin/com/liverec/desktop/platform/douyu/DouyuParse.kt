@@ -10,7 +10,9 @@ import java.security.MessageDigest
 // ───────────────────────── 常量 ─────────────────────────
 
 internal const val DOUYU_WEB_BASE = "https://www.douyu.com"
+internal const val DOUYU_MOBILE_BASE = "https://m.douyu.com"
 internal const val DOUYU_REFERER = "$DOUYU_WEB_BASE/"
+internal const val DOUYU_MOBILE_REFERER = "$DOUYU_MOBILE_BASE/"
 
 internal const val DOUYU_ENCRYPTION_PATH = "/wgapi/livenc/liveweb/websec/getEncryption"
 internal const val DOUYU_PLAY_PATH = "/lapi/live/getH5PlayV1"
@@ -18,6 +20,9 @@ internal const val DOUYU_VERIFY_PATH = "/wgapi/livenc/liveweb/follow/list?page=1
 internal const val DOUYU_PLAY_VER = "Douyu_new"
 
 internal const val DOUYU_UA: String = Http.DESKTOP_UA
+internal const val DOUYU_MOBILE_UA: String =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 " +
+        "(KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 internal const val MAX_ENC_TIME = 4096
 
 internal val DOUYU_PREFERRED_CDNS: List<String> = listOf(
@@ -71,23 +76,105 @@ internal fun douyuCdnHeaders(): Map<String, String> = mapOf(
 
 // ───────────────────────── 房间号 ─────────────────────────
 
+internal data class DouyuInputRef(
+    val candidate: String,
+    val isNumeric: Boolean,
+    val fromQueryRid: Boolean = false,
+)
+
 internal fun parseBareRoomId(input: String): String? {
     val text = input.trim()
     return text.takeIf { it.isNotEmpty() && it.all { c -> c in '0'..'9' } }
 }
 
-private val ROOM_URL = Regex(
-    """^(?:https?://)?(?:www\.|m\.)?douyu\.com/(\d+)(?:[/?#].*)?$""",
+private val DOUYU_EMBEDDED_URL = Regex(
+    """(?:https?://)?(?:www\.|m\.|v\.)?douyu\.com(?:/[^\s"'<>()\[\],;!，。！？、）】]*)?""",
     RegexOption.IGNORE_CASE,
 )
+private val QUERY_RID_REGEX = Regex("""(?:[?&])rid=(\d+)(?:[&#]|$)""", RegexOption.IGNORE_CASE)
+private val VANITY_SLUG_REGEX = Regex("""^[A-Za-z0-9_-]{2,32}$""")
+private val RESERVED_DOUYU_SEGMENTS = setOf(
+    "directory", "search", "member", "cms", "video", "show", "topic",
+    "client", "download", "cate", "lapi", "wgapi", "betard", "room",
+    "api", "pages", "activity", "rank", "home", "index", "login",
+)
 
-internal fun parseRoomIdFromUrl(input: String): String? {
+private val MOBILE_ROOMINFO_RID_REGEX = Regex(
+    """"roomInfo"\s*:\s*\{[^{}]{0,400}?"rid"\s*:\s*"?(\d{2,12})"?""",
+)
+private val DOLLAR_ROOM_ID_REGEX = Regex("""\${'$'}ROOM\.room_id\s*=\s*(\d{2,12})""")
+private val JSON_ROOM_ID_REGEX = Regex(""""room_id"\s*:\s*"?(\d{2,12})"?""")
+private val DATA_ROOM_ID_REGEX = Regex("""data-room-id=["'](\d{2,12})["']""", RegexOption.IGNORE_CASE)
+private val BETARD_LINK_RID_REGEX = Regex("""betard/(\d{2,12})""", RegexOption.IGNORE_CASE)
+
+/**
+ * 解析斗鱼直播间输入（兼容纯数字房间号/靓号、PC/移动端链接、`/beta/<id>`、`/room/share/<id>`、
+ * 专题页 `/topic/xxx?rid=<id>`、字母靓号 `/yjj` 以及含链接的分享文案）。
+ */
+internal fun parseDouyuInputRef(input: String): DouyuInputRef? {
     val text = input.trim()
-    return ROOM_URL.matchEntire(text)?.groupValues?.get(1)
+    if (text.isEmpty()) return null
+    parseBareRoomId(text)?.let { return DouyuInputRef(candidate = it, isNumeric = true) }
+
+    val urlMatch = DOUYU_EMBEDDED_URL.find(text)?.value ?: return null
+    val queryRid = QUERY_RID_REGEX.find(urlMatch)?.groupValues?.get(1)
+    if (!queryRid.isNullOrEmpty()) {
+        return DouyuInputRef(candidate = queryRid, isNumeric = true, fromQueryRid = true)
+    }
+
+    val afterHost = urlMatch
+        .substringAfter("douyu.com", missingDelimiterValue = "")
+        .substringBefore('#')
+        .substringBefore('?')
+        .trim('/')
+    if (afterHost.isEmpty()) return null
+
+    val segments = afterHost.split('/').filter { it.isNotEmpty() }
+    if (segments.isEmpty()) return null
+
+    val rawCandidate = when {
+        segments[0].equals("beta", ignoreCase = true) -> segments.getOrNull(1)
+        segments[0].equals("room", ignoreCase = true) && segments.getOrNull(1).equals("share", ignoreCase = true) ->
+            segments.getOrNull(2)
+        segments[0].equals("topic", ignoreCase = true) -> null
+        else -> segments[0]
+    }?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+
+    if (rawCandidate.all { it in '0'..'9' }) {
+        return DouyuInputRef(candidate = rawCandidate, isNumeric = true)
+    }
+    val lower = rawCandidate.lowercase()
+    if (lower in RESERVED_DOUYU_SEGMENTS || lower.startsWith("g_")) return null
+    if (!VANITY_SLUG_REGEX.matches(rawCandidate)) return null
+    return DouyuInputRef(candidate = rawCandidate, isNumeric = false)
 }
+
+internal fun parseRoomIdFromUrl(input: String): String? =
+    parseDouyuInputRef(input)?.takeIf { it.isNumeric }?.candidate
 
 internal fun normalizeDouyuRoomId(input: String): String? =
     parseBareRoomId(input) ?: parseRoomIdFromUrl(input)
+
+/**
+ * 从斗鱼移动端或桌面端房间页 HTML 中反查真实数字 `room_id`（用于靓号如 `/6657` -> `6979222` 或字母靓号）。
+ */
+internal fun parseDouyuRealRoomIdFromHtml(html: String): String? {
+    if (html.isBlank()) return null
+    val candidates = listOf(
+        MOBILE_ROOMINFO_RID_REGEX,
+        DOLLAR_ROOM_ID_REGEX,
+        JSON_ROOM_ID_REGEX,
+        DATA_ROOM_ID_REGEX,
+        BETARD_LINK_RID_REGEX,
+    )
+    for (regex in candidates) {
+        val id = regex.find(html)?.groupValues?.get(1)?.trim()
+        if (!id.isNullOrEmpty() && id != "0" && id.all { it in '0'..'9' }) {
+            return id
+        }
+    }
+    return null
+}
 
 // ───────────────────────── 状态查询 ─────────────────────────
 
@@ -100,8 +187,10 @@ internal data class DouyuRoomInfo(
     val categoryName: String?,
     val qualityTypes: List<Int>,
     val avatarUrl: String? = null,
+    val videoLoop: Int = 0,
 ) {
-    val isLiving: Boolean get() = showStatus == 1
+    /** 仅当 `show_status == 1` 且非视频轮播（`videoLoop != 1`）时视为真实开播。 */
+    val isLiving: Boolean get() = showStatus == 1 && videoLoop != 1
 }
 
 internal fun parseDouyuAvatarUrl(room: JSONObject): String? {
@@ -135,6 +224,7 @@ internal fun parseRoomInfo(text: String): DouyuRoomInfo? {
         qualityTypes = room.optJSONArray("multirates").mapObjects { it.optInt("type", -1) }
             .filter { it >= 0 },
         avatarUrl = parseDouyuAvatarUrl(room),
+        videoLoop = room.optInt("videoLoop", 0),
     )
 }
 

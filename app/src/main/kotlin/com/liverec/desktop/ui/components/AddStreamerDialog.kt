@@ -157,6 +157,17 @@ internal fun StreamerSegmentDurationControl(
     }
 }
 
+private fun detectPlatformFromRoomInput(input: String): PlatformId? = when {
+    input.contains("live.bilibili.com", ignoreCase = true) || input.contains("b23.tv", ignoreCase = true) -> PlatformId.BILIBILI
+    input.contains("douyin.com", ignoreCase = true) || input.contains("iesdouyin.com", ignoreCase = true) -> PlatformId.DOUYIN
+    input.contains("kuaishou.com", ignoreCase = true) -> PlatformId.KUAISHOU
+    input.contains("huya.com", ignoreCase = true) -> PlatformId.HUYA
+    input.contains("douyu.com", ignoreCase = true) -> PlatformId.DOUYU
+    input.contains("xhslink.com", ignoreCase = true) || input.contains("xiaohongshu.com", ignoreCase = true) -> PlatformId.XIAOHONGSHU
+    input.contains("missevan.com", ignoreCase = true) -> PlatformId.MISSEVAN
+    else -> null
+}
+
 @Composable
 fun AddStreamerDialog(
     onDismissRequest: () -> Unit,
@@ -167,17 +178,7 @@ fun AddStreamerDialog(
     val coroutineScope = rememberCoroutineScope()
     val initialGlobal = remember { MonitorHost.currentConfigOrNull() ?: MonitorConfig() }
     var selectedPlatform by remember(initialRoomInput) {
-        mutableStateOf(
-            when {
-                initialRoomInput.contains("douyin.com", ignoreCase = true) -> PlatformId.DOUYIN
-                initialRoomInput.contains("kuaishou.com", ignoreCase = true) -> PlatformId.KUAISHOU
-                initialRoomInput.contains("huya.com", ignoreCase = true) -> PlatformId.HUYA
-                initialRoomInput.contains("douyu.com", ignoreCase = true) -> PlatformId.DOUYU
-                initialRoomInput.contains("xhs", ignoreCase = true) || initialRoomInput.contains("xiaohongshu", ignoreCase = true) -> PlatformId.XIAOHONGSHU
-                initialRoomInput.contains("missevan.com", ignoreCase = true) -> PlatformId.MISSEVAN
-                else -> PlatformId.BILIBILI
-            },
-        )
+        mutableStateOf(detectPlatformFromRoomInput(initialRoomInput) ?: PlatformId.BILIBILI)
     }
     var roomInput by remember(initialRoomInput) { mutableStateOf(initialRoomInput) }
     var displayName by remember { mutableStateOf("") }
@@ -318,6 +319,9 @@ fun AddStreamerDialog(
                     value = roomInput,
                     onValueChange = {
                         roomInput = it
+                        detectPlatformFromRoomInput(it)?.let { detected ->
+                            selectedPlatform = detected
+                        }
                         errorMessage = null
                     },
                     label = ms.dialogRoomInputLabel,

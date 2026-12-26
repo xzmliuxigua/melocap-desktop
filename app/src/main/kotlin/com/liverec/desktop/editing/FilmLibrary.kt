@@ -1,5 +1,6 @@
 package com.liverec.desktop.editing
 
+import com.liverec.desktop.core.FileNamingTemplate
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -61,15 +62,24 @@ private const val STAMP_PATTERN = "yyyyMMdd_HHmmss"
 private const val STAMP_LENGTH = 15
 
 /** `20261007_213045_开场三分钟.mp4`。 */
-fun filmFileName(atMillis: Long, name: String): String = baseNameOf(atMillis, name) + FILM_SUFFIX
+fun filmFileName(
+    atMillis: Long,
+    name: String,
+    fileNameTemplate: String = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+): String = baseNameOf(atMillis, name, fileNameTemplate) + FILM_SUFFIX
 
 /**
  * 下一个可用的成片文件。**同一秒导两次不会互相覆盖。**
  *
  * 返回的是路径、不建文件（调用方写完才 rename 进去，全仓库一个写法）。
  */
-fun nextFilmFile(dir: File, atMillis: Long, name: String): File =
-    uniqueFileIn(dir, baseNameOf(atMillis, name), FILM_SUFFIX)
+fun nextFilmFile(
+    dir: File,
+    atMillis: Long,
+    name: String,
+    fileNameTemplate: String = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+): File =
+    uniqueFileIn(dir, baseNameOf(atMillis, name, fileNameTemplate), FILM_SUFFIX)
 
 /**
  * [dir] 里还没被占用的那个 `base + suffix`（撞了就往 `_2`、`_3` 排）。
@@ -153,8 +163,20 @@ fun listFilms(dir: File): List<FilmEntry> {
 
 // ───────────────────── 内部 ─────────────────────
 
-/** [filmFileName] / [nextFilmFile] / `importedFileName` 三家共用的那一半：`时间戳_洗过的名字`。 */
-internal fun baseNameOf(atMillis: Long, name: String): String {
+/** [filmFileName] / [nextFilmFile] / `importedFileName` 三家共用的那一半：`时间戳_洗过的名字` 或用户自定义模板。 */
+internal fun baseNameOf(
+    atMillis: Long,
+    name: String,
+    fileNameTemplate: String = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+): String {
+    if (fileNameTemplate != FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE) {
+        return FileNamingTemplate.renderExportFileName(
+            template = fileNameTemplate,
+            name = name,
+            anchorName = name,
+            atMillis = atMillis,
+        )
+    }
     // 每次调用新建：`SimpleDateFormat` 不是线程安全的
     val stamp = SimpleDateFormat(STAMP_PATTERN, Locale.US).format(Date(atMillis))
     val clean = cleanFilmName(name)

@@ -198,6 +198,7 @@ internal fun playbackRequestForTarget(target: File, subtitle: String): PlaybackR
 
 fun main(args: Array<String>) {
     val compareUi = "--compare-ui" in args && !ShowcaseWorkspace.enabled
+    val minimizedArg = com.liverec.desktop.core.WindowsAutoStart.hasMinimizedArg(args)
     val windowTitle = when {
         compareUi -> "西瓜录制 MeloCap · 新版对比"
         ShowcaseWorkspace.enabled -> "MeloCap · UI 体验预览"
@@ -225,8 +226,8 @@ fun main(args: Array<String>) {
     // 兜底：任何未捕获异常都进日志，别让窗口凭空消失却查不到原因
     AppLog.installCrashHandler()
 
-    // 1. 单实例互斥锁检测
-    if (!acquireSingleInstanceLock()) {
+    // 1. 单实例互斥锁检测（开机静默启动遇已有实例时直接静默退出，不弹窗打扰）
+    if (!acquireSingleInstanceLock(wakeExisting = !minimizedArg)) {
         System.err.println("西瓜录制 MeloCap 已在运行中，请勿重复启动。")
         return
     }
@@ -238,6 +239,11 @@ fun main(args: Array<String>) {
 
     // 命令行直接播放入口：--play <文件或会话目录>
     val startupPlayback = buildPlaybackRequest(args)
+    val startMinimized = minimizedArg &&
+        startupPlayback == null &&
+        !compareUi &&
+        !ShowcaseWorkspace.enabled &&
+        runCatching { java.awt.SystemTray.isSupported() }.getOrDefault(false)
 
     // 2. 核心后端与凭据存储初始化
     AppLog.i(TAG, "西瓜录制 MeloCap ${AppVersion.display} 正在启动…")
@@ -256,6 +262,11 @@ fun main(args: Array<String>) {
                 replayHotkeyEnabled = false,
             )
         }
+    } else if (!compareUi) {
+        com.liverec.desktop.core.WindowsAutoStart.syncWithConfig(MonitorHost.store.config.value.autoStartOnBoot)
+    }
+    if (startMinimized) {
+        AppLog.i(TAG, "以 --minimized 静默模式启动，已驻留系统托盘")
     }
     com.liverec.desktop.translate.SubtitleKeys.migrateFromLegacyConfig(MonitorHost.config.value)
     com.liverec.desktop.translate.SubtitleGlossary.migrateLegacyPromptIfEmpty(MonitorHost.config.value.subtitleModel.glossaryPrompt)
@@ -316,7 +327,7 @@ fun main(args: Array<String>) {
 
     // 5. 启动 Compose Desktop 应用程序
     application {
-        var isOpen by remember { mutableStateOf(true) }
+        var isOpen by remember { mutableStateOf(!startMinimized) }
         var isExiting by remember { mutableStateOf(false) }
         var bringToFrontNonce by remember { mutableStateOf(0) }
         var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
@@ -647,13 +658,18 @@ fun main(args: Array<String>) {
                 window.minimumSize = java.awt.Dimension(980, 640)
                 // 关闭 Compose 内置的未合批 8dp 边缘缩放器，统一由单帧合并的 WindowEdgeResizeHandles 接管，避免每次原始鼠标移动触发双份 D3D SwapChain 重建
                 (window as? androidx.compose.ui.awt.ComposeWindow)?.undecoratedResizerThickness = androidx.compose.ui.unit.Dp(0f)
-                // 首帧落地后立即把初始 Aligned(Center) 固化为绝对坐标，避免拉伸右/下边时被系统重新居中拽回
-                androidx.compose.runtime.withFrameNanos { }
-                if (windowState.position is WindowPosition.Aligned && window.isShowing) {
-                    windowState.position = WindowPosition(
-                        x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
-                        y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
-                    )
+            }
+            // 窗口首次真正显示后的首帧落地时再将初始 Aligned(Center) 固化为绝对坐标，
+            // 兼容 --minimized 静默启动后再从托盘唤出的场景，避免拉伸右/下边时被系统重新居中拽回。
+            LaunchedEffect(window, isOpen) {
+                if (isOpen && windowState.position is WindowPosition.Aligned) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    if (windowState.position is WindowPosition.Aligned && window.isShowing) {
+                        windowState.position = WindowPosition(
+                            x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
+                            y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
+                        )
+                    }
                 }
             }
             val isDarkTheme = themeMode != "light"
@@ -812,7 +828,7 @@ private fun sendWakeSignal(): Boolean {
 /**
  * 跨进程单实例互斥文件锁与多开唤醒。
  */
-private fun acquireSingleInstanceLock(): Boolean {
+private fun acquireSingleInstanceLock(wakeExisting: Boolean = true): Boolean {
     var raf: RandomAccessFile? = null
     return try {
         val userHome = System.getProperty("user.home") ?: "."
@@ -827,12 +843,14 @@ private fun acquireSingleInstanceLock(): Boolean {
             true
         } else {
             runCatching { raf.close() }
-            // 尝试唤醒已在后台驻留运行的实例
-            val woke = sendWakeSignal()
-            if (woke) {
-                System.out.println("检测到西瓜录制已在运行中，已成功唤醒主窗口至前台。")
-            } else {
-                System.err.println("西瓜录制 MeloCap 进程已在运行，请检查系统托盘或任务管理器。")
+            if (wakeExisting) {
+                // 尝试唤醒已在后台驻留运行的实例
+                val woke = sendWakeSignal()
+                if (woke) {
+                    System.out.println("检测到西瓜录制已在运行中，已成功唤醒主窗口至前台。")
+                } else {
+                    System.err.println("西瓜录制 MeloCap 进程已在运行，请检查系统托盘或任务管理器。")
+                }
             }
             false
         }

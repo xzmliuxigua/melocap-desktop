@@ -1,7 +1,9 @@
 package com.liverec.desktop.export
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.FileNamingTemplate
 import com.liverec.desktop.data.SessionMetaStore
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.recorder.RecordingStorage
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -173,17 +175,19 @@ object ExportLibrary {
     internal fun parseTimestamp(date: String, time: String, zone: TimeZone): Long? {
         if (date.length != 8 || time.length != 6) return null
         if (!date.all { it.isDigit() } || !time.all { it.isDigit() }) return null
+        val year = date.substring(0, 4).toInt()
+        val month = date.substring(4, 6).toInt()
+        val day = date.substring(6, 8).toInt()
+        val hour = time.substring(0, 2).toInt()
+        val minute = time.substring(2, 4).toInt()
+        val second = time.substring(4, 6).toInt()
+        if (year !in 1970..2100 || month !in 1..12 || day !in 1..31) return null
+        if (hour !in 0..23 || minute !in 0..59 || second !in 0..59) return null
         return runCatching {
             val cal = Calendar.getInstance(zone, Locale.ROOT)
+            cal.isLenient = false
             cal.clear()
-            cal.set(
-                date.substring(0, 4).toInt(),
-                date.substring(4, 6).toInt() - 1,
-                date.substring(6, 8).toInt(),
-                time.substring(0, 2).toInt(),
-                time.substring(2, 4).toInt(),
-                time.substring(4, 6).toInt(),
-            )
+            cal.set(year, month - 1, day, hour, minute, second)
             cal.timeInMillis
         }.getOrNull()
     }
@@ -199,6 +203,10 @@ object ExportLibrary {
     fun stampOf(millis: Long, zone: TimeZone = TimeZone.getDefault()): String =
         SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ROOT).apply { this.timeZone = zone }.format(Date(millis))
 
+    private fun currentExportFileNameTemplate(): String =
+        MonitorHost.currentConfigOrNull()?.exportFileNameTemplate
+            ?: FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
+
     /**
      * 把一个切片移到导出目录。返回目标文件，失败返回 null。
      *
@@ -210,14 +218,31 @@ object ExportLibrary {
         anchorName: String,
         rootDir: File = root(),
         zone: TimeZone = TimeZone.getDefault(),
+        fileNameTemplate: String = currentExportFileNameTemplate(),
+        roomId: String? = null,
+        roomTitle: String? = null,
+        platformName: String? = null,
     ): File? {
         if (!source.isFile || source.length() <= 0L) return null
         val safeName = sanitize(anchorName.ifBlank { "未知主播" })
-        val stamp = stampOf(sourceStartedAtMillis, zone)
+        val baseName = if (fileNameTemplate == FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE) {
+            "${stampOf(sourceStartedAtMillis, zone)}_$safeName"
+        } else {
+            FileNamingTemplate.renderExportFileName(
+                template = fileNameTemplate,
+                name = anchorName.ifBlank { "未知主播" },
+                anchorName = anchorName.ifBlank { "未知主播" },
+                roomId = roomId,
+                title = roomTitle,
+                platformName = platformName,
+                atMillis = sourceStartedAtMillis,
+                zone = zone,
+            )
+        }
 
         return runCatching {
             val captions = subtitleFileFor(source).takeUnless { Files.notExists(it.toPath(), LinkOption.NOFOLLOW_LINKS) }
-            val target = moveClipUnique(source, captions, rootDir, "${stamp}_$safeName")
+            val target = moveClipUnique(source, captions, rootDir, baseName)
                 ?: error("同名冲突过多，无法归档")
             AppLog.i(TAG, "切片归档：${source.name} -> ${target.name}")
             notifyPublished(target)
@@ -323,6 +348,7 @@ object ExportLibrary {
         fallbackAnchorName: String? = null,
         rootDir: File = root(),
         zone: TimeZone = TimeZone.getDefault(),
+        fileNameTemplate: String = currentExportFileNameTemplate(),
     ): File? {
         if (!clipFile.isFile || clipFile.length() <= 0L) return null
 
@@ -341,6 +367,10 @@ object ExportLibrary {
             anchorName = anchor,
             rootDir = rootDir,
             zone = zone,
+            fileNameTemplate = fileNameTemplate,
+            roomId = meta.roomId,
+            roomTitle = meta.roomTitle,
+            platformName = meta.platform.displayName,
         )
     }
 
@@ -359,6 +389,7 @@ object ExportLibrary {
         rootDir: File = root(),
         zone: TimeZone = TimeZone.getDefault(),
         nowMillis: Long = System.currentTimeMillis(),
+        fileNameTemplate: String = currentExportFileNameTemplate(),
     ): File? {
         if (!clipFile.isFile || clipFile.length() <= 0L) return null
 
@@ -400,6 +431,7 @@ object ExportLibrary {
             anchorName = anchorName,
             rootDir = rootDir,
             zone = zone,
+            fileNameTemplate = fileNameTemplate,
         )
     }
 

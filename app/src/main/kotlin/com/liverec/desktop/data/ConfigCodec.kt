@@ -121,6 +121,8 @@ internal object ConfigCodec {
         put("replayHotkeyEnabled", config.replayHotkeyEnabled)
         put("replayHotkey", config.replayHotkey)
         put("recordingRootPath", config.recordingRootPath)
+        put("sessionDirNameTemplate", config.sessionDirNameTemplate)
+        put("exportFileNameTemplate", config.exportFileNameTemplate)
         put("minimizeToTrayOnClose", config.minimizeToTrayOnClose)
         put("desktopNotificationOnLive", config.desktopNotificationOnLive)
         put("ffmpegPath", config.ffmpegPath)
@@ -333,6 +335,22 @@ internal object ConfigCodec {
         replayHotkeyEnabled = json.optBoolean("replayHotkeyEnabled", true),
         replayHotkey = json.optString("replayHotkey", MonitorConfig.DEFAULT_REPLAY_HOTKEY),
         recordingRootPath = json.optString("recordingRootPath", MonitorConfig.defaultRecordingRoot()),
+        sessionDirNameTemplate = if (json.has("sessionDirNameTemplate") && !json.isNull("sessionDirNameTemplate")) {
+            json.optString(
+                "sessionDirNameTemplate",
+                com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+            )
+        } else {
+            com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE
+        },
+        exportFileNameTemplate = if (json.has("exportFileNameTemplate") && !json.isNull("exportFileNameTemplate")) {
+            json.optString(
+                "exportFileNameTemplate",
+                com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+            )
+        } else {
+            com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
+        },
         minimizeToTrayOnClose = json.optBoolean("minimizeToTrayOnClose", true),
         desktopNotificationOnLive = json.optBoolean("desktopNotificationOnLive", true),
         ffmpegPath = json.optString("ffmpegPath", MonitorConfig.defaultFfmpegPath()),

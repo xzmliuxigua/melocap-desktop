@@ -60,9 +60,11 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.core.DesktopUtils
+import com.liverec.desktop.core.FileNamingTemplate
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.core.UpdateChecker
 import com.liverec.desktop.core.UpdateCheckResult
+import com.liverec.desktop.core.WindowsAutoStart
 import com.liverec.desktop.data.*
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
@@ -3697,6 +3699,11 @@ private fun StorageSettingsTab(
         }
     }
 
+    FileNamingSettingsSection(
+        config = config,
+        onSnackbar = onSnackbar,
+    )
+
     ReplayCleanupSettingsSection(
         config = config,
         onSnackbar = onSnackbar,
@@ -3909,6 +3916,208 @@ private fun StorageSettingsTab(
                     MonitorHost.store.updateConfig { it.copy(deleteSourceAfterConvert = v) }
                 },
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FileNamingSettingsSection(
+    config: MonitorConfig,
+    onSnackbar: (String) -> Unit,
+) {
+    val language = LocalAppLanguage.current
+    val useZhTokens = language == com.liverec.desktop.ui.i18n.AppLanguage.ZH_CN ||
+        language == com.liverec.desktop.ui.i18n.AppLanguage.ZH_TW
+    var sessionDraft by remember(config.sessionDirNameTemplate) { mutableStateOf(config.sessionDirNameTemplate) }
+    var exportDraft by remember(config.exportFileNameTemplate) { mutableStateOf(config.exportFileNameTemplate) }
+
+    val sampleAtMillis = remember {
+        java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 26, 21, 30, 45)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+    val sampleAnchor = if (useZhTokens) "示例主播" else "MeloCap"
+    val sampleTitle = if (useZhTokens) "今晚冲分" else "RankedStream"
+    val samplePlatform = if (useZhTokens) "B站" else "Bilibili"
+    val sampleQuality = if (useZhTokens) "原画" else "1080P"
+    val sampleExportName = if (useZhTokens) "精彩高光" else "Highlight"
+
+    val sessionPreview = remember(sessionDraft, useZhTokens) {
+        FileNamingTemplate.renderSessionDirName(
+            template = sessionDraft,
+            anchorName = sampleAnchor,
+            roomId = "21452505",
+            title = sampleTitle,
+            platformName = samplePlatform,
+            qualityLabel = sampleQuality,
+            atMillis = sampleAtMillis,
+        )
+    }
+    val exportPreview = remember(exportDraft, useZhTokens) {
+        FileNamingTemplate.renderExportFileName(
+            template = exportDraft,
+            name = sampleExportName,
+            anchorName = sampleAnchor,
+            roomId = "21452505",
+            title = sampleTitle,
+            platformName = samplePlatform,
+            qualityLabel = sampleQuality,
+            atMillis = sampleAtMillis,
+        ) + ".mp4"
+    }
+
+    fun appendToken(current: String, token: String): String {
+        val trimmed = current.trimEnd()
+        val candidate = when {
+            trimmed.isEmpty() -> token
+            trimmed.endsWith("_") || trimmed.endsWith("-") || trimmed.endsWith(" ") -> "$trimmed$token"
+            else -> "${trimmed}_$token"
+        }
+        return if (candidate.length <= FileNamingTemplate.MAX_TEMPLATE_LENGTH) candidate else current
+    }
+
+    @Composable
+    fun localizedTokenLabel(labelKey: String): String = when (labelKey) {
+        "日期" -> tr("日期")
+        "时间" -> tr("时间")
+        "主播名" -> tr("主播名")
+        "房间号" -> tr("房间号")
+        "标题" -> tr("标题")
+        "平台" -> tr("平台")
+        "画质" -> tr("画质")
+        "名称" -> tr("名称")
+        else -> labelKey
+    }
+
+    val sanitizedSession = FileNamingTemplate.sanitizeTemplate(
+        sessionDraft,
+        FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+    )
+    val sanitizedExport = FileNamingTemplate.sanitizeTemplate(
+        exportDraft,
+        FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+    )
+    val hasChanges = sanitizedSession != config.sessionDirNameTemplate ||
+        sanitizedExport != config.exportFileNameTemplate
+    val isDefault = config.sessionDirNameTemplate == FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE &&
+        config.exportFileNameTemplate == FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE &&
+        sessionDraft == FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE &&
+        exportDraft == FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
+
+    SettingsSection(title = tr("自定义文件命名格式"), icon = Icons.Default.Edit) {
+        Text(
+            text = tr("仅定制录播场次文件夹名与导出作品文件名；场次内部视频、弹幕与字幕协议文件保持固定，确保媒体库与剪辑链路稳定"),
+            style = MaterialTheme.typography.bodySmall,
+            color = AppleColors.LabelSecondary,
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DesktopTextField(
+                value = sessionDraft,
+                onValueChange = { sessionDraft = it.take(FileNamingTemplate.MAX_TEMPLATE_LENGTH) },
+                label = tr("录播场次文件夹名"),
+                placeholder = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FileNamingTemplate.SESSION_DIR_TOKENS.forEach { spec ->
+                    val tokenText = if (useZhTokens) spec.zhToken else spec.enToken
+                    DesktopFilterPill(
+                        selected = sessionDraft.contains(spec.zhToken) || sessionDraft.contains(spec.enToken, ignoreCase = true),
+                        label = "+ ${localizedTokenLabel(spec.labelKey)}",
+                        onClick = { sessionDraft = appendToken(sessionDraft, tokenText) },
+                    )
+                }
+            }
+            Text(
+                text = tr("实时预览：{0}", "$sampleAnchor/$sessionPreview/"),
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                color = AppleColors.Accent,
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DesktopTextField(
+                value = exportDraft,
+                onValueChange = { exportDraft = it.take(FileNamingTemplate.MAX_TEMPLATE_LENGTH) },
+                label = tr("导出作品文件名（切片与剪辑成片）"),
+                placeholder = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                FileNamingTemplate.EXPORT_FILE_TOKENS.forEach { spec ->
+                    val tokenText = if (useZhTokens) spec.zhToken else spec.enToken
+                    DesktopFilterPill(
+                        selected = exportDraft.contains(spec.zhToken) || exportDraft.contains(spec.enToken, ignoreCase = true),
+                        label = "+ ${localizedTokenLabel(spec.labelKey)}",
+                        onClick = { exportDraft = appendToken(exportDraft, tokenText) },
+                    )
+                }
+            }
+            Text(
+                text = tr("实时预览：{0}", exportPreview),
+                style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                color = AppleColors.Accent,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = tr("点击下方变量快速插入，非法字符与路径斜杠会自动清理"),
+                style = MaterialTheme.typography.bodySmall,
+                color = AppleColors.LabelSecondary,
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DesktopSecondaryButton(
+                    enabled = !isDefault,
+                    onClick = {
+                        sessionDraft = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE
+                        exportDraft = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
+                        MonitorHost.store.updateConfig {
+                            it.copy(
+                                sessionDirNameTemplate = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+                                exportFileNameTemplate = FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+                            )
+                        }
+                        onSnackbar(I18nCatalog.tr(language, "已恢复默认文件命名模板"))
+                    },
+                ) {
+                    Text(tr("恢复默认"))
+                }
+                DesktopPrimaryButton(
+                    enabled = hasChanges,
+                    onClick = {
+                        sessionDraft = sanitizedSession
+                        exportDraft = sanitizedExport
+                        MonitorHost.store.updateConfig {
+                            it.copy(
+                                sessionDirNameTemplate = sanitizedSession,
+                                exportFileNameTemplate = sanitizedExport,
+                            )
+                        }
+                        onSnackbar(I18nCatalog.tr(language, "已保存文件命名模板"))
+                    },
+                ) {
+                    Text(tr("保存命名模板"))
+                }
+            }
         }
     }
 }
@@ -4503,6 +4712,52 @@ private fun GeneralSettingsTab(
     }
 
     SettingsSection(title = tr("桌面系统托盘与常驻行为"), icon = Icons.Default.DesktopWindows) {
+        val autoStartScope = rememberCoroutineScope()
+        val autoStartAvailability = remember { WindowsAutoStart.availability() }
+        val autoStartSupported = autoStartAvailability is WindowsAutoStart.Availability.Supported
+        var updatingAutoStart by remember { mutableStateOf(false) }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("开机自启动（静默驻留系统托盘）"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    text = if (autoStartSupported) {
+                        tr("登录 Windows 后自动在后台启动并驻留托盘，无需手动打开主窗口")
+                    } else {
+                        tr("当前为开发或便携脚本运行，安装桌面安装包版 MeloCap.exe 后可开启开机自启动")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = config.autoStartOnBoot,
+                enabled = !updatingAutoStart && autoStartSupported,
+                onCheckedChange = { v ->
+                    updatingAutoStart = true
+                    autoStartScope.launch {
+                        val result = withContext(Dispatchers.IO) { WindowsAutoStart.setEnabled(v) }
+                        result.onSuccess { applied ->
+                            MonitorHost.store.updateConfig { it.copy(autoStartOnBoot = applied) }
+                            onSnackbar(
+                                if (applied) I18nCatalog.tr(language, "已开启开机自启动")
+                                else I18nCatalog.tr(language, "已关闭开机自启动"),
+                            )
+                        }.onFailure { err ->
+                            onSnackbar(I18nCatalog.format(language, "更新开机自启动失败：{0}", err.message.orEmpty()))
+                        }
+                        updatingAutoStart = false
+                    }
+                },
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

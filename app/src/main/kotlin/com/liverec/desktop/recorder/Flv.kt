@@ -50,6 +50,19 @@ class FlvTag(
             }
         }
 
+    /** 视频序列结束标记：标准 FLV AVCPacketType == 2 或 Enhanced FLV PacketType == 2。不能写入分段中间破坏解码。 */
+    val isVideoSequenceEnd: Boolean
+        get() {
+            if (!isVideo || data.isEmpty()) return false
+            val b0 = data[0].toInt() and 0xFF
+            return if ((b0 and 0x80) != 0) {
+                (b0 and 0x0F) == 2
+            } else {
+                val codecId = b0 and 0x0F
+                (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 2
+            }
+        }
+
     /** AAC / Enhanced Audio 序列头：含音频解码配置。 */
     val isAudioConfig: Boolean
         get() {
@@ -229,9 +242,236 @@ object Flv {
         }
         return -1
     }
+
+    /**
+     * 快速扫描本地 FLV 文件结构：提取视频/音频 Sequence Header（用于检测段内与跨段 SPS/PPS 变化）
+     * 以及精确的媒体帧起止时间戳差值。采用 64KB 顺序缓冲流并响应线程中断，大文件低 syscall 开销。
+     */
+    fun inspectFlvFile(file: java.io.File): FlvFileInspection? {
+        if (!file.isFile || file.length() < 13L) return null
+        return try {
+            java.io.BufferedInputStream(java.io.FileInputStream(file), 64 * 1024).use { input ->
+                val header = ByteArray(13)
+                if (!readExact(input, header, 0, header.size)) return null
+                if (header[0] != 'F'.code.toByte() || header[1] != 'L'.code.toByte() || header[2] != 'V'.code.toByte()) {
+                    return null
+                }
+                val videoConfigs = mutableListOf<ByteArray>()
+                val audioConfigs = mutableListOf<ByteArray>()
+                var hasVideo = false
+                var hasAudio = false
+                var firstMediaTs = -1L
+                var lastMediaTs = -1L
+                val tagHeader = ByteArray(11)
+                val probePrefix = ByteArray(5)
+                var tagCount = 0
+
+                while (true) {
+                    if ((++tagCount and 0xFFF) == 0 && Thread.currentThread().isInterrupted) {
+                        return null
+                    }
+                    if (!readExact(input, tagHeader, 0, 11)) break
+                    val type = tagHeader[0].toInt() and 0xFF
+                    val dataSize = ((tagHeader[1].toInt() and 0xFF) shl 16) or
+                        ((tagHeader[2].toInt() and 0xFF) shl 8) or
+                        (tagHeader[3].toInt() and 0xFF)
+                    if (dataSize <= 0 || dataSize > MAX_TAG_BYTES) break
+
+                    val ts = ((tagHeader[7].toLong() and 0xFF) shl 24) or
+                        ((tagHeader[4].toLong() and 0xFF) shl 16) or
+                        ((tagHeader[5].toLong() and 0xFF) shl 8) or
+                        (tagHeader[6].toLong() and 0xFF)
+
+                    if (type == TAG_VIDEO || type == TAG_AUDIO) {
+                        val prefixLen = minOf(dataSize, probePrefix.size)
+                        if (!readExact(input, probePrefix, 0, prefixLen)) break
+                        val remainingBody = dataSize - prefixLen
+                        val probeTag = FlvTag(type, ts, probePrefix.copyOf(prefixLen))
+                        if (type == TAG_VIDEO) {
+                            hasVideo = true
+                            if (probeTag.isVideoConfig) {
+                                val cfg = ByteArray(dataSize)
+                                System.arraycopy(probePrefix, 0, cfg, 0, prefixLen)
+                                if (remainingBody > 0 && !readExact(input, cfg, prefixLen, remainingBody)) break
+                                if (videoConfigs.none { it.contentEquals(cfg) }) {
+                                    videoConfigs += cfg
+                                }
+                                if (!skipExact(input, 4L)) break
+                                continue
+                            } else if (!probeTag.isVideoSequenceEnd) {
+                                if (firstMediaTs < 0L || ts < firstMediaTs) firstMediaTs = ts
+                                if (ts > lastMediaTs) lastMediaTs = ts
+                            }
+                        } else {
+                            hasAudio = true
+                            if (probeTag.isAudioConfig) {
+                                val cfg = ByteArray(dataSize)
+                                System.arraycopy(probePrefix, 0, cfg, 0, prefixLen)
+                                if (remainingBody > 0 && !readExact(input, cfg, prefixLen, remainingBody)) break
+                                if (audioConfigs.none { it.contentEquals(cfg) }) {
+                                    audioConfigs += cfg
+                                }
+                                if (!skipExact(input, 4L)) break
+                                continue
+                            } else {
+                                if (firstMediaTs < 0L || ts < firstMediaTs) firstMediaTs = ts
+                                if (ts > lastMediaTs) lastMediaTs = ts
+                            }
+                        }
+                        if (!skipExact(input, remainingBody.toLong() + 4L)) break
+                    } else {
+                        if (!skipExact(input, dataSize.toLong() + 4L)) break
+                    }
+                }
+
+                val durationMillis = if (firstMediaTs >= 0L && lastMediaTs >= firstMediaTs) {
+                    lastMediaTs - firstMediaTs
+                } else {
+                    0L
+                }
+                FlvFileInspection(
+                    hasVideo = hasVideo,
+                    hasAudio = hasAudio,
+                    distinctVideoConfigs = videoConfigs,
+                    distinctAudioConfigs = audioConfigs,
+                    durationMillis = durationMillis,
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readExact(input: java.io.InputStream, buf: ByteArray, offset: Int, len: Int): Boolean {
+        var read = 0
+        while (read < len) {
+            val n = input.read(buf, offset + read, len - read)
+            if (n <= 0) return false
+            read += n
+        }
+        return true
+    }
+
+    private fun skipExact(input: java.io.InputStream, total: Long): Boolean {
+        var remaining = total
+        while (remaining > 0L) {
+            val skipped = input.skip(remaining)
+            if (skipped > 0L) {
+                remaining -= skipped
+            } else {
+                if (input.read() < 0) return false
+                remaining--
+            }
+        }
+        return true
+    }
+
+    /**
+     * O(1) 读取本地 FLV 精确时长（毫秒）：从头部读首个媒体 tag 时间戳、从尾部按 `PreviousTagSize`
+     * 逆向定位最后一条媒体 tag 时间戳，不受 ffprobe `r_frame_rate` 翻倍误算影响。
+     */
+    fun probeFlvDurationMillis(file: java.io.File): Long {
+        if (!file.isFile || file.length() < 28L) return 0L
+        return try {
+            java.io.RandomAccessFile(file, "r").use { raf ->
+                val fileLen = raf.length()
+                val header = ByteArray(13)
+                raf.readFully(header)
+                if (header[0] != 'F'.code.toByte() || header[1] != 'L'.code.toByte() || header[2] != 'V'.code.toByte()) {
+                    return 0L
+                }
+                // 1. 正向读头部前若干条 tag，取首个非配置媒体 tag 的时间戳
+                val tagHeader = ByteArray(11)
+                val prefix = ByteArray(5)
+                var firstTs = -1L
+                var scannedHead = 0
+                while (scannedHead < 64 && raf.filePointer + 15L <= fileLen) {
+                    raf.readFully(tagHeader)
+                    val type = tagHeader[0].toInt() and 0xFF
+                    val dataSize = ((tagHeader[1].toInt() and 0xFF) shl 16) or
+                        ((tagHeader[2].toInt() and 0xFF) shl 8) or
+                        (tagHeader[3].toInt() and 0xFF)
+                    if (dataSize <= 0 || dataSize > MAX_TAG_BYTES) break
+                    val bodyStart = raf.filePointer
+                    val nextPos = bodyStart + dataSize.toLong() + 4L
+                    if (nextPos > fileLen) break
+                    val ts = ((tagHeader[7].toLong() and 0xFF) shl 24) or
+                        ((tagHeader[4].toLong() and 0xFF) shl 16) or
+                        ((tagHeader[5].toLong() and 0xFF) shl 8) or
+                        (tagHeader[6].toLong() and 0xFF)
+                    if (type == TAG_VIDEO || type == TAG_AUDIO) {
+                        val pLen = minOf(dataSize, prefix.size)
+                        raf.readFully(prefix, 0, pLen)
+                        val probe = FlvTag(type, ts, prefix.copyOf(pLen))
+                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd) {
+                            firstTs = ts
+                            break
+                        }
+                    }
+                    raf.seek(nextPos)
+                    scannedHead++
+                }
+                if (firstTs < 0L) return 0L
+
+                // 2. 逆向沿 PreviousTagSize 读取末尾最近若干条媒体 tag 的最大时间戳
+                var pos = fileLen
+                var lastTs = -1L
+                var scannedTail = 0
+                val sizeBuf = ByteArray(4)
+                while (scannedTail < 32 && pos >= 17L) {
+                    raf.seek(pos - 4L)
+                    raf.readFully(sizeBuf)
+                    val prevTagSize = readUInt32(sizeBuf, 0)
+                    if (prevTagSize < 12L || prevTagSize > MAX_TAG_BYTES + 11L) break
+                    val tagStart = pos - 4L - prevTagSize
+                    if (tagStart < 13L) break
+                    raf.seek(tagStart)
+                    raf.readFully(tagHeader)
+                    val type = tagHeader[0].toInt() and 0xFF
+                    val dataSize = ((tagHeader[1].toInt() and 0xFF) shl 16) or
+                        ((tagHeader[2].toInt() and 0xFF) shl 8) or
+                        (tagHeader[3].toInt() and 0xFF)
+                    if (dataSize.toLong() + 11L != prevTagSize) break
+                    val ts = ((tagHeader[7].toLong() and 0xFF) shl 24) or
+                        ((tagHeader[4].toLong() and 0xFF) shl 16) or
+                        ((tagHeader[5].toLong() and 0xFF) shl 8) or
+                        (tagHeader[6].toLong() and 0xFF)
+                    if (type == TAG_VIDEO || type == TAG_AUDIO) {
+                        val pLen = minOf(dataSize, prefix.size)
+                        raf.readFully(prefix, 0, pLen)
+                        val probe = FlvTag(type, ts, prefix.copyOf(pLen))
+                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd) {
+                            if (ts > lastTs) lastTs = ts
+                            if (scannedTail >= 4) break
+                        }
+                    }
+                    pos = tagStart
+                    scannedTail++
+                }
+                if (lastTs > firstTs) lastTs - firstTs else 0L
+            }
+        } catch (_: Exception) {
+            0L
+        }
+    }
+}
+
+data class FlvFileInspection(
+    val hasVideo: Boolean,
+    val hasAudio: Boolean,
+    val distinctVideoConfigs: List<ByteArray>,
+    val distinctAudioConfigs: List<ByteArray>,
+    val durationMillis: Long,
+) {
+    val hasInternalConfigChange: Boolean
+        get() = distinctVideoConfigs.size > 1 || distinctAudioConfigs.size > 1
 }
 
 class FlvReader(private val source: BufferedSource) {
+
+    /** FLV 文件头第 5 字节声明的视频流标记（`TypeFlagsVideo`, bit 0）。 */
+    var headerHasVideo: Boolean = false
+        private set
 
     fun readFileHeader() {
         if (!source.request(13)) throw IOException("流太短，读不到 FLV 文件头")
@@ -239,6 +479,7 @@ class FlvReader(private val source: BufferedSource) {
         if (header[0] != 'F'.code.toByte() || header[1] != 'L'.code.toByte() || header[2] != 'V'.code.toByte()) {
             throw IOException("不是 FLV 流（首字节 ${header.take(4).joinToString(" ") { "%02X".format(it) }}）")
         }
+        headerHasVideo = (header[4].toInt() and 0x01) != 0
         source.skip(4) // PreviousTagSize0
     }
 

@@ -229,11 +229,17 @@ object EditingExportController {
     }
 
     /** 取一个没被占的成片路径，并在进程内占住它。 */
-    internal fun reserveOutput(dir: File, atMillis: Long, name: String): File = synchronized(reservedOutputs) {
-        var candidate = canonicalKey(nextFilmFile(dir, atMillis, name))
+    internal fun reserveOutput(
+        dir: File,
+        atMillis: Long,
+        name: String,
+        fileNameTemplate: String = com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+    ): File = synchronized(reservedOutputs) {
+        val base = baseNameOf(atMillis, name, fileNameTemplate)
+        var candidate = canonicalKey(nextFilmFile(dir, atMillis, name, fileNameTemplate))
         var n = 2
         while (candidate in reservedOutputs || ExportLibrary.stemOccupied(candidate)) {
-            candidate = canonicalKey(File(dir, "${baseNameOf(atMillis, name)}_$n$FILM_SUFFIX"))
+            candidate = canonicalKey(File(dir, "${base}_$n$FILM_SUFFIX"))
             n++
         }
         reservedOutputs += candidate
@@ -393,7 +399,9 @@ object EditingExportController {
 
             id = UUID.randomUUID().toString()
             val inputs = snapshot.slices.map { it.file }.distinct()
-            output = reserveOutput(filmsDir, System.currentTimeMillis(), projectName)
+            val exportTemplate = config?.exportFileNameTemplate
+                ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
+            output = reserveOutput(filmsDir, System.currentTimeMillis(), projectName, exportTemplate)
             val subtitleSources = snapshot.slices.filterNot { it.isStill }.map { it.file }.distinct()
             val lease = leaseInputs(inputs, output = output, subtitleSources = subtitleSources) ?: run {
                 releaseOutput(output)
@@ -984,6 +992,7 @@ object EditingExportController {
                                     offsetInVideoMillis = archiveSourceOffset(dir, slices.first(), range.startMillis),
                                     fallbackAnchorName = request.title,
                                     rootDir = targetExportRoot,
+                                    fileNameTemplate = request.configSnapshot.exportFileNameTemplate,
                                 )
                             } else {
                                 ExportLibrary.archiveStandaloneClip(
@@ -992,6 +1001,7 @@ object EditingExportController {
                                     offsetInVideoMillis = range.startMillis,
                                     fallbackTitle = request.title,
                                     rootDir = targetExportRoot,
+                                    fileNameTemplate = request.configSnapshot.exportFileNameTemplate,
                                 )
                             }
                             if (archived != null) {

@@ -859,6 +859,8 @@ data class MonitorConfig(
 
     // 桌面端专属配置
     val recordingRootPath: String = defaultRecordingRoot(),
+    val sessionDirNameTemplate: String = com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+    val exportFileNameTemplate: String = com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
     val minimizeToTrayOnClose: Boolean = true,
     val desktopNotificationOnLive: Boolean = true,
     val ffmpegPath: String = defaultFfmpegPath(),
@@ -957,6 +959,14 @@ data class MonitorConfig(
         return copy(
             aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
             appLanguage = sanitizeAppLanguage(appLanguage),
+            sessionDirNameTemplate = com.liverec.desktop.core.FileNamingTemplate.sanitizeTemplate(
+                sessionDirNameTemplate,
+                com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+            ),
+            exportFileNameTemplate = com.liverec.desktop.core.FileNamingTemplate.sanitizeTemplate(
+                exportFileNameTemplate,
+                com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE,
+            ),
             aiFrameCount = aiFrameCount.coerceIn(4, 24),
             minGiftPriceRmb = minGiftPriceRmb.coerceAtLeast(0),
             pollIntervalSeconds = pollIntervalSeconds.coerceIn(MIN_POLL_SECONDS, MAX_POLL_SECONDS),

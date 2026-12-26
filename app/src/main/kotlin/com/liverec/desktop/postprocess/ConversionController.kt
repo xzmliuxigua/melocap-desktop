@@ -285,6 +285,9 @@ object ConversionController {
                 outputBytes = resultFile.length(),
                 outputHasStream = probed.hasVideo || probed.hasAudio,
                 outputDurationMillis = probed.durationMillis,
+                hasVideo = probed.hasVideo,
+                videoDurationMillis = probed.videoDurationMillis,
+                audioDurationMillis = probed.audioDurationMillis,
             )
             if (safeToDelete) {
                 val segments = RecordingStorage.segments(task.sessionDir)
@@ -327,10 +330,19 @@ object ConversionController {
         outputBytes: Long,
         outputHasStream: Boolean,
         outputDurationMillis: Long,
+        hasVideo: Boolean = true,
+        videoDurationMillis: Long = 0L,
+        audioDurationMillis: Long = 0L,
     ): Boolean {
         if (!outputExists || outputBytes <= 0L) return false
         if (!outputHasStream || outputDurationMillis <= 0L) return false
-        if (metaDurationMillis > 10_000L && outputDurationMillis < metaDurationMillis / 2L) return false
+        // 严格防截断：成品总时长必须达到元数据记录时长的 90% 以上
+        if (metaDurationMillis > 10_000L && outputDurationMillis < (metaDurationMillis * 9L) / 10L) return false
+        // 若视频轨自身时长明显短于元数据或音频轨，说明后半段丢画面/绿屏截断，绝不删原始 FLV
+        if (hasVideo && videoDurationMillis > 0L) {
+            if (metaDurationMillis > 10_000L && videoDurationMillis < (metaDurationMillis * 9L) / 10L) return false
+            if (audioDurationMillis > 10_000L && videoDurationMillis < (audioDurationMillis * 9L) / 10L) return false
+        }
         return true
     }
 

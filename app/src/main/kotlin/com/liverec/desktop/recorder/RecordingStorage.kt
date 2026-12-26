@@ -2,6 +2,7 @@ package com.liverec.desktop.recorder
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AtomicFiles
+import com.liverec.desktop.core.FileNamingTemplate
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.export.MediaPathLeases
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,10 +127,28 @@ object RecordingStorage {
         roomId: String,
         streamerName: String? = null,
         rootDir: File = root(),
+        roomTitle: String? = null,
+        qualityLabel: String? = null,
+        nameTemplate: String = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
+        atMillis: Long = System.currentTimeMillis(),
+        zone: TimeZone = TimeZone.getDefault(),
     ): File {
         val room = roomDir(platform, roomId, streamerName, rootDir)
         room.mkdirs()
-        val base = sessionStamp()
+        val base = if (nameTemplate == FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE) {
+            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { timeZone = zone }.format(Date(atMillis))
+        } else {
+            FileNamingTemplate.renderSessionDirName(
+                template = nameTemplate,
+                anchorName = streamerName,
+                roomId = roomId,
+                title = roomTitle,
+                platformName = platform.displayName,
+                qualityLabel = qualityLabel,
+                atMillis = atMillis,
+                zone = zone,
+            )
+        }
         for (suffix in 1..99) {
             val name = if (suffix == 1) base else "${base}_$suffix"
             val candidate = File(room, name)
@@ -148,6 +167,7 @@ object RecordingStorage {
         rootDir: File = root(),
         zone: TimeZone = TimeZone.getDefault(),
         initialMarkers: List<SessionMarker> = emptyList(),
+        nameTemplate: String = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
     ): File? {
         if (!mp4Source.isFile || mp4Source.length() <= 0L) return null
 
@@ -166,8 +186,21 @@ object RecordingStorage {
         check(room.mkdirs() || room.isDirectory) { "无法创建录播主播目录：${room.absolutePath}" }
 
         val stamp = effectiveMeta.startedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
-        val base = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { timeZone = zone }
-            .format(Date(stamp))
+        val base = if (nameTemplate == FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE) {
+            SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).apply { timeZone = zone }
+                .format(Date(stamp))
+        } else {
+            FileNamingTemplate.renderSessionDirName(
+                template = nameTemplate,
+                anchorName = effectiveMeta.anchorName ?: effectiveMeta.displayName,
+                roomId = effectiveMeta.roomId,
+                title = effectiveMeta.roomTitle,
+                platformName = effectiveMeta.platform.displayName,
+                qualityLabel = effectiveMeta.qualityLabel,
+                atMillis = stamp,
+                zone = zone,
+            )
+        }
         val sameFileStore = Files.getFileStore(mp4Source.toPath()) == Files.getFileStore(room.toPath())
         var stageDir: File? = null
         var markersWritten = false

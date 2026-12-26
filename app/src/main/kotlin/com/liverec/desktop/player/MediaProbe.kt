@@ -38,6 +38,9 @@ data class MediaInfo(
     val audioBitrate: Int = 0,
     val frameCount: Long = 0L,
     val fileSizeBytes: Long = 0L,
+    val videoDurationMillis: Long = 0L,
+    val audioDurationMillis: Long = 0L,
+    val pixelFormat: String = "",
 ) {
     val aspectRatio: Float
         get() = if (height > 0) width.toFloat() / height else 16f / 9f
@@ -285,18 +288,25 @@ object MediaProbe {
 
             // 优先用容器时长；容器没给就退到视频流或音频流时长
             val formatDuration = root.optJSONObject("format")?.optString("duration")?.toDoubleOrNull() ?: 0.0
-            val streamDuration = video?.optString("duration")?.toDoubleOrNull()?.takeIf { it > 0.0 }
-                ?: audio?.optString("duration")?.toDoubleOrNull()
-                ?: 0.0
+            val videoDurationSec = video?.optString("duration")?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+            val audioDurationSec = audio?.optString("duration")?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 0.0
+            val streamDuration = videoDurationSec.takeIf { it > 0.0 } ?: audioDurationSec
             var seconds = formatDuration.takeIf { it > 0.0 } ?: streamDuration
 
             // 直播录制的 FLV **容器和流都不带 duration**（ffprobe 报 N/A）。
-            // 不补这一层的话，每一份录制产物都量成 0 秒 ——  媒体库的进度条、
-            // 剪辑的时间线、导出的进度全都会是错的。
-            // 用帧数 ÷ 帧率反推：`-count_packets` 只读容器不解码，
-            // 一份 200 秒的分段实测 0.2 秒就返回。
+            // 优先 O(1) 读取 FLV 首尾媒体 tag 时间戳差值（精确且不受 30fps 被 r_frame_rate 报成 60fps 的影响）；
+            // 读取不到时再退回 `-count_packets` ÷ fps 反推。
+            if (file != null && seconds <= 0.0 && file.extension.equals("flv", ignoreCase = true)) {
+                val flvMs = com.liverec.desktop.recorder.Flv.probeFlvDurationMillis(file)
+                if (flvMs > 0L) {
+                    seconds = flvMs / 1000.0
+                }
+            }
             if (file != null && countPacketsIfUnknown && seconds <= 0.0 && video != null) {
-                seconds = durationByPacketCount(file, ffprobe, fps, process)
+                val packetFps = parseRational(video.optString("avg_frame_rate"))
+                    .takeIf { it in 1.0..240.0 }
+                    ?: fps
+                seconds = durationByPacketCount(file, ffprobe, packetFps, process)
             }
 
             val formatObj = root.optJSONObject("format")
@@ -324,6 +334,9 @@ object MediaProbe {
                 audioBitrate = audioBitrate,
                 frameCount = nbFrames,
                 fileSizeBytes = file?.length()?.coerceAtLeast(0L) ?: 0L,
+                videoDurationMillis = (videoDurationSec * 1000).toLong().coerceAtLeast(0L),
+                audioDurationMillis = (audioDurationSec * 1000).toLong().coerceAtLeast(0L),
+                pixelFormat = video?.optString("pix_fmt").orEmpty(),
             )
         } catch (e: InterruptedException) {
             throw e
@@ -484,7 +497,9 @@ object MediaProbe {
         }
     }
 
-    /** 解析合理帧率：过滤直播 FLV 常见的 1000/1 时基伪帧率，越界时退回 avg_frame_rate 或 30fps。 */
+    /**
+     * 解析合理帧率：优先使用 `r_frame_rate`，若为伪帧率（如 `1000/1`）或缺失再回退 `avg_frame_rate` 或 30fps。
+     */
     internal fun resolveFps(rFrameRate: String?, avgFrameRate: String?): Double {
         val r = parseRational(rFrameRate)
         if (r in 1.0..240.0) return r
