@@ -98,6 +98,7 @@ fun ConversionScreen(showcasePreview: Boolean = false) {
     val tasks = if (showcasePreview) previewTasks else controllerTasks
     val exportJobs by EditingExportController.jobs.collectAsState()
     val subtitleJobs by SubtitleService.jobs.collectAsState()
+    val uploadTasks by com.liverec.desktop.upload.BilibiliUploadController.tasks.collectAsState()
     val config by MonitorHost.config.collectAsState()
     ConversionWorkbench(
         tasks = tasks,
@@ -112,6 +113,7 @@ fun ConversionScreen(showcasePreview: Boolean = false) {
                 ConversionController.cancelAll()
                 exportJobs.filter { it.phase == ExportPhase.RUNNING }.forEach { EditingExportController.cancel(it.id) }
                 subtitleJobs.filterValues { it.busy }.keys.forEach { SubtitleService.cancelKey(it) }
+                com.liverec.desktop.upload.BilibiliUploadController.cancelAll()
             }
         },
         onClearHistory = {
@@ -120,6 +122,7 @@ fun ConversionScreen(showcasePreview: Boolean = false) {
             } else {
                 ConversionController.clearFinished()
                 exportJobs.filter { it.phase != ExportPhase.RUNNING }.forEach { EditingExportController.dismiss(it.id) }
+                com.liverec.desktop.upload.BilibiliUploadController.clearFinished()
             }
         },
         onRemove = { id ->
@@ -152,9 +155,14 @@ fun ConversionScreen(showcasePreview: Boolean = false) {
         },
         exportJobs = exportJobs,
         subtitleJobs = subtitleJobs,
+        uploadTasks = uploadTasks,
         onCancelExport = EditingExportController::cancel,
         onDismissExport = EditingExportController::dismiss,
         onCancelSubtitle = SubtitleService::cancelKey,
+        onCancelUpload = com.liverec.desktop.upload.BilibiliUploadController::cancel,
+        onDismissUpload = com.liverec.desktop.upload.BilibiliUploadController::remove,
+        onRetryUpload = { com.liverec.desktop.upload.BilibiliUploadController.retry(it) },
+        onOpenUrl = DesktopUtils::openUrl,
         onOpenPath = { folder -> DesktopUtils.openDirectory(folder) },
         onPlayFile = { out ->
             DesktopUtils.playVideoWithDanmaku(
@@ -194,16 +202,23 @@ internal fun ConversionWorkbench(
     modifier: Modifier = Modifier,
     exportJobs: List<ExportJob> = emptyList(),
     subtitleJobs: Map<String, SubtitleTaskState> = emptyMap(),
+    uploadTasks: List<com.liverec.desktop.upload.UploadTask> = emptyList(),
     onCancelExport: (String) -> Unit = {},
     onDismissExport: (String) -> Unit = {},
     onCancelSubtitle: (String) -> Unit = {},
+    onCancelUpload: (String) -> Unit = {},
+    onDismissUpload: (String) -> Unit = {},
+    onRetryUpload: (String) -> Unit = {},
+    onOpenUrl: (String) -> Unit = {},
     onOpenPath: (java.io.File) -> Unit = {},
     onPlayFile: (java.io.File) -> Unit = {},
 ) {
     val language = LocalAppLanguage.current
     val summary = conversionSummary(tasks)
-    val unifiedSummary = unifiedTaskSummary(tasks, exportJobs, subtitleJobs)
-    val extraItems = remember(exportJobs, subtitleJobs, language) { mapExtraUnifiedTasks(exportJobs, subtitleJobs, language) }
+    val unifiedSummary = unifiedTaskSummary(tasks, exportJobs, subtitleJobs, uploadTasks)
+    val extraItems = remember(exportJobs, subtitleJobs, uploadTasks, language) {
+        mapExtraUnifiedTasks(exportJobs, subtitleJobs, language, uploadTasks)
+    }
     val hasExtras = extraItems.isNotEmpty()
     var filter by remember { mutableStateOf<ConversionUiState?>(null) }
     var kindFilter by remember { mutableStateOf<UnifiedTaskKind?>(null) }
@@ -214,7 +229,11 @@ internal fun ConversionWorkbench(
     val visibleExtras = extraItems.filter { item ->
         (kindFilter == null || item.kind == kindFilter) && (filter == null || item.state == filter)
     }
-    val hasClearableExtras = exportJobs.any { it.phase != ExportPhase.RUNNING }
+    val hasClearableExtras = exportJobs.any { it.phase != ExportPhase.RUNNING } ||
+        uploadTasks.any {
+            it.phase != com.liverec.desktop.upload.UploadPhase.QUEUED &&
+                it.phase != com.liverec.desktop.upload.UploadPhase.UPLOADING
+        }
     val listState = rememberLazyListState()
     val conversionsBySection = visible.groupBy { conversionUiState(it).section }
     val extrasBySection = visibleExtras.groupBy { it.state.section }
@@ -225,10 +244,11 @@ internal fun ConversionWorkbench(
         DesktopConfirmDialog(
             title = tr("取消全部 {0} 项后台任务？", unifiedSummary.active),
             message = tr(
-                "将停止正在处理和排队的任务，包括当前筛选未显示的任务。\n转码 {0} 项，剪辑导出 {1} 项，语音字幕 {2} 项。",
+                "将停止正在处理和排队的任务，包括当前筛选未显示的任务。\n转码 {0} 项，剪辑导出 {1} 项，语音字幕 {2} 项，B站投稿 {3} 项。",
                 unifiedSummary.convertActive,
                 unifiedSummary.exportActive,
                 unifiedSummary.subtitleActive,
+                unifiedSummary.uploadActive,
             ),
             confirmText = tr("确认全部取消"),
             dismissText = tr("继续处理"),
@@ -243,12 +263,13 @@ internal fun ConversionWorkbench(
             title = tr("转码队列"),
             subtitle = if (hasExtras) {
                 tr(
-                    "共 {0} 项 · 活跃 {1}（转码 {2} · 导出 {3} · 字幕 {4}）",
+                    "共 {0} 项 · 活跃 {1}（转码 {2} · 导出 {3} · 字幕 {4} · 投稿 {5}）",
                     unifiedSummary.total,
                     unifiedSummary.active,
                     unifiedSummary.convertActive,
                     unifiedSummary.exportActive,
                     unifiedSummary.subtitleActive,
+                    unifiedSummary.uploadActive,
                 )
             } else {
                 tr(
@@ -358,10 +379,21 @@ internal fun ConversionWorkbench(
                                     when (item.kind) {
                                         UnifiedTaskKind.EXPORT -> onCancelExport(item.id)
                                         UnifiedTaskKind.SUBTITLE -> onCancelSubtitle(item.id)
+                                        UnifiedTaskKind.UPLOAD -> onCancelUpload(item.id)
                                         UnifiedTaskKind.CONVERT -> Unit
                                     }
                                 },
-                                onDismiss = { if (item.kind == UnifiedTaskKind.EXPORT) onDismissExport(item.id) },
+                                onDismiss = {
+                                    when (item.kind) {
+                                        UnifiedTaskKind.EXPORT -> onDismissExport(item.id)
+                                        UnifiedTaskKind.UPLOAD -> onDismissUpload(item.id)
+                                        else -> Unit
+                                    }
+                                },
+                                onRetry = {
+                                    if (item.kind == UnifiedTaskKind.UPLOAD) onRetryUpload(item.id)
+                                },
+                                onOpenUrl = { item.externalUrl?.let(onOpenUrl) },
                                 onOpenFolder = { item.folder?.let(onOpenPath) },
                                 onPlayOutput = { item.outputFile?.let(onPlayFile) },
                             )
@@ -410,6 +442,8 @@ private fun UnifiedExtraTaskCard(
     item: UnifiedTaskItem,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
+    onRetry: () -> Unit = {},
+    onOpenUrl: () -> Unit = {},
     onOpenFolder: () -> Unit,
     onPlayOutput: () -> Unit,
 ) {
@@ -455,8 +489,14 @@ private fun UnifiedExtraTaskCard(
                     modifier = Modifier.weight(1f),
                 )
                 DesktopStatusBadge(conversionStatusModel(item.state, language))
+                if (item.state == ConversionUiState.Completed && !item.externalUrl.isNullOrBlank()) {
+                    DesktopTonalButton(onClick = onOpenUrl) { Text(tr("打开视频页"), fontSize = 12.sp) }
+                }
                 if (item.state == ConversionUiState.Completed && item.outputFile != null) {
                     DesktopTonalButton(onClick = onPlayOutput) { Text(tr("播放产物"), fontSize = 12.sp) }
+                }
+                if (item.canRetry) {
+                    DesktopTonalButton(onClick = onRetry) { Text(tr("重试"), fontSize = 12.sp) }
                 }
                 if (item.folder != null) {
                     DesktopGhostButton(onClick = onOpenFolder) { Text(tr("打开目录"), fontSize = 12.sp) }

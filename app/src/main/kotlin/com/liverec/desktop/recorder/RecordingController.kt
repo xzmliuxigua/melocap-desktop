@@ -95,6 +95,7 @@ data class LiveMarkerResult(
 data class RoomOverrides(
     val autoConvertToMp4: Int = INHERIT_SWITCH,
     val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
+    val autoUploadBilibili: Int = INHERIT_SWITCH,
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     val recordDanmakuSuperChat: Int = INHERIT_SWITCH,
     val replaySurgePolicy: PerRoomSurgePolicy = PerRoomSurgePolicy(),
@@ -103,6 +104,7 @@ data class RoomOverrides(
         fun of(streamer: Streamer): RoomOverrides = RoomOverrides(
             autoConvertToMp4 = streamer.autoConvertToMp4,
             deleteSourceAfterConvert = streamer.deleteSourceAfterConvert,
+            autoUploadBilibili = streamer.autoUploadBilibili,
             recordDanmakuGift = streamer.recordDanmakuGift,
             recordDanmakuSuperChat = streamer.recordDanmakuSuperChat,
             replaySurgePolicy = streamer.replaySurgePolicy(),
@@ -150,6 +152,13 @@ object RecordingController {
      * 转完删不删源文件，而这些值只有开始录制时才知道。
      */
     var onSessionFinished: ((File, RoomOverrides) -> Unit)? = null
+
+    private val sessionFinishedListeners =
+        java.util.concurrent.CopyOnWriteArrayList<(File, RoomOverrides) -> Unit>()
+
+    fun addSessionFinishedListener(listener: (File, RoomOverrides) -> Unit) {
+        sessionFinishedListeners += listener
+    }
 
     init {
         RecordingCleaner.registerActivePathsProvider { activeSessionPaths() }
@@ -270,9 +279,13 @@ object RecordingController {
     /**
      * 对正在录制的会话发起不断流手动立即切段：
      * - 立即把会话的 [RecordingSession.splitPending] 置为 true，便于 UI 即刻反馈；
-     * - 下一个关键帧落盘成正式 `.flv` 后自动清除 pending 并完成返回的 [SplitSegmentSubmission.completion]。
+     * - 下一个关键帧落盘成正式 `.flv` 后自动清除 pending 并完成返回的 [SplitSegmentSubmission.completion]；
+     * - 超过 [timeoutMillis]（默认 15 秒）仍未收到关键帧时自动取消等待并返回 [SplitSegmentOutcome.TimedOut]，避免按钮永久转圈。
      */
-    fun submitSplitSegment(session: RecordingSession): SplitSegmentSubmission {
+    fun submitSplitSegment(
+        session: RecordingSession,
+        timeoutMillis: Long = FlvRecorder.DEFAULT_SPLIT_TIMEOUT_MILLIS,
+    ): SplitSegmentSubmission {
         val (recorder, current) = synchronized(lock) {
             if (shuttingDown) return SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
             val live = session(session.key)?.takeIf {
@@ -284,7 +297,17 @@ object RecordingController {
         val submission = recorder.requestSegmentSplit()
         if (submission.status == SplitSegmentRequestStatus.QUEUED) {
             mutate(current) { it.copy(splitPending = recorder.isSplitPending()) }
-            submission.completion?.invokeOnCompletion {
+            val completion = submission.completion
+            val timeoutJob = if (timeoutMillis > 0L && completion is kotlinx.coroutines.CompletableDeferred<SplitSegmentOutcome>) {
+                scope.launch {
+                    kotlinx.coroutines.delay(timeoutMillis)
+                    recorder.cancelPendingSplitAsTimedOut(completion)
+                }
+            } else {
+                null
+            }
+            completion?.invokeOnCompletion {
+                timeoutJob?.cancel()
                 mutate(current) { it.copy(splitPending = recorder.isSplitPending()) }
             }
         } else if (submission.status == SplitSegmentRequestStatus.ALREADY_PENDING) {
@@ -293,8 +316,12 @@ object RecordingController {
         return submission
     }
 
-    fun submitSplitSegment(key: String): SplitSegmentSubmission =
-        session(key)?.let(::submitSplitSegment) ?: SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
+    fun submitSplitSegment(
+        key: String,
+        timeoutMillis: Long = FlvRecorder.DEFAULT_SPLIT_TIMEOUT_MILLIS,
+    ): SplitSegmentSubmission =
+        session(key)?.let { submitSplitSegment(it, timeoutMillis) }
+            ?: SplitSegmentSubmission(SplitSegmentRequestStatus.NOT_RECORDING)
 
     fun start(
         platform: PlatformId,
@@ -352,6 +379,10 @@ object RecordingController {
             }
             if (finishedDir != null && !shuttingDown) {
                 runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
+                sessionFinishedListeners.forEach { listener ->
+                    runCatching { listener(finishedDir, overrides) }
+                        .onFailure { err -> AppLog.w(TAG, "录制完成监听回调异常：${err.message}", err) }
+                }
             }
         }
         return true
@@ -636,6 +667,8 @@ object RecordingController {
                             prev.segmentsFinished != stats.segmentsFinished ||
                             prev.splitPending != stats.splitPending ||
                             prev.reconnects != stats.reconnects ||
+                            prev.reconnecting != stats.reconnecting ||
+                            prev.reconnectAttempt != stats.reconnectAttempt ||
                             prev.lastError != stats.lastError ||
                             (info?.roomTitle != null && info.roomTitle != lastPublishedTitle) ||
                             (info?.anchorName != null && info.anchorName != lastPublishedAnchor) ||

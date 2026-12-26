@@ -61,6 +61,8 @@ internal object ConfigTransfer {
                     optJSONObject(i)?.let { item ->
                         item.put("autoConvert", item.optInt("autoConvertToMp4", INHERIT_SWITCH))
                         item.put("recordSuperChat", item.optInt("recordDanmakuSuperChat", INHERIT_SWITCH))
+                        // 安全护栏：跨端导出不传播单主播自动投稿开启状态，避免误公开发布录播
+                        item.put("autoUploadBilibili", INHERIT_SWITCH)
                     }
                 }
             }
@@ -94,6 +96,7 @@ internal object ConfigTransfer {
         val cRaw = raw.optJSONObject("cleanup")
         val rcRaw = raw.optJSONObject("replayCleanup")
         val dsRaw = raw.optJSONObject("danmakuStyle")
+        val buRaw = raw.optJSONObject("bilibiliUpload")
         val hasSuperChatKey = raw.has("recordDanmakuSuperChat") || raw.has("recordSuperChat") || raw.has("recordSc")
         val importedFilter = raw.optJSONObject("danmakuFilter")
         val resolvedCollapseDuplicates = when {
@@ -246,6 +249,23 @@ internal object ConfigTransfer {
             },
             libraryRoomOrder = local.libraryRoomOrder,
             clipEditorLayout = local.clipEditorLayout,
+            bilibiliUpload = if (buRaw != null) {
+                local.bilibiliUpload.copy(
+                    // 安全护栏：绝不从外部配置文件静默开启自动投稿 B 站开关
+                    autoUploadEnabled = local.bilibiliUpload.autoUploadEnabled,
+                    copyright = if (buRaw.has("copyright")) decoded.bilibiliUpload.copyright else local.bilibiliUpload.copyright,
+                    sourceTemplate = if (buRaw.has("sourceTemplate") && !buRaw.isNull("sourceTemplate")) decoded.bilibiliUpload.sourceTemplate else local.bilibiliUpload.sourceTemplate,
+                    tid = if (buRaw.has("tid")) decoded.bilibiliUpload.tid else local.bilibiliUpload.tid,
+                    titleTemplate = if (buRaw.has("titleTemplate") && !buRaw.isNull("titleTemplate")) decoded.bilibiliUpload.titleTemplate else local.bilibiliUpload.titleTemplate,
+                    tags = if (buRaw.has("tags") && !buRaw.isNull("tags")) decoded.bilibiliUpload.tags else local.bilibiliUpload.tags,
+                    descTemplate = if (buRaw.has("descTemplate") && !buRaw.isNull("descTemplate")) decoded.bilibiliUpload.descTemplate else local.bilibiliUpload.descTemplate,
+                    line = if (buRaw.has("line") && !buRaw.isNull("line")) decoded.bilibiliUpload.line else local.bilibiliUpload.line,
+                    minDurationSeconds = if (buRaw.has("minDurationSeconds")) decoded.bilibiliUpload.minDurationSeconds else local.bilibiliUpload.minDurationSeconds,
+                    uploadCover = if (buRaw.has("uploadCover")) decoded.bilibiliUpload.uploadCover else local.bilibiliUpload.uploadCover,
+                ).sanitized()
+            } else {
+                local.bilibiliUpload
+            },
         ).sanitized()
     }
 
@@ -253,7 +273,10 @@ internal object ConfigTransfer {
         val existing = local.mapTo(HashSet()) { it.sessionKey }
         val added = ArrayList<Streamer>()
         incoming.forEach { streamer ->
-            if (existing.add(streamer.sessionKey)) added += streamer
+            if (existing.add(streamer.sessionKey)) {
+                // 安全护栏：导入主播一律重置自动投稿开关为继承全局，防止外部配置静默外发录像
+                added += streamer.copy(autoUploadBilibili = INHERIT_SWITCH)
+            }
         }
         return MergeOutcome(
             streamers = local + added,

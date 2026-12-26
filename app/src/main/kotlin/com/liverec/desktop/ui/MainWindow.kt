@@ -914,6 +914,7 @@ private fun LiveMacSidebar(
                             ConversionController.tasks,
                             EditingExportController.jobs,
                             SubtitleService.jobs,
+                            com.liverec.desktop.upload.BilibiliUploadController.tasks,
                             ::activeBackgroundTaskCount,
                         ).distinctUntilChanged()
                     }.collectAsState(
@@ -921,6 +922,7 @@ private fun LiveMacSidebar(
                             ConversionController.tasks.value,
                             EditingExportController.jobs.value,
                             SubtitleService.jobs.value,
+                            com.liverec.desktop.upload.BilibiliUploadController.tasks.value,
                         ),
                     )
                     if (convertingCount > 0) "$convertingCount" else null

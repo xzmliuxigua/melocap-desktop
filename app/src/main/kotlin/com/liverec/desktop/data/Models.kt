@@ -194,6 +194,8 @@ data class Streamer(
     val autoConvertToMp4: Int = INHERIT_SWITCH,
     /** 转封装后删掉 FLV 源分段；INHERIT_SWITCH = 跟随全局。 */
     val deleteSourceAfterConvert: Int = INHERIT_SWITCH,
+    /** 录完/转完自动投稿 B 站；INHERIT_SWITCH = 跟随全局。 */
+    val autoUploadBilibili: Int = INHERIT_SWITCH,
     /** 礼物录制；INHERIT_SWITCH = 跟随全局。 */
     val recordDanmakuGift: Int = INHERIT_SWITCH,
     /** 醒目留言录制；INHERIT_SWITCH = 跟随全局。 */
@@ -252,6 +254,7 @@ data class Streamer(
         recordDanmaku = sanitizePerRoomRecordDanmaku(recordDanmaku),
         autoConvertToMp4 = sanitizePerRoomSwitch(autoConvertToMp4),
         deleteSourceAfterConvert = sanitizePerRoomSwitch(deleteSourceAfterConvert),
+        autoUploadBilibili = sanitizePerRoomSwitch(autoUploadBilibili),
         recordDanmakuGift = sanitizePerRoomSwitch(recordDanmakuGift),
         recordDanmakuSuperChat = sanitizePerRoomSwitch(recordDanmakuSuperChat),
         keepForever = keepForever,
@@ -845,6 +848,38 @@ data class ClipEditorLayoutPrefs(
     }
 }
 
+data class BilibiliUploadConfig(
+    val autoUploadEnabled: Boolean = false,
+    val copyright: Int = 2,
+    val sourceTemplate: String = "{平台}直播间 {房间号}",
+    val tid: Int = 171,
+    val titleTemplate: String = "【{主播名}】{日期} {标题}",
+    val tags: String = "直播录像,录播",
+    val descTemplate: String = "{主播名} {日期} {时间} 直播录像",
+    val line: String = "auto",
+    val minDurationSeconds: Int = 60,
+    val uploadCover: Boolean = true,
+) {
+    fun sanitized(): BilibiliUploadConfig = copy(
+        copyright = if (copyright == 1) 1 else 2,
+        sourceTemplate = sourceTemplate.trim().take(200).ifEmpty { DEFAULT_SOURCE_TEMPLATE },
+        tid = tid.coerceIn(1, 99_999),
+        titleTemplate = titleTemplate.trim().take(100).ifEmpty { DEFAULT_TITLE_TEMPLATE },
+        tags = tags.trim().take(200).ifEmpty { DEFAULT_TAGS },
+        descTemplate = descTemplate.trim().take(1000),
+        line = line.trim().lowercase().takeIf { it in SUPPORTED_LINES } ?: "auto",
+        minDurationSeconds = minDurationSeconds.coerceIn(0, 7_200),
+    )
+
+    companion object {
+        const val DEFAULT_SOURCE_TEMPLATE = "{平台}直播间 {房间号}"
+        const val DEFAULT_TITLE_TEMPLATE = "【{主播名}】{日期} {标题}"
+        const val DEFAULT_TAGS = "直播录像,录播"
+        const val DEFAULT_DESC_TEMPLATE = "{主播名} {日期} {时间} 直播录像"
+        val SUPPORTED_LINES = setOf("auto", "bda2", "ws", "qn", "tx", "txa")
+    }
+}
+
 data class MonitorConfig(
     val monitoringEnabled: Boolean = true,
     val pollIntervalSeconds: Int = DEFAULT_POLL_SECONDS,
@@ -946,6 +981,8 @@ data class MonitorConfig(
     val libraryRoomOrder: List<String> = emptyList(),
     // 剪辑工作台左右边栏折叠状态与面板分割比例（本机界面偏好，不随跨端配置导入导出同步）
     val clipEditorLayout: ClipEditorLayoutPrefs = ClipEditorLayoutPrefs(),
+    // B 站自动投稿配置（默认关闭，跨端导入不静默翻开自动上传开关）
+    val bilibiliUpload: BilibiliUploadConfig = BilibiliUploadConfig(),
 ) {
     fun effectiveReplaySurgeParams(): ReplaySurgeParams =
         ReplaySurgeParams(
@@ -1009,6 +1046,7 @@ data class MonitorConfig(
                 .distinct()
                 .toList(),
             clipEditorLayout = clipEditorLayout.sanitized(),
+            bilibiliUpload = bilibiliUpload.sanitized(),
         )
     }
 

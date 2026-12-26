@@ -364,6 +364,9 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                                 }
                                             }
                                         },
+                                        onUploadSubmitted = {
+                                            snackbarMessage = I18nCatalog.tr(language, "已加入 B 站投稿队列，可在转码队列查看进度")
+                                        },
                                         onDelete = { deleteTarget = item },
                                     )
                                 }
@@ -502,6 +505,7 @@ internal fun ExportGridCard(
     onQuickClip: () -> Unit = {},
     onProperties: () -> Unit,
     onOpenExternal: () -> Unit,
+    onUploadSubmitted: () -> Unit = {},
     onDelete: () -> Unit,
 ) {
     val language = LocalAppLanguage.current
@@ -603,11 +607,39 @@ internal fun ExportGridCard(
         label = "export_card_border",
     )
 
+    var showUploadDialog by remember(item.canonicalPath) { mutableStateOf(false) }
+    if (showUploadDialog) {
+        val uploadCfg = remember {
+            MonitorHost.currentConfigOrNull()?.bilibiliUpload ?: com.liverec.desktop.data.BilibiliUploadConfig()
+        }
+        val safeExportSource = displayLabel.ifBlank { I18nCatalog.tr(language, "导出作品") }
+        val initialMeta = remember(item.canonicalPath, uploadCfg, safeExportSource) {
+            com.liverec.desktop.upload.BilibiliUploadMetadata(
+                title = displayLabel.ifBlank { item.file.nameWithoutExtension }.take(80),
+                copyright = uploadCfg.copyright,
+                source = safeExportSource.take(200),
+                tid = uploadCfg.tid,
+                tags = uploadCfg.tags,
+                desc = "",
+                line = uploadCfg.line,
+            )
+        }
+        com.liverec.desktop.ui.components.BilibiliUploadDialog(
+            files = listOf(item.file),
+            initialMetadata = initialMeta,
+            sessionDir = null,
+            precomputedTotalBytes = item.sizeBytes,
+            onDismissRequest = { showUploadDialog = false },
+            onSubmitted = { onUploadSubmitted() },
+        )
+    }
+
     ContextMenuArea(
         items = {
             listOfNotNull(
                 if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "播放")) { onPlay() } else null,
                 if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "快速切片")) { onQuickClip() } else null,
+                if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "投稿到 B 站")) { showUploadDialog = true } else null,
                 if (item.isPlayable) ContextMenuItem(I18nCatalog.tr(language, "用外部播放器打开")) { onOpenExternal() } else null,
                 ContextMenuItem(I18nCatalog.tr(language, "视频属性")) { onProperties() },
                 ContextMenuItem(I18nCatalog.tr(language, "在文件夹中显示")) { openFolderAsync() },
@@ -802,6 +834,16 @@ internal fun ExportGridCard(
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (item.isPlayable) {
+                                AppTooltip(tr("投稿到 B 站")) {
+                                    IconButton(onClick = { showUploadDialog = true }, modifier = Modifier.size(26.dp)) {
+                                        Icon(
+                                            imageVector = Icons.Default.CloudUpload,
+                                            contentDescription = tr("投稿到 B 站"),
+                                            tint = AppleColors.LabelSecondary,
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
                                 AppTooltip(tr("用外部播放器打开")) {
                                     IconButton(onClick = onOpenExternal, modifier = Modifier.size(26.dp)) {
                                         Icon(

@@ -57,6 +57,8 @@ data class ConvertTask(
     /** 本场录制带来的房间级覆盖项；手动发起的转换用默认（全继承）。 */
     val overrides: RoomOverrides = RoomOverrides(),
     val burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
+    /** 是否由录制完成自动触发；仅自动转封装完成时才通知自动投稿链路，防止手动转码误发旧录播。 */
+    val automatic: Boolean = false,
 )
 
 object ConversionController {
@@ -71,6 +73,11 @@ object ConversionController {
 
     private val runningJobs = mutableMapOf<String, Job>()
     private val sessionMutexes = ConcurrentHashMap<String, Mutex>()
+    private val transmuxCompletedListeners = java.util.concurrent.CopyOnWriteArrayList<(File, File, RoomOverrides) -> Unit>()
+
+    fun addTransmuxCompletedListener(listener: (sessionDir: File, outputFile: File, overrides: RoomOverrides) -> Unit) {
+        transmuxCompletedListeners += listener
+    }
 
     // 额度来自用户设置，而用户改这个值时很可能已经有任务在跑 ——
     // 所以闸门每次取号都现读配置，不用定容量的 Semaphore。见 [ConcurrencyGate]。
@@ -122,7 +129,7 @@ object ConversionController {
         }
 
         AppLog.i(TAG, "录制完成，自动触发无损转封装 MP4：${sessionDir.name}")
-        enqueue(sessionDir, ConvertMode.TRANSMUX, overrides)
+        enqueue(sessionDir, ConvertMode.TRANSMUX, overrides, automatic = true)
     }
 
     fun enqueue(
@@ -130,6 +137,7 @@ object ConversionController {
         mode: ConvertMode,
         overrides: RoomOverrides = RoomOverrides(),
         burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
+        automatic: Boolean = false,
     ): String {
         val id = UUID.randomUUID().toString()
         // 排队也是占用，先和实际删除竞争租约，再读取场次信息或向队列公开任务。
@@ -148,6 +156,7 @@ object ConversionController {
                 label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name,
                 overrides = overrides,
                 burnOptions = burnOptions,
+                automatic = automatic,
             )
             if (lease == null || reason != null) {
                 lease?.close()
@@ -203,12 +212,12 @@ object ConversionController {
     fun enqueueRemuxMkv(sessionDir: File): String = enqueue(sessionDir, ConvertMode.MKV_SUBTITLE)
     fun enqueueBurnDanmaku(sessionDir: File): String = enqueue(sessionDir, ConvertMode.BURN_DANMAKU)
 
-    /** 重新入队失败或取消的任务，沿用原任务的房间覆盖项与压制图层。 */
+    /** 重新入队失败或取消的任务，沿用原任务的房间覆盖项、自动标记与压制图层。 */
     fun retry(id: String): String? {
         val task = _tasks.value.firstOrNull {
             it.id == id && (it.phase == ConvertPhase.FAILED || it.phase == ConvertPhase.CANCELLED)
         } ?: return null
-        return enqueue(task.sessionDir, task.mode, task.overrides, task.burnOptions)
+        return enqueue(task.sessionDir, task.mode, task.overrides, task.burnOptions, automatic = task.automatic)
     }
 
     fun cancel(id: String) {
@@ -314,6 +323,12 @@ object ConversionController {
             it.copy(phase = ConvertPhase.COMPLETED, progress = 1f, message = "已完成", outputFile = resultFile)
         }
         AppLog.i(TAG, "转换任务完成：${task.label} -> ${resultFile.name}")
+        if (task.mode == ConvertMode.TRANSMUX && task.automatic) {
+            transmuxCompletedListeners.forEach { listener ->
+                runCatching { listener(task.sessionDir, resultFile, task.overrides) }
+                    .onFailure { err -> AppLog.w(TAG, "转封装完成监听回调异常：${err.message}", err) }
+            }
+        }
     }
 
     /** 如果任何分段（包括还没打开的后段）被占用，则一段也不删。 */

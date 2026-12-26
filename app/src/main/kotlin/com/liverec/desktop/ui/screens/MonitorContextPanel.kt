@@ -409,7 +409,18 @@ internal fun MonitorRoomDetail(
                     RoomPlatform(streamer, ms)
                 }
             }
-            val presented = row.presentedStatus(ms)
+            val isReconnecting = session?.phase == Phase.RECORDING && session.stats?.reconnecting == true
+            val presented = row.presentedStatus(ms).let { base ->
+                if (isReconnecting) {
+                    base.copy(
+                        label = ms.statusReconnecting,
+                        tone = com.liverec.desktop.ui.components.DesktopStatusTone.Warning,
+                        icon = com.liverec.desktop.ui.components.DesktopStatusTone.Warning.icon,
+                    )
+                } else {
+                    base
+                }
+            }
             val insetShape = RoundedCornerShape(12.dp)
             Column(
                 modifier = Modifier

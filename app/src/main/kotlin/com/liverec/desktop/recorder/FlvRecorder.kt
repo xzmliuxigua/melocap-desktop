@@ -8,12 +8,14 @@ import com.liverec.desktop.platform.StreamNotAvailableException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -23,8 +25,12 @@ import okio.BufferedSource
 import okio.buffer
 import okio.source
 import java.io.File
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlin.math.min
@@ -39,6 +45,7 @@ enum class SplitSegmentRequestStatus {
 
 sealed interface SplitSegmentOutcome {
     data class Completed(val file: File, val durationMillis: Long) : SplitSegmentOutcome
+    data object TimedOut : SplitSegmentOutcome
     data object Cancelled : SplitSegmentOutcome
 }
 
@@ -79,6 +86,7 @@ class FlvRecorder(
         com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
     },
     private val tagSink: FlvTagSink? = null,
+    private val pipeIdleTimeoutMillis: Long = PIPE_IDLE_TIMEOUT_MILLIS,
 ) {
 
     // 保留原来以 FFmpeg provider 尾随 lambda 传参的写法。
@@ -90,7 +98,17 @@ class FlvRecorder(
         maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
         stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
         ffmpegBinProvider: () -> String,
-    ) : this(sessionDir, resolve, client, segmentMillis, maxSegmentBytes, stallTimeoutMillis, ffmpegBinProvider, null)
+    ) : this(
+        sessionDir,
+        resolve,
+        client,
+        segmentMillis,
+        maxSegmentBytes,
+        stallTimeoutMillis,
+        ffmpegBinProvider,
+        null,
+        PIPE_IDLE_TIMEOUT_MILLIS,
+    )
 
     private val _stats = MutableStateFlow(RecorderStats())
     val stats: StateFlow<RecorderStats> = _stats.asStateFlow()
@@ -152,6 +170,19 @@ class FlvRecorder(
         return SplitSegmentSubmission(SplitSegmentRequestStatus.QUEUED, deferred)
     }
 
+    /**
+     * 超时取消指定的挂起切段请求：仅当当前仍是该次请求时原子清空，避免误取消后续新的切段请求。
+     */
+    internal fun cancelPendingSplitAsTimedOut(expected: CompletableDeferred<SplitSegmentOutcome>): Boolean {
+        if (pendingManualSplit.compareAndSet(expected, null)) {
+            AppLog.w(TAG, "手动切段等待关键帧超时，已自动取消等待")
+            expected.complete(SplitSegmentOutcome.TimedOut)
+            publishStatsNow()
+            return true
+        }
+        return false
+    }
+
     internal var onFinishing: (() -> Unit)? = null
     private var firstMarkerFrameOutTs: Long? = null
     private val pendingManualSplit = AtomicReference<CompletableDeferred<SplitSegmentOutcome>?>(null)
@@ -182,6 +213,12 @@ class FlvRecorder(
 
     @Volatile
     private var reconnects = 0
+
+    @Volatile
+    private var reconnecting = false
+
+    @Volatile
+    private var reconnectAttempt = 0
 
     @Volatile
     private var kbps = 0
@@ -275,21 +312,28 @@ class FlvRecorder(
 
                 if (pulled >= HEALTHY_BYTES) consecutiveFailures = 0 else consecutiveFailures++
                 reconnects++
-                publishStatsNow()
-
                 if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
                     val message = "连续 $consecutiveFailures 次拉流失败，停止录制"
                     lastError = message
+                    reconnecting = false
+                    reconnectAttempt = 0
                     publishStatsNow()
                     AppLog.e(TAG, message)
                     break
                 }
+
+                reconnecting = true
+                reconnectAttempt = consecutiveFailures.coerceAtLeast(1)
+                kbps = 0
+                publishStatsNow()
 
                 val wait = backoffMillis(consecutiveFailures)
                 AppLog.i(TAG, "${wait / 1000} 秒后重连（连续失败 $consecutiveFailures 次）")
                 delay(wait)
             }
         } finally {
+            reconnecting = false
+            reconnectAttempt = 0
             if (tagSink == null) {
                 try {
                     onFinishing?.invoke()
@@ -319,16 +363,28 @@ class FlvRecorder(
         }
     }
 
+    private fun terminateProcessTree(proc: Process) {
+        runCatching {
+            proc.toHandle().descendants().forEach { child ->
+                runCatching { child.destroyForcibly() }
+            }
+        }
+        runCatching { if (proc.isAlive) proc.destroyForcibly() }
+        runCatching { proc.inputStream.close() }
+    }
+
     fun stop() {
         stopped = true
         activeCall?.cancel()
-        activeProcess?.let { proc ->
-            runCatching { if (proc.isAlive) proc.destroyForcibly() }
-        }
+        activeProcess?.let(::terminateProcessTree)
     }
 
     private suspend fun pullOnce(info: StreamInfo): PullResult = withContext(Dispatchers.IO) {
-        if (info.format == StreamFormat.TS) {
+        if (info.format == StreamFormat.TS ||
+            info.format == StreamFormat.RTMP ||
+            info.url.startsWith("rtmp://", ignoreCase = true) ||
+            info.url.startsWith("rtmps://", ignoreCase = true)
+        ) {
             return@withContext pullTsOnce(info)
         }
         val request = Request.Builder()
@@ -362,28 +418,42 @@ class FlvRecorder(
 
     private suspend fun pullTsOnce(info: StreamInfo): PullResult {
         val ffmpegBin = ffmpegBinProvider()
+        val isRtmp = info.format == StreamFormat.RTMP ||
+            info.url.startsWith("rtmp://", ignoreCase = true) ||
+            info.url.startsWith("rtmps://", ignoreCase = true)
         val cmd = buildList {
             add(ffmpegBin)
             add("-nostdin")
             add("-hide_banner")
             add("-loglevel"); add("error")
-            if (info.headers.isNotEmpty()) {
+            if (!isRtmp && info.headers.isNotEmpty()) {
                 val headerText = info.headers.entries.joinToString("\r\n") { (k, v) ->
                     "${k.replace("\r", "").replace("\n", "")}: ${v.replace("\r", "").replace("\n", "")}"
                 } + "\r\n"
                 add("-headers"); add(headerText)
             }
-            add("-rw_timeout"); add("15000000")
+            if (!isRtmp) {
+                add("-rw_timeout"); add("15000000")
+            }
             add("-i"); add(info.url)
             add("-c"); add("copy")
             add("-f"); add("flv")
             add("pipe:1")
         }
-        AppLog.i(TAG, "启动 FFmpeg TS→FLV 管道拉流")
+        AppLog.i(TAG, if (isRtmp) "启动 FFmpeg RTMP→FLV 管道拉流" else "启动 FFmpeg TS→FLV 管道拉流")
         val process = ProcessBuilder(cmd)
             .redirectErrorStream(false)
             .start()
         activeProcess = process
+        val cancelHandle = currentCoroutineContext()[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) terminateProcessTree(process)
+        }
+        if (stopped || !currentCoroutineContext().isActive) {
+            cancelHandle?.dispose()
+            activeProcess = null
+            terminateProcessTree(process)
+            return PullResult(0L, closedByServer = false)
+        }
 
         val stderrTail = ArrayDeque<String>(12)
         val stderrThread = thread(isDaemon = true, name = "ffmpeg-ts-stderr") {
@@ -401,17 +471,62 @@ class FlvRecorder(
             }
         }
 
+        val lastPipeActivityNanos = AtomicLong(System.nanoTime())
+        val pipeWatchdogTriggered = AtomicBoolean(false)
+
         try {
-            val source = process.inputStream.source().buffer()
+            val trackedStream: InputStream = object : FilterInputStream(process.inputStream) {
+                override fun read(): Int {
+                    val v = super.read()
+                    if (v >= 0) lastPipeActivityNanos.set(System.nanoTime())
+                    return v
+                }
+
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    val n = super.read(b, off, len)
+                    if (n > 0) lastPipeActivityNanos.set(System.nanoTime())
+                    return n
+                }
+            }
+            val source = trackedStream.source().buffer()
             var streamError: IOException? = null
-            val result = try {
-                consumeFlvSource(source)
-            } catch (e: IOException) {
-                if (stopped) return PullResult(0L, closedByServer = false)
-                streamError = e
-                PullResult(0L, closedByServer = false)
-            } finally {
-                runCatching { source.close() }
+            val result = coroutineScope {
+                val watchdogJob = if (pipeIdleTimeoutMillis > 0L) {
+                    val timeoutNanos = TimeUnit.MILLISECONDS.toNanos(pipeIdleTimeoutMillis)
+                    val pollMillis = minOf(1_000L, (pipeIdleTimeoutMillis / 4L).coerceAtLeast(50L))
+                    launch(Dispatchers.Default) {
+                        while (!stopped && isActive) {
+                            delay(pollMillis)
+                            if (System.nanoTime() - lastPipeActivityNanos.get() >= timeoutNanos) {
+                                pipeWatchdogTriggered.set(true)
+                                AppLog.w(
+                                    TAG,
+                                    "FFmpeg 拉流管道已 ${pipeIdleTimeoutMillis / 1000}s 未输出新数据，强制终止僵死子进程并触发重连",
+                                )
+                                terminateProcessTree(process)
+                                break
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+                try {
+                    consumeFlvSource(source)
+                } catch (e: IOException) {
+                    if (stopped) return@coroutineScope PullResult(0L, closedByServer = false)
+                    streamError = e
+                    PullResult(0L, closedByServer = false)
+                } finally {
+                    watchdogJob?.cancel()
+                    runCatching { source.close() }
+                }
+            }
+            if (pipeWatchdogTriggered.get() && !stopped) {
+                stderrThread.join(500)
+                val detail = synchronized(stderrTail) { stderrTail.joinToString(" | ") }
+                val suffix = if (detail.isNotEmpty()) "：$detail" else ""
+                throw IOException("FFmpeg 拉流管道超过 ${pipeIdleTimeoutMillis / 1000}s 无数据$suffix", streamError)
             }
             val exited = process.waitFor(3, TimeUnit.SECONDS)
             if (exited && !stopped && process.exitValue() != 0 && result.bytes == 0L) {
@@ -422,10 +537,9 @@ class FlvRecorder(
             if (streamError != null) throw streamError
             return result
         } finally {
+            cancelHandle?.dispose()
             activeProcess = null
-            if (process.isAlive) {
-                process.destroyForcibly()
-            }
+            terminateProcessTree(process)
             stderrThread.join(500)
         }
     }
@@ -478,6 +592,11 @@ class FlvRecorder(
                     lastRawTs = tag.timestamp
                     lastAdvanceWall = now
                     if (firstTagOfConnection) {
+                        if (reconnecting) {
+                            reconnecting = false
+                            reconnectAttempt = 0
+                            publishStatsNow()
+                        }
                         if (hasConnectedBefore && tagSink == null && segment != null && segmentMediaFrames > 0) {
                             // 真正重连拿到新连接数据后再无损封口上一分段，既隔离新旧流 SPS/PPS，
                             // 又不打断直播正常结束时 onFinishing -> closeSegment 的收尾顺序。
@@ -761,18 +880,26 @@ class FlvRecorder(
         lastError = lastError,
         markerPositionMillis = markerPositionMillis,
         splitPending = pendingManualSplit.get() != null,
+        reconnecting = reconnecting,
+        reconnectAttempt = reconnectAttempt,
     )
 
+    private val statsLock = Any()
+
     private fun publishStatsNow() {
-        lastStatsPublishNanos = System.nanoTime()
-        _stats.value = buildStatsSnapshot()
+        synchronized(statsLock) {
+            lastStatsPublishNanos = System.nanoTime()
+            _stats.value = buildStatsSnapshot()
+        }
     }
 
     private fun publishStatsThrottled() {
-        val nowNanos = System.nanoTime()
-        if (lastStatsPublishNanos == 0L || nowNanos - lastStatsPublishNanos >= STATS_PUBLISH_INTERVAL_NANOS) {
-            lastStatsPublishNanos = nowNanos
-            _stats.value = buildStatsSnapshot()
+        synchronized(statsLock) {
+            val nowNanos = System.nanoTime()
+            if (lastStatsPublishNanos == 0L || nowNanos - lastStatsPublishNanos >= STATS_PUBLISH_INTERVAL_NANOS) {
+                lastStatsPublishNanos = nowNanos
+                _stats.value = buildStatsSnapshot()
+            }
         }
     }
 
@@ -790,6 +917,8 @@ class FlvRecorder(
         private const val MAX_CONSECUTIVE_FAILURES = 8
         private const val MAX_TS_STEP_MILLIS = 15_000L
         const val STALL_TIMEOUT_MILLIS = 60_000L
+        const val PIPE_IDLE_TIMEOUT_MILLIS = 35_000L
+        const val DEFAULT_SPLIT_TIMEOUT_MILLIS = 15_000L
 
         private const val MAX_DEAD_CONNECTIONS = 2
         private const val INITIAL_BACKOFF_MILLIS = 2_000L
@@ -815,4 +944,6 @@ data class RecorderStats(
     val lastError: String? = null,
     val markerPositionMillis: Long = 0L,
     val splitPending: Boolean = false,
+    val reconnecting: Boolean = false,
+    val reconnectAttempt: Int = 0,
 )

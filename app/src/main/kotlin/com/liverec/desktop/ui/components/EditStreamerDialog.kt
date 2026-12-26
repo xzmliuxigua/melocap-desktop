@@ -121,6 +121,10 @@ fun EditStreamerDialog(
         mutableStateOf(effectiveSwitch(streamer.deleteSourceAfterConvert, initialGlobal.deleteSourceAfterConvert))
     }
     var deleteSourceTouched by remember(streamer.id) { mutableStateOf(false) }
+    var autoUploadBilibili by remember(streamer.id) {
+        mutableStateOf(effectiveSwitch(streamer.autoUploadBilibili, initialGlobal.bilibiliUpload.autoUploadEnabled))
+    }
+    var uploadTouched by remember(streamer.id) { mutableStateOf(false) }
     var recordDanmakuGift by remember(streamer.id) {
         mutableStateOf(effectiveSwitch(streamer.recordDanmakuGift, initialGlobal.recordDanmakuGift))
     }
@@ -175,6 +179,11 @@ fun EditStreamerDialog(
                             if (deleteSourceAfterConvert) SWITCH_ON else SWITCH_OFF
                         } else {
                             streamer.deleteSourceAfterConvert
+                        },
+                        autoUploadBilibili = if (uploadTouched) {
+                            if (autoUploadBilibili) SWITCH_ON else SWITCH_OFF
+                        } else {
+                            streamer.autoUploadBilibili
                         },
                         recordDanmakuGift = if (giftTouched) {
                             if (recordDanmakuGift) SWITCH_ON else SWITCH_OFF
@@ -400,6 +409,15 @@ fun EditStreamerDialog(
                         onCheckedChange = {
                             deleteSourceAfterConvert = it
                             deleteSourceTouched = true
+                        },
+                    )
+                    StreamerToggleRow(
+                        label = tr("录完自动投稿到 B 站"),
+                        hint = tr("按「设置 → 平台账号」中的 B 站投稿模板自动上传本主播录播"),
+                        checked = autoUploadBilibili,
+                        onCheckedChange = {
+                            autoUploadBilibili = it
+                            uploadTouched = true
                         },
                     )
                 }

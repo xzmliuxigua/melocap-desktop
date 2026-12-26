@@ -142,6 +142,7 @@ internal object ConfigCodec {
             put("libraryRoomOrder", JSONArray(config.libraryRoomOrder))
         }
         encodeClipEditorLayout(this, config.clipEditorLayout)
+        encodeBilibiliUpload(this, config.bilibiliUpload)
     }
 
     fun decodeConfig(json: JSONObject): MonitorConfig {
@@ -377,6 +378,7 @@ internal object ConfigCodec {
         ),
         libraryRoomOrder = decodeStringList(json.optJSONArray("libraryRoomOrder")),
         clipEditorLayout = decodeClipEditorLayout(json.optJSONObject("clipEditorLayout")),
+        bilibiliUpload = decodeBilibiliUpload(json.optJSONObject("bilibiliUpload")),
     ).sanitized()
     }
 
@@ -751,6 +753,7 @@ internal object ConfigCodec {
         put("recordDanmaku", streamer.recordDanmaku)
         put("autoConvertToMp4", streamer.autoConvertToMp4)
         put("deleteSourceAfterConvert", streamer.deleteSourceAfterConvert)
+        put("autoUploadBilibili", streamer.autoUploadBilibili)
         put("recordDanmakuGift", streamer.recordDanmakuGift)
         put("recordDanmakuSuperChat", streamer.recordDanmakuSuperChat)
         put("keepForever", streamer.keepForever)
@@ -786,6 +789,7 @@ internal object ConfigCodec {
                 json.optInt("autoConvert", INHERIT_SWITCH)
             },
             deleteSourceAfterConvert = json.optInt("deleteSourceAfterConvert", INHERIT_SWITCH),
+            autoUploadBilibili = json.optInt("autoUploadBilibili", INHERIT_SWITCH),
             recordDanmakuGift = json.optInt("recordDanmakuGift", INHERIT_SWITCH),
             recordDanmakuSuperChat = when {
                 json.has("recordDanmakuSuperChat") -> json.optInt("recordDanmakuSuperChat", INHERIT_SWITCH)
@@ -818,4 +822,41 @@ internal object ConfigCodec {
 
     fun decodeStreamers(array: JSONArray): List<Streamer> =
         (0 until array.length()).mapNotNull { array.optJSONObject(it)?.let(::decodeStreamer) }
+
+    private fun encodeBilibiliUpload(root: JSONObject, cfg: BilibiliUploadConfig) {
+        val clean = cfg.sanitized()
+        root.put(
+            "bilibiliUpload",
+            JSONObject().apply {
+                put("autoUploadEnabled", clean.autoUploadEnabled)
+                put("copyright", clean.copyright)
+                put("sourceTemplate", clean.sourceTemplate)
+                put("tid", clean.tid)
+                put("titleTemplate", clean.titleTemplate)
+                put("tags", clean.tags)
+                put("descTemplate", clean.descTemplate)
+                put("line", clean.line)
+                put("minDurationSeconds", clean.minDurationSeconds)
+                put("uploadCover", clean.uploadCover)
+            },
+        )
+    }
+
+    private fun decodeBilibiliUpload(json: JSONObject?): BilibiliUploadConfig {
+        if (json == null) return BilibiliUploadConfig()
+        fun strOrDefault(key: String, default: String): String =
+            if (json.has(key) && !json.isNull(key)) json.optString(key, default) else default
+        return BilibiliUploadConfig(
+            autoUploadEnabled = json.optBoolean("autoUploadEnabled", false),
+            copyright = json.optInt("copyright", 2),
+            sourceTemplate = strOrDefault("sourceTemplate", BilibiliUploadConfig.DEFAULT_SOURCE_TEMPLATE),
+            tid = json.optInt("tid", 171),
+            titleTemplate = strOrDefault("titleTemplate", BilibiliUploadConfig.DEFAULT_TITLE_TEMPLATE),
+            tags = strOrDefault("tags", BilibiliUploadConfig.DEFAULT_TAGS),
+            descTemplate = strOrDefault("descTemplate", BilibiliUploadConfig.DEFAULT_DESC_TEMPLATE),
+            line = strOrDefault("line", "auto"),
+            minDurationSeconds = json.optInt("minDurationSeconds", 60),
+            uploadCover = json.optBoolean("uploadCover", true),
+        ).sanitized()
+    }
 }

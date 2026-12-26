@@ -391,4 +391,174 @@ class ManualSplitSegmentTest {
         assertTrue(File(crashedDir, "seg_000.flv").exists())
         assertTrue("救回残留后应触发 RecordingStorage.revision 递增", RecordingStorage.revision.value > revBefore)
     }
+
+    @Test(timeout = 20_000L)
+    fun `FFmpeg TS pipe watchdog terminates hung process and exposes reconnecting state`() = runBlocking {
+        // 用系统自带的可执行程序模拟挂死且永不输出数据的 FFmpeg 子进程（ping 127.0.0.1 -n 30 > nul）
+        val fakeFfmpeg = File(tempFolder.root, "hung_ffmpeg.bat").apply {
+            writeText("@echo off\r\nping -n 30 127.0.0.1 >nul\r\n")
+        }
+        val sessionDir = tempFolder.newFolder("hung_pipe_session")
+        val calls = AtomicInteger(0)
+        val sawReconnecting = java.util.concurrent.atomic.AtomicBoolean(false)
+        val sawAttempt = AtomicInteger(0)
+
+        val recorder = FlvRecorder(
+            sessionDir = sessionDir,
+            resolve = {
+                if (calls.getAndIncrement() == 0) {
+                    StreamInfo(url = "http://127.0.0.1:9/live.m3u8", format = StreamFormat.TS)
+                } else {
+                    throw StreamNotAvailableException("重连收尾")
+                }
+            },
+            ffmpegBinProvider = { fakeFfmpeg.absolutePath },
+            pipeIdleTimeoutMillis = 400L,
+        )
+
+        val watcher = launch(Dispatchers.Default) {
+            recorder.stats.collect { st ->
+                if (st.reconnecting) {
+                    sawReconnecting.set(true)
+                    sawAttempt.set(st.reconnectAttempt)
+                }
+            }
+        }
+        val startMs = System.currentTimeMillis()
+        try {
+            withTimeout(12_000L) { recorder.run() }
+        } finally {
+            watcher.cancel()
+        }
+        val elapsed = System.currentTimeMillis() - startMs
+
+        assertTrue("看门狗应在数秒内强制中止挂死子进程并进入重连（实际耗时 ${elapsed}ms）", elapsed < 8_000L)
+        assertTrue("看门狗中止后应触发下一次 resolve 重连尝试", calls.get() >= 2)
+        assertTrue("重连退避期间 RecorderStats.reconnecting 必须为 true", sawReconnecting.get())
+        assertTrue("重连次数 reconnectAttempt 必须 >= 1", sawAttempt.get() >= 1)
+        assertFalse("录制完全结束后 reconnecting 必须归零", recorder.stats.value.reconnecting)
+    }
+
+    @Test(timeout = 15_000L)
+    fun `manual split times out cleanly when stream stalls without new keyframes and allows retry`() = runBlocking {
+        val allowSecondIdr = CountDownLatch(1)
+        val allowClose = CountDownLatch(1)
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val serverThread = thread(isDaemon = true) {
+            runCatching {
+                server.accept().use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (!reader.readLine().isNullOrEmpty()) Unit
+                    val out = sock.getOutputStream()
+                    out.write(
+                        "HTTP/1.1 200 OK\r\nContent-Type: video/x-flv\r\nConnection: close\r\n\r\n"
+                            .toByteArray(Charsets.US_ASCII),
+                    )
+                    Flv.writeFileHeader(out)
+                    out.write(tagBytes(0L, avcSeq))
+                    out.write(tagBytes(0L, avcKey))
+                    out.write(tagBytes(500L, avcInter))
+                    out.flush()
+
+                    // 故意停顿模拟卡流，等超时发生后再恢复推关键帧
+                    assertTrue(allowSecondIdr.await(10, TimeUnit.SECONDS))
+                    out.write(tagBytes(1_200L, avcKey))
+                    out.write(tagBytes(1_700L, avcInter))
+                    out.flush()
+
+                    assertTrue(allowClose.await(5, TimeUnit.SECONDS))
+                }
+            }
+        }
+
+        val sessionDir = tempFolder.newFolder("split_timeout_session")
+        val calls = AtomicInteger(0)
+        val recorder = FlvRecorder(
+            sessionDir = sessionDir,
+            resolve = {
+                if (calls.getAndIncrement() == 0) {
+                    StreamInfo(url = "http://127.0.0.1:$port/live.flv", format = StreamFormat.FLV)
+                } else {
+                    throw StreamNotAvailableException("结束")
+                }
+            },
+            segmentMillis = resolveSegmentMillis(SEGMENT_NEVER),
+        )
+        val key = "test:split_timeout_${System.nanoTime()}"
+        val session = RecordingSession(
+            key = key,
+            platform = PlatformId.BILIBILI,
+            roomInput = "1001",
+            roomId = "1001",
+            phase = Phase.RECORDING,
+            sessionDir = sessionDir,
+            recordingId = "rec-timeout-1",
+        )
+        RecordingController.resetShutdownForTest()
+        RecordingController.upsertSessionForTest(session)
+        RecordingController.attachRecorderForTest(key, recorder)
+        val job = launch(Dispatchers.IO) { recorder.run() }
+        try {
+            withTimeout(5_000L) {
+                while (recorder.currentOutputDurationMillis() < 500L) delay(15)
+            }
+
+            // 1. 发起带 250ms 超时的切段：期间无新关键帧，应自动 TimedOut 并清除 splitPending
+            val timedOutSub = RecordingController.submitSplitSegment(session, timeoutMillis = 250L)
+            assertEquals(SplitSegmentRequestStatus.QUEUED, timedOutSub.status)
+            assertTrue(recorder.isSplitPending())
+            val firstOutcome = withTimeout(3_000L) { timedOutSub.completion!!.await() }
+            assertEquals(SplitSegmentOutcome.TimedOut, firstOutcome)
+            assertFalse("超时后 recorder pending 标志必须清零", recorder.isSplitPending())
+            assertFalse("超时后 session.splitPending 必须清零", RecordingController.session(key)?.splitPending == true)
+
+            // 2. 流恢复后再次发起切段，应正常切出 seg_000.flv
+            val retrySub = RecordingController.submitSplitSegment(session, timeoutMillis = 5_000L)
+            assertEquals(SplitSegmentRequestStatus.QUEUED, retrySub.status)
+            allowSecondIdr.countDown()
+            val secondOutcome = withTimeout(5_000L) { retrySub.completion!!.await() }
+            assertTrue("恢复后再次切段应成功完成：$secondOutcome", secondOutcome is SplitSegmentOutcome.Completed)
+
+            allowClose.countDown()
+            withTimeout(5_000L) { job.join() }
+            serverThread.join(3_000)
+        } finally {
+            allowSecondIdr.countDown()
+            allowClose.countDown()
+            recorder.stop()
+            job.cancel()
+            RecordingController.removeSessionForTest(key)
+            runCatching { server.close() }
+        }
+    }
+
+    @Test
+    fun `monitorTelemetry surfaces reconnecting state cleanly across all 9 languages`() {
+        val reconnectingSession = RecordingSession(
+            key = "bilibili:999",
+            platform = PlatformId.BILIBILI,
+            roomInput = "999",
+            roomId = "999",
+            phase = Phase.RECORDING,
+            stats = RecorderStats(
+                running = true,
+                outputDurationMillis = 125_000L,
+                bytesTotal = 5_242_880L,
+                kbps = 0,
+                reconnecting = true,
+                reconnectAttempt = 2,
+            ),
+        )
+        for (lang in com.liverec.desktop.ui.i18n.AppLanguage.entries) {
+            val ms = com.liverec.desktop.ui.i18n.monitorStringsFor(lang)
+            val tel = com.liverec.desktop.ui.screens.monitorTelemetry(reconnectingSession, ms)
+            assertEquals("00:02:05", tel.duration)
+            assertEquals(null, tel.bitrate)
+            assertNotNull(tel.size)
+            assertEquals(ms.telemetryReconnecting(2), tel.connectionMessage)
+            assertTrue(ms.statusReconnecting.isNotBlank())
+            assertTrue(ms.splitSegmentTimedOut.isNotBlank())
+        }
+    }
 }

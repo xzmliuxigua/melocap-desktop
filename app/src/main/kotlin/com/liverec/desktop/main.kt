@@ -102,9 +102,10 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
         .onFailure { AppLog.w(TAG, "关闭全局快捷键失败：${it.message}", it) }
     runCatching {
         kotlinx.coroutines.runBlocking {
-            // 先阻止新任务，再停止调度；停录回调也不再派发自动转封装。
+            // 先阻止新任务，再停止调度；停录与转封装回调也不再派发后续自动任务。
             ReplayController.beginShutdown()
             RecordingController.beginShutdown()
+            com.liverec.desktop.upload.BilibiliUploadController.beginShutdown()
             MonitorHost.shutdown()
 
             // 并行等待录制段尾落盘与回放缓冲收尾。
@@ -126,8 +127,9 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
             RecordingController.stopAllAndJoin(4_500L)
             replayShutdown.join()
 
-            // 取消进行中的转码、剪辑导出与快速挑段任务。
+            // 取消进行中的转码、投稿、剪辑导出与快速挑段任务。
             ConversionController.cancelAll()
+            com.liverec.desktop.upload.BilibiliUploadController.cancelAll()
             com.liverec.desktop.ui.player.cancelQuickClipExports()
             if (!com.liverec.desktop.editing.EditingExportController.shutdownAndJoin(5_000L)) {
                 AppLog.w(TAG, "剪辑任务退出等待超时，残余临时文件将在下次启动时检查")

@@ -7,6 +7,7 @@ import com.liverec.desktop.platform.douyu.DouyuPlatform
 import com.liverec.desktop.platform.huya.HuyaPlatform
 import com.liverec.desktop.platform.kuaishou.KuaishouPlatform
 import com.liverec.desktop.platform.missevan.MissevanPlatform
+import com.liverec.desktop.platform.pocket48.Pocket48Platform
 import com.liverec.desktop.platform.xiaohongshu.XiaohongshuPlatform
 
 /**
@@ -22,6 +23,7 @@ object Platforms {
     private val xiaohongshu: LivePlatform by lazy { XiaohongshuPlatform() }
     private val channels: LivePlatform by lazy { ChannelsPlatform() }
     private val missevan: LivePlatform by lazy { MissevanPlatform() }
+    private val pocket48: LivePlatform by lazy { Pocket48Platform() }
 
     val available: List<PlatformId> = listOf(
         PlatformId.BILIBILI,
@@ -32,6 +34,7 @@ object Platforms {
         PlatformId.XIAOHONGSHU,
         PlatformId.CHANNELS,
         PlatformId.MISSEVAN,
+        PlatformId.POCKET48,
     )
 
     val retired: Set<PlatformId> = emptySet()
@@ -45,5 +48,6 @@ object Platforms {
         PlatformId.XIAOHONGSHU -> xiaohongshu
         PlatformId.CHANNELS -> channels
         PlatformId.MISSEVAN -> missevan
+        PlatformId.POCKET48 -> pocket48
     }
 }

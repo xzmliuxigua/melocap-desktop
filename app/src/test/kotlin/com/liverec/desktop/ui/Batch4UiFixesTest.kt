@@ -17,7 +17,7 @@ class Batch4UiFixesTest {
     @Test
     fun `PlatformFilter 覆盖全八大平台并按固定顺序过滤`() {
         assertEquals(PlatformId.entries.toSet(), PLATFORM_TAB_ORDER.toSet())
-        assertEquals(8, PLATFORM_TAB_ORDER.size)
+        assertEquals(9, PLATFORM_TAB_ORDER.size)
 
         val emptyTabs = platformTabsOf(emptyMap(), 0)
         assertEquals(1, emptyTabs.size)

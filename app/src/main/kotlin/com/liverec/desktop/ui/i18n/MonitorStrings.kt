@@ -105,7 +105,10 @@ data class MonitorExtraStrings(
     val splitSegmentNotReady: String,
     val splitSegmentNotRecording: String,
     val splitSegmentCompleted: (name: String, duration: String) -> String,
+    val splitSegmentTimedOut: String,
     val splitSegmentCancelled: String,
+    val statusReconnecting: String,
+    val telemetryReconnecting: (Int) -> String,
 )
 
 @Immutable
@@ -396,7 +399,10 @@ data class MonitorStrings(
     val splitSegmentNotReady: String get() = extras.splitSegmentNotReady
     val splitSegmentNotRecording: String get() = extras.splitSegmentNotRecording
     val splitSegmentCompleted: (name: String, duration: String) -> String get() = extras.splitSegmentCompleted
+    val splitSegmentTimedOut: String get() = extras.splitSegmentTimedOut
     val splitSegmentCancelled: String get() = extras.splitSegmentCancelled
+    val statusReconnecting: String get() = extras.statusReconnecting
+    val telemetryReconnecting: (Int) -> String get() = extras.telemetryReconnecting
 }
 
 private val ZhCnPlatformNames = mapOf(
@@ -408,6 +414,7 @@ private val ZhCnPlatformNames = mapOf(
     PlatformId.XIAOHONGSHU to "小红书",
     PlatformId.CHANNELS to "视频号",
     PlatformId.MISSEVAN to "猫耳FM",
+    PlatformId.POCKET48 to "口袋48",
 )
 
 private val ZhTwPlatformNames = mapOf(
@@ -419,6 +426,7 @@ private val ZhTwPlatformNames = mapOf(
     PlatformId.XIAOHONGSHU to "小紅書",
     PlatformId.CHANNELS to "視頻號",
     PlatformId.MISSEVAN to "貓耳FM",
+    PlatformId.POCKET48 to "口袋48",
 )
 
 private val LatinPlatformNames = mapOf(
@@ -430,6 +438,7 @@ private val LatinPlatformNames = mapOf(
     PlatformId.XIAOHONGSHU to "RED (XHS)",
     PlatformId.CHANNELS to "Channels",
     PlatformId.MISSEVAN to "MissEvan",
+    PlatformId.POCKET48 to "Pocket48",
 )
 
 private val JaPlatformNames = mapOf(
@@ -441,6 +450,7 @@ private val JaPlatformNames = mapOf(
     PlatformId.XIAOHONGSHU to "RED",
     PlatformId.CHANNELS to "WeChat Live",
     PlatformId.MISSEVAN to "MissEvan",
+    PlatformId.POCKET48 to "Pocket48",
 )
 
 private val KoPlatformNames = mapOf(
@@ -452,6 +462,7 @@ private val KoPlatformNames = mapOf(
     PlatformId.XIAOHONGSHU to "RED",
     PlatformId.CHANNELS to "WeChat 채널",
     PlatformId.MISSEVAN to "MissEvan",
+    PlatformId.POCKET48 to "Pocket48",
 )
 
 private fun cjkPlaceholders(eg: String, xhs: String, channels: String): Map<PlatformId, String> = mapOf(
@@ -463,6 +474,7 @@ private fun cjkPlaceholders(eg: String, xhs: String, channels: String): Map<Plat
     PlatformId.XIAOHONGSHU to xhs,
     PlatformId.CHANNELS to channels,
     PlatformId.MISSEVAN to "$eg 363869647 / fm.missevan.com/live/363869647",
+    PlatformId.POCKET48 to "$eg 173539393 / SNH48-Name / h5.48.cn/...",
 )
 
 private val ZhCnMonitorInspectorStrings = MonitorInspectorStrings(
@@ -560,7 +572,10 @@ private val ZhCnMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "当前分段刚开启，请等画面写入后再切段",
     splitSegmentNotRecording = "该录制已结束或正在收尾，无法切段",
     splitSegmentCompleted = { name, duration -> "已切出分段 $name（$duration），可到录播媒体库或剪辑专区直接使用" },
+    splitSegmentTimedOut = "等待关键帧超时，当前流疑似卡顿或正在重连，请稍后重试",
     splitSegmentCancelled = "录制在关键帧到来前已收尾，未额外切段",
+    statusReconnecting = "重连中",
+    telemetryReconnecting = { n -> "拉流中断，正在第 $n 次重连…" },
 )
 
 private val ZhCnMonitorStrings = MonitorStrings(
@@ -848,7 +863,10 @@ private val ZhTwMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "目前分段剛開啟，請等畫面寫入後再切段",
     splitSegmentNotRecording = "該錄製已結束或正在收尾，無法切段",
     splitSegmentCompleted = { name, duration -> "已切出分段 $name（$duration），可到錄播媒體庫或剪輯專區直接使用" },
+    splitSegmentTimedOut = "等待關鍵影格逾時，目前串流疑似卡頓或正在重新連線，請稍後再試",
     splitSegmentCancelled = "錄製在關鍵影格到來前已收尾，未額外切段",
+    statusReconnecting = "重新連線中",
+    telemetryReconnecting = { n -> "串流中斷，正在第 $n 次重新連線…" },
 )
 
 private val ZhTwMonitorStrings = ZhCnMonitorStrings.copy(
@@ -1136,7 +1154,10 @@ private val EnMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "Current segment just started; wait for media frames before splitting",
     splitSegmentNotRecording = "Recording has ended or is stopping; cannot split segment",
     splitSegmentCompleted = { name, duration -> "Split segment $name ($duration); ready in Library and Clip Editor" },
+    splitSegmentTimedOut = "Timed out waiting for a keyframe; stream appears stalled or reconnecting, please retry later",
     splitSegmentCancelled = "Recording finished before the next keyframe; no extra split created",
+    statusReconnecting = "Reconnecting",
+    telemetryReconnecting = { n -> "Stream interrupted, reconnecting (attempt $n)…" },
 )
 
 private val EnMonitorStrings = MonitorStrings(
@@ -1424,7 +1445,10 @@ private val JaMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "セグメント開始直後のため、映像が書き込まれてから分割してください",
     splitSegmentNotRecording = "録画は終了または終了処理中のため分割できません",
     splitSegmentCompleted = { name, duration -> "セグメント $name（$duration）を確定しました。ライブラリと編集ですぐ使えます" },
+    splitSegmentTimedOut = "キーフレーム待機がタイムアウトしました。配信が停止または再接続中の可能性があります",
     splitSegmentCancelled = "次のキーフレーム前に録画が終了したため、追加分割はありません",
+    statusReconnecting = "再接続中",
+    telemetryReconnecting = { n -> "配信が中断されました。再接続中（$n 回目）…" },
 )
 
 private val JaMonitorStrings = EnMonitorStrings.copy(
@@ -1712,7 +1736,10 @@ private val KoMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "세그먼트가 방금 시작되었습니다. 프레임이 기록된 뒤 분할하세요",
     splitSegmentNotRecording = "녹화가 종료되었거나 마무리 중이라 분할할 수 없습니다",
     splitSegmentCompleted = { name, duration -> "세그먼트 $name ($duration) 저장 완료. 라이브러리와 편집기에서 바로 사용할 수 있습니다" },
+    splitSegmentTimedOut = "키프레임 대기 시간이 초과되었습니다. 스트림이 멈췄거나 재연결 중일 수 있으니 잠시 후 다시 시도하세요",
     splitSegmentCancelled = "다음 키프레임 전에 녹화가 종료되어 추가 분할되지 않았습니다",
+    statusReconnecting = "재연결 중",
+    telemetryReconnecting = { n -> "스트림이 중단되어 재연결 중입니다 (${n}회차)…" },
 )
 
 private val KoMonitorStrings = EnMonitorStrings.copy(
@@ -2000,7 +2027,10 @@ private val EsMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "El segmento acaba de empezar; espera a que lleguen fotogramas antes de dividir",
     splitSegmentNotRecording = "La grabación ha terminado o se está deteniendo; no se puede dividir",
     splitSegmentCompleted = { name, duration -> "Segmento $name ($duration) guardado; ya disponible en Biblioteca y Editor" },
+    splitSegmentTimedOut = "Tiempo agotado esperando fotograma clave; el flujo parece detenido o reconectando, inténtalo de nuevo",
     splitSegmentCancelled = "La grabación terminó antes del siguiente fotograma clave; no hubo corte adicional",
+    statusReconnecting = "Reconectando",
+    telemetryReconnecting = { n -> "Flujo interrumpido, reconectando (intento $n)…" },
 )
 
 private val EsMonitorStrings = EnMonitorStrings.copy(
@@ -2286,7 +2316,10 @@ private val FrMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "Le segment vient de démarrer ; attendez quelques images avant de couper",
     splitSegmentNotRecording = "L'enregistrement est terminé ou en cours d'arrêt ; découpe impossible",
     splitSegmentCompleted = { name, duration -> "Segment $name ($duration) créé ; prêt dans la Bibliothèque et l'Éditeur" },
+    splitSegmentTimedOut = "Délai dépassé en attente d'une image clé ; le flux semble figé ou en reconnexion, réessayez plus tard",
     splitSegmentCancelled = "L'enregistrement s'est terminé avant la prochaine image clé ; aucune découpe supplémentaire",
+    statusReconnecting = "Reconnexion",
+    telemetryReconnecting = { n -> "Flux interrompu, reconnexion en cours (tentative $n)…" },
 )
 
 private val FrMonitorStrings = EnMonitorStrings.copy(
@@ -2572,7 +2605,10 @@ private val DeMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "Das Segment hat gerade erst begonnen; bitte kurz warten",
     splitSegmentNotRecording = "Aufnahme beendet oder wird gestoppt; Teilung nicht möglich",
     splitSegmentCompleted = { name, duration -> "Segment $name ($duration) gespeichert; sofort in Mediathek und Editor verfügbar" },
+    splitSegmentTimedOut = "Zeitüberschreitung beim Warten auf Keyframe; Stream hängt oder verbindet neu, bitte später erneut versuchen",
     splitSegmentCancelled = "Aufnahme endete vor dem nächsten Keyframe; keine zusätzliche Teilung",
+    statusReconnecting = "Verbinde neu",
+    telemetryReconnecting = { n -> "Stream unterbrochen, verbinde neu (Versuch $n)…" },
 )
 
 private val DeMonitorStrings = EnMonitorStrings.copy(
@@ -2858,7 +2894,10 @@ private val RuMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentNotReady = "Сегмент только начался, дождитесь записи кадров",
     splitSegmentNotRecording = "Запись уже завершена или останавливается, разделение недоступно",
     splitSegmentCompleted = { name, duration -> "Сегмент $name ($duration) сохранён и доступен в библиотеке и редакторе" },
+    splitSegmentTimedOut = "Истекло время ожидания ключевого кадра; поток завис или переподключается, попробуйте позже",
     splitSegmentCancelled = "Запись завершилась до ключевого кадра, дополнительный сегмент не создан",
+    statusReconnecting = "Переподключение",
+    telemetryReconnecting = { n -> "Поток прерван, переподключение (попытка $n)…" },
 )
 
 private val RuMonitorStrings = EnMonitorStrings.copy(

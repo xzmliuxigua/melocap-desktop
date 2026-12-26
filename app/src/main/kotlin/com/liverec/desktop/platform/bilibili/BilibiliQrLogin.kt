@@ -8,6 +8,8 @@ import com.liverec.desktop.platform.QrLoginClient
 import com.liverec.desktop.platform.QrPayload
 import com.liverec.desktop.platform.QrPollState as PlatformQrPollState
 import com.liverec.desktop.platform.executeCancellable
+import com.liverec.desktop.platform.formatCookieHeader
+import com.liverec.desktop.platform.parseSetCookiePairs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -40,7 +42,7 @@ class BilibiliQrLogin internal constructor(
         execute(url.toString()).use { response ->
             val setCookies = response.headers("Set-Cookie")
             val state = parseQrPoll(jsonOf(response))
-            val cookie = if (state is PlatformQrPollState.Confirmed) sessdataFromSetCookie(setCookies) else null
+            val cookie = if (state is PlatformQrPollState.Confirmed) bilibiliCookieFromSetCookie(setCookies) else null
             if (state is PlatformQrPollState.Confirmed) {
                 if (cookie == null) {
                     AppLog.w(
@@ -163,4 +165,28 @@ fun sessdataFromSetCookie(headers: List<String>): String? {
         }
     }
     return null
+}
+
+private val BILIBILI_AUTH_COOKIE_KEYS = listOf(
+    "SESSDATA",
+    "bili_jct",
+    "DedeUserID",
+    "DedeUserID__ckMd5",
+    "sid",
+)
+
+/**
+ * 完整提取 B 站扫码登录下发的认证 Cookie（保留 `SESSDATA` 与创作中心投稿必需的 `bili_jct` / `DedeUserID`）。
+ */
+fun bilibiliCookieFromSetCookie(headers: List<String>): String? {
+    val pairs = parseSetCookiePairs(headers)
+    if (pairs.keys.none { it.equals("SESSDATA", ignoreCase = true) }) return null
+    val filtered = LinkedHashMap<String, String>()
+    for (preferred in BILIBILI_AUTH_COOKIE_KEYS) {
+        val hit = pairs.entries.firstOrNull { it.key.equals(preferred, ignoreCase = true) }
+        if (hit != null && hit.value.isNotEmpty()) {
+            filtered[preferred] = hit.value
+        }
+    }
+    return formatCookieHeader(filtered).takeIf { it.isNotEmpty() }
 }

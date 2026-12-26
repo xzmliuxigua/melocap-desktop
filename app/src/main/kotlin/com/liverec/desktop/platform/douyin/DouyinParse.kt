@@ -1393,6 +1393,7 @@ private fun requestedSubRank(c: DouyinStreamCandidate, requested: Int): Int {
 private fun transportRank(format: StreamFormat): Int = when (format) {
     StreamFormat.FLV -> 0
     StreamFormat.TS -> 1
+    StreamFormat.RTMP -> 2
 }
 
 // ───────────────────────── 降级桶 / 补全判定与房间合并 ─────────────────────────

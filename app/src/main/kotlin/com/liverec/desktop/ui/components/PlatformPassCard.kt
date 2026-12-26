@@ -350,6 +350,7 @@ internal fun PlatformPassCard(
     val status = row.presentedStatus(ms)
     val telemetry = monitorTelemetry(session, ms)
     val isRecording = session?.phase == Phase.RECORDING
+    val isReconnecting = isRecording && session?.stats?.reconnecting == true
     val replayHotkey = hotkeyLabel?.takeIf { isHotkeyTarget && it.isNotBlank() }
     val saveReplay = onSaveReplay ?: { onAction(MonitorRoomAction.SaveReplay) }
     val forwardCaptureReplay = onForwardCaptureReplay ?: { onAction(MonitorRoomAction.ForwardCaptureReplay) }
@@ -422,6 +423,10 @@ internal fun PlatformPassCard(
                     badge = {
                         when {
                             replaySession != null -> ReplayPassStatus(replaySession, replayHotkey, pulseEnabled, !isDragOverlay)
+                            isReconnecting -> StatusBadgePill(
+                                text = ms.statusReconnecting, color = StatusColors.Queued, isPulsing = pulseEnabled,
+                                modifier = if (isDragOverlay) Modifier else Modifier.testTag("monitor-pulse:${streamer.id}"),
+                            )
                             isRecording -> StatusBadgePill(
                                 text = status.label, color = StatusColors.Recording, isPulsing = pulseEnabled,
                                 modifier = if (isDragOverlay) Modifier else Modifier.testTag("monitor-pulse:${streamer.id}"),
@@ -1181,7 +1186,14 @@ internal fun PlatformPassCard(
                                         MonitorMetric(ms.replayBufferedFormat(replayBufferedDurationLabel(replaySession)))
                                         ReplayBufferProgress(replaySession, Modifier.height(3.dp))
                                     } else {
-                                        if (isRecording) {
+                                        if (isReconnecting) {
+                                            StatusBadgePill(
+                                                text = ms.statusReconnecting,
+                                                color = StatusColors.Queued,
+                                                isPulsing = pulseEnabled,
+                                                modifier = if (isDragOverlay) Modifier else Modifier.testTag("monitor-pulse:${streamer.id}"),
+                                            )
+                                        } else if (isRecording) {
                                             StatusBadgePill(
                                                 text = status.label,
                                                 color = StatusColors.Recording,
@@ -2766,6 +2778,19 @@ internal fun PlatformBrandMotif(
                     }
                     drawPath(path, c1, style = Stroke(width = strokePx * 0.9f, cap = StrokeCap.Round))
                 }
+            }
+            PlatformId.POCKET48 -> {
+                // 四角偶像星芒徽记
+                val star = Path().apply {
+                    moveTo(w * 0.50f, h * 0.14f)
+                    quadraticTo(w * 0.50f, h * 0.50f, w * 0.86f, h * 0.50f)
+                    quadraticTo(w * 0.50f, h * 0.50f, w * 0.50f, h * 0.86f)
+                    quadraticTo(w * 0.50f, h * 0.50f, w * 0.14f, h * 0.50f)
+                    quadraticTo(w * 0.50f, h * 0.50f, w * 0.50f, h * 0.14f)
+                    close()
+                }
+                drawPath(star, c1, style = Stroke(width = strokePx, join = StrokeJoin.Round))
+                drawCircle(c1, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.50f))
             }
         }
     }

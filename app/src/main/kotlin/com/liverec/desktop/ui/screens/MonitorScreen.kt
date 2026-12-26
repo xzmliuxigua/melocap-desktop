@@ -230,6 +230,9 @@ fun MonitorScreen(
                                 latestMs.splitSegmentCompleted(outcome.file.name, Format.formatClock(outcome.durationMillis)),
                             )
                         }
+                        SplitSegmentOutcome.TimedOut -> {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, latestMs.splitSegmentTimedOut)
+                        }
                         SplitSegmentOutcome.Cancelled -> {
                             feedback = FeedbackMessage(DesktopFeedbackTone.Info, latestMs.splitSegmentCancelled)
                         }
@@ -1824,6 +1827,14 @@ internal fun monitorTelemetry(
     if (session == null || stats == null) return MonitorTelemetry(null, null, null, null)
     if (session.phase == Phase.PREPARING && stats.outputDurationMillis <= 0L) {
         return MonitorTelemetry(null, null, null, ms.telemetryConnecting)
+    }
+    if (session.phase == Phase.RECORDING && stats.reconnecting) {
+        return MonitorTelemetry(
+            Format.formatClock(stats.outputDurationMillis),
+            null,
+            stats.bytesTotal.takeIf { it > 0L }?.let(Format::formatBytes),
+            ms.telemetryReconnecting(stats.reconnectAttempt.coerceAtLeast(1)),
+        )
     }
     return MonitorTelemetry(
         Format.formatClock(stats.outputDurationMillis),

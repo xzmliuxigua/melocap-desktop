@@ -27,7 +27,7 @@ import java.util.UUID
 
 /** 进程内媒体路径租约。目录与其子路径冲突，互不相关的文件不用等待对方的 I/O。 */
 internal object MediaPathLeases {
-    enum class Kind { EXPORT, SUBTITLE, EXCLUSIVE, CONVERSION }
+    enum class Kind { EXPORT, SUBTITLE, EXCLUSIVE, CONVERSION, UPLOAD }
 
     private val held = mutableSetOf<Lease>()
     class Lease internal constructor(internal val kind: Kind, internal val paths: Set<Path>) : Closeable {

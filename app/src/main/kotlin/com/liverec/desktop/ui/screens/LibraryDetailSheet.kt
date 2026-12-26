@@ -46,6 +46,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
@@ -147,8 +148,11 @@ import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.i18n.AppLanguage
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LibraryStrings
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -1083,6 +1087,48 @@ internal fun SessionDetailSheet(
                                         subtitleFiles = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
                                     }
                                 })
+                                var preparedUpload by remember(summary.dir) {
+                                    mutableStateOf<Triple<List<File>, com.liverec.desktop.upload.BilibiliUploadMetadata, Long>?>(null)
+                                }
+                                DetailAction(
+                                    label = tr("投稿到 B 站"),
+                                    icon = Icons.Default.CloudUpload,
+                                    enabled = !isRecording && summary.hasVideo,
+                                    onClick = {
+                                        detailCoroutineScope.launch {
+                                            val prepared = withContext(Dispatchers.IO) {
+                                                val files = com.liverec.desktop.upload.BilibiliUploadController
+                                                    .pickUploadFilesForSession(summary.dir)
+                                                if (files.isEmpty()) {
+                                                    null
+                                                } else {
+                                                    val meta = com.liverec.desktop.upload.BilibiliUploadController
+                                                        .buildSessionMetadata(summary.dir)
+                                                    Triple(files, meta, files.sumOf { it.length() })
+                                                }
+                                            }
+                                            if (prepared != null) {
+                                                preparedUpload = prepared
+                                            }
+                                        }
+                                    },
+                                )
+                                preparedUpload?.let { (uploadFiles, initialMeta, totalBytes) ->
+                                    val uploadLang = LocalAppLanguage.current
+                                    com.liverec.desktop.ui.components.BilibiliUploadDialog(
+                                        files = uploadFiles,
+                                        initialMetadata = initialMeta,
+                                        sessionDir = summary.dir,
+                                        precomputedTotalBytes = totalBytes,
+                                        onDismissRequest = { preparedUpload = null },
+                                        onSubmitted = {
+                                            markerFeedback = FeedbackMessage(
+                                                DesktopFeedbackTone.Success,
+                                                I18nCatalog.tr(uploadLang, "已加入 B 站投稿队列，可在转码队列查看进度"),
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }

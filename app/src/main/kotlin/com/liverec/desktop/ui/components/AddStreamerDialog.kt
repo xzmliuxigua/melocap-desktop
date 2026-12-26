@@ -165,6 +165,7 @@ private fun detectPlatformFromRoomInput(input: String): PlatformId? = when {
     input.contains("douyu.com", ignoreCase = true) -> PlatformId.DOUYU
     input.contains("xhslink.com", ignoreCase = true) || input.contains("xiaohongshu.com", ignoreCase = true) -> PlatformId.XIAOHONGSHU
     input.contains("missevan.com", ignoreCase = true) -> PlatformId.MISSEVAN
+    input.contains("48.cn", ignoreCase = true) -> PlatformId.POCKET48
     else -> null
 }
 

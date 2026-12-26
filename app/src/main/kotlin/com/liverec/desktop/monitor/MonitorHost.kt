@@ -167,6 +167,7 @@ object MonitorHost {
             AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
         }
         ConversionController.ensureRegistered()
+        com.liverec.desktop.upload.BilibiliUploadController.ensureRegistered()
 
         val ffmpegPath = { FFmpegEngine.resolveFfmpegPath(storeInstance.config.value.ffmpegPath) }
         // 配置 RecordingController 的分段与弹幕全局偏好

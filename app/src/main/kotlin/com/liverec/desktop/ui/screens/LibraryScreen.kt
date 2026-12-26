@@ -164,7 +164,9 @@ import com.liverec.desktop.ui.components.rememberCardAmbientPhase
 import com.liverec.desktop.ui.components.roomCardBackdrop
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.rememberStreamerAvatarVisual
+import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LibraryStrings
+import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.VideoPropertiesDialog
@@ -194,6 +196,13 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private data class PendingBilibiliUploadTarget(
+    val session: SessionSummary,
+    val files: List<File>,
+    val metadata: com.liverec.desktop.upload.BilibiliUploadMetadata,
+    val totalBytes: Long,
+)
 
 private val libraryMediaLoadSemaphore = Semaphore(3)
 
@@ -338,6 +347,7 @@ internal fun LibraryWorkbench(
     var inspectingDanmakuSession by remember { mutableStateOf<SessionSummary?>(null) }
     var propertiesDialogTarget by remember { mutableStateOf<Pair<SessionSummary, List<File>>?>(null) }
     var subtitleDialogTarget by remember { mutableStateOf<Pair<SessionSummary, List<File>>?>(null) }
+    var uploadBilibiliTarget by remember { mutableStateOf<PendingBilibiliUploadTarget?>(null) }
 
     var detailPath by remember { mutableStateOf<String?>(null) }
     var detailVisible by remember { mutableStateOf(false) }
@@ -404,7 +414,11 @@ internal fun LibraryWorkbench(
             .toSet(),
         subtitleBusy = SubtitleService.queue.isBusy(dir),
         strings = ls,
-    ) ?: if (EditingExportController.isSessionBusy(dir)) ls.deleteBusyExporting else null
+    ) ?: when {
+        EditingExportController.isSessionBusy(dir) -> ls.deleteBusyExporting
+        com.liverec.desktop.upload.BilibiliUploadController.isSessionBusy(dir) -> ls.deleteBusyGeneric
+        else -> null
+    }
 
     fun requestDeleteSession(summary: SessionSummary) {
         coroutineScope.launch {
@@ -542,6 +556,7 @@ internal fun LibraryWorkbench(
         inspectingDanmakuSession = null
         propertiesDialogTarget = null
         subtitleDialogTarget = null
+        uploadBilibiliTarget = null
         pendingTargetRoomKey = target
         openRoomKey = target
         refreshTrigger++
@@ -624,7 +639,8 @@ internal fun LibraryWorkbench(
         burnOptionsDialog != null ||
         inspectingDanmakuSession != null ||
         propertiesDialogTarget != null ||
-        subtitleDialogTarget != null
+        subtitleDialogTarget != null ||
+        uploadBilibiliTarget != null
 
     // 切换主播房间时回到顶部并清理多选状态；同时把键盘焦点引回工作台以便 Esc 返回
     val workbenchFocusRequester = remember { FocusRequester() }
@@ -1074,6 +1090,35 @@ internal fun LibraryWorkbench(
                                                 feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastRemuxMp4Queued)
                                             }
                                         },
+                                        onUploadBilibili = { summary ->
+                                            if (isSessionRecording(summary.dir)) {
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.pillRecordingNowFull)
+                                            } else {
+                                                coroutineScope.launch {
+                                                    val prepared = withContext(Dispatchers.IO) {
+                                                        val files = com.liverec.desktop.upload.BilibiliUploadController
+                                                            .pickUploadFilesForSession(summary.dir)
+                                                        if (files.isEmpty()) {
+                                                            null
+                                                        } else {
+                                                            val meta = com.liverec.desktop.upload.BilibiliUploadController
+                                                                .buildSessionMetadata(summary.dir)
+                                                            PendingBilibiliUploadTarget(
+                                                                session = summary,
+                                                                files = files,
+                                                                metadata = meta,
+                                                                totalBytes = files.sumOf { it.length() },
+                                                            )
+                                                        }
+                                                    }
+                                                    if (prepared == null) {
+                                                        feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.toastNoPlayableVideo)
+                                                    } else {
+                                                        uploadBilibiliTarget = prepared
+                                                    }
+                                                }
+                                            }
+                                        },
                                         onInspectDanmaku = { inspectingDanmakuSession = it },
                                         onOpenProperties = { openPropertiesAsync(it) },
                                         onOpenSubtitles = { openSubtitlesAsync(it) },
@@ -1267,6 +1312,23 @@ internal fun LibraryWorkbench(
                 sessionDir = session.dir,
                 onDismiss = { subtitleDialogTarget = null },
                 onChanged = { refreshTrigger++ },
+            )
+        }
+
+        uploadBilibiliTarget?.let { target ->
+            val uploadLang = LocalAppLanguage.current
+            com.liverec.desktop.ui.components.BilibiliUploadDialog(
+                files = target.files,
+                initialMetadata = target.metadata,
+                sessionDir = target.session.dir,
+                precomputedTotalBytes = target.totalBytes,
+                onDismissRequest = { uploadBilibiliTarget = null },
+                onSubmitted = {
+                    feedback = FeedbackMessage(
+                        DesktopFeedbackTone.Success,
+                        I18nCatalog.tr(uploadLang, "已加入 B 站投稿队列，可在转码队列查看进度"),
+                    )
+                },
             )
         }
 
@@ -2349,6 +2411,7 @@ private fun RoomSessionsGrid(
     onOpenClipDialog: (SessionSummary) -> Unit,
     onOpenFolder: (SessionSummary) -> Unit,
     onRemuxMp4: (SessionSummary) -> Unit,
+    onUploadBilibili: (SessionSummary) -> Unit = {},
     onInspectDanmaku: (SessionSummary) -> Unit,
     onOpenProperties: (SessionSummary) -> Unit,
     onOpenSubtitles: (SessionSummary) -> Unit,
@@ -2413,6 +2476,7 @@ private fun RoomSessionsGrid(
             onOpenClipDialog = { onOpenClipDialog(summary) },
             onOpenFolder = { onOpenFolder(summary) },
             onRemuxMp4 = { onRemuxMp4(summary) },
+            onUploadBilibili = { onUploadBilibili(summary) },
             onInspectDanmaku = { onInspectDanmaku(summary) },
             onOpenProperties = { onOpenProperties(summary) },
             onOpenSubtitles = { onOpenSubtitles(summary) },
@@ -2619,6 +2683,7 @@ private fun SessionGridCard(
     onOpenClipDialog: () -> Unit = {},
     onOpenFolder: () -> Unit = {},
     onRemuxMp4: () -> Unit = {},
+    onUploadBilibili: () -> Unit = {},
     onInspectDanmaku: () -> Unit,
     onOpenProperties: () -> Unit,
     onOpenSubtitles: () -> Unit,
@@ -2627,6 +2692,7 @@ private fun SessionGridCard(
     compact: Boolean,
 ) {
     val ls = LocalAppStrings.current.library
+    val uploadMenuLabel = I18nCatalog.tr(LocalAppLanguage.current, "投稿到 B 站")
     val isDark = AppleColors.isDark
     val path = summary.dir.absolutePath
     val labels = roomLabelsOf(summary, directory, ls)
@@ -2752,6 +2818,7 @@ private fun SessionGridCard(
                 if (summary.hasVideo) ContextMenuItem(ls.menuClipHighlight) { onOpenClipDialog() } else null,
                 ContextMenuItem(ls.menuOpenFolder) { onOpenFolder() },
                 if (!isRecording && summary.segmentCount > 0) ContextMenuItem(ls.menuRemuxMp4) { onRemuxMp4() } else null,
+                if (!isRecording && summary.hasVideo) ContextMenuItem(uploadMenuLabel) { onUploadBilibili() } else null,
                 ContextMenuItem(ls.menuProperties) { onOpenProperties() },
                 ContextMenuItem(ls.menuSubtitles) { onOpenSubtitles() },
                 if (hasDanmaku) ContextMenuItem(ls.menuInspectDanmaku) { onInspectDanmaku() } else null,

@@ -13,6 +13,7 @@ enum class PlatformId(val displayName: String, val key: String) {
     XIAOHONGSHU("小红书", "xiaohongshu"),
     CHANNELS("视频号", "channels"),
     MISSEVAN("猫耳FM", "missevan"),
+    POCKET48("口袋48", "pocket48"),
     ;
 
     fun localizedName(ms: MonitorStrings): String = ms.platformNames[this] ?: displayName
@@ -50,9 +51,10 @@ fun webUrlOf(platform: PlatformId, roomId: String): String = when (platform) {
         }
     }
     PlatformId.MISSEVAN -> "https://fm.missevan.com/live/$roomId"
+    PlatformId.POCKET48 -> "https://h5.48.cn/"
 }
 
-enum class StreamFormat { FLV, TS }
+enum class StreamFormat { FLV, TS, RTMP }
 
 const val QUALITY_AUTO = -1
 

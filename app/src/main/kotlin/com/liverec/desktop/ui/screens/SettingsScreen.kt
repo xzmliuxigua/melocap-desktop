@@ -4122,6 +4122,244 @@ private fun FileNamingSettingsSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BilibiliAutoUploadSettingsSection(
+    config: MonitorConfig,
+    credentialRevision: Int,
+    onSnackbar: (String) -> Unit,
+) {
+    val language = LocalAppLanguage.current
+    val current = config.bilibiliUpload
+    val hasUploadAuth = remember(credentialRevision) {
+        com.liverec.desktop.upload.BilibiliUploader.extractUploadAuth(
+            Credentials.cookieFor(com.liverec.desktop.platform.PlatformId.BILIBILI),
+        ) != null
+    }
+
+    var copyright by remember(current.copyright) { mutableIntStateOf(current.copyright) }
+    var tid by remember(current.tid) { mutableIntStateOf(current.tid) }
+    var line by remember(current.line) { mutableStateOf(current.line) }
+    var minDurationSeconds by remember(current.minDurationSeconds) { mutableIntStateOf(current.minDurationSeconds) }
+    var titleTemplate by remember(current.titleTemplate) { mutableStateOf(current.titleTemplate) }
+    var sourceTemplate by remember(current.sourceTemplate) { mutableStateOf(current.sourceTemplate) }
+    var tags by remember(current.tags) { mutableStateOf(current.tags) }
+    var descTemplate by remember(current.descTemplate) { mutableStateOf(current.descTemplate) }
+
+    val selectedPartition = remember(tid) {
+        com.liverec.desktop.upload.BilibiliUploader.PRESET_PARTITIONS.firstOrNull { it.tid == tid }
+            ?: com.liverec.desktop.upload.BilibiliUploader.PRESET_PARTITIONS.first()
+    }
+    val selectedLine = remember(line) {
+        com.liverec.desktop.upload.BilibiliUploader.LINES.firstOrNull { it.id == line }
+            ?: com.liverec.desktop.upload.BilibiliUploader.LINES.first()
+    }
+    val draftConfig = BilibiliUploadConfig(
+        autoUploadEnabled = current.autoUploadEnabled,
+        copyright = copyright,
+        sourceTemplate = sourceTemplate,
+        tid = tid,
+        titleTemplate = titleTemplate,
+        tags = tags,
+        descTemplate = descTemplate,
+        line = line,
+        minDurationSeconds = minDurationSeconds,
+        uploadCover = current.uploadCover,
+    ).sanitized()
+    val hasPendingChanges = draftConfig != current
+
+    SettingsSection(title = tr("B 站自动投稿设置"), icon = Icons.Default.CloudUpload) {
+        Text(
+            text = tr("录制或转封装完成后自动按模板分片上传至 B 站（不会删除本地录像）；也可在单主播设置里按房间覆写"),
+            style = MaterialTheme.typography.bodySmall,
+            color = AppleColors.LabelSecondary,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(if (hasUploadAuth) AppleColors.AccentSoft else AppleColors.SystemRed.copy(alpha = 0.10f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(
+                imageVector = if (hasUploadAuth) Icons.Default.CheckCircle else Icons.Default.Warning,
+                contentDescription = null,
+                tint = if (hasUploadAuth) AppleColors.Accent else AppleColors.DangerText,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = if (hasUploadAuth) {
+                    tr("B 站投稿凭证已就绪")
+                } else {
+                    tr("请先在上方 B 站账号处重新扫码登录以获取投稿凭证")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (hasUploadAuth) AppleColors.Accent else AppleColors.DangerText,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("全局自动投稿开关"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    tr("开启后，所有继承全局配置的主播在录播完成后自动加入 B 站投稿队列"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = current.autoUploadEnabled,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig {
+                        it.copy(bilibiliUpload = it.bilibiliUpload.copy(autoUploadEnabled = enabled))
+                    }
+                },
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("自动上传场次封面"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    tr("若场次目录存在封面图，投稿时自动上传为视频封面"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = current.uploadCover,
+                onCheckedChange = { enabled ->
+                    MonitorHost.store.updateConfig {
+                        it.copy(bilibiliUpload = it.bilibiliUpload.copy(uploadCover = enabled))
+                    }
+                },
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr("稿件类型"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                DesktopSegmentedControl(
+                    options = listOf(2, 1),
+                    selected = copyright,
+                    labelFor = { code ->
+                        if (code == 1) I18nCatalog.tr(language, "自制") else I18nCatalog.tr(language, "转载")
+                    },
+                    onSelect = { copyright = it },
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr("投稿分区"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                DesktopDropdown(
+                    options = com.liverec.desktop.upload.BilibiliUploader.PRESET_PARTITIONS,
+                    selected = selectedPartition,
+                    labelFor = { "${I18nCatalog.tr(language, it.name)} (${it.tid})" },
+                    onSelect = { tid = it.tid },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr("上传线路"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                DesktopDropdown(
+                    options = com.liverec.desktop.upload.BilibiliUploader.LINES,
+                    selected = selectedLine,
+                    labelFor = { I18nCatalog.tr(language, it.label) },
+                    onSelect = { line = it.id },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr("最短可投稿时长"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                val durChoices = remember { listOf(0, 60, 180, 300, 600) }
+                DesktopDropdown(
+                    options = durChoices,
+                    selected = durChoices.firstOrNull { it == minDurationSeconds } ?: 60,
+                    labelFor = { sec ->
+                        if (sec == 0) I18nCatalog.tr(language, "不限制")
+                        else I18nCatalog.format(language, "{0} 秒", sec)
+                    },
+                    onSelect = { minDurationSeconds = it },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        DesktopTextField(
+            value = titleTemplate,
+            onValueChange = { titleTemplate = it.take(100) },
+            label = tr("默认标题模板"),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (copyright == 2) {
+            DesktopTextField(
+                value = sourceTemplate,
+                onValueChange = { sourceTemplate = it.take(200) },
+                label = tr("默认转载来源模板"),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+        DesktopTextField(
+            value = tags,
+            onValueChange = { tags = it.take(200) },
+            label = tr("标签（逗号分隔，最多 10 个）"),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        DesktopTextField(
+            value = descTemplate,
+            onValueChange = { descTemplate = it.take(1000) },
+            label = tr("默认简介模板"),
+            singleLine = false,
+            minLines = 2,
+            maxLines = 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            DesktopPrimaryButton(
+                enabled = hasPendingChanges,
+                onClick = {
+                    MonitorHost.store.updateConfig { it.copy(bilibiliUpload = draftConfig) }
+                    onSnackbar(I18nCatalog.tr(language, "已保存 B 站投稿配置"))
+                },
+            ) {
+                Text(tr("保存投稿配置"))
+            }
+        }
+    }
+}
+
 @Composable
 private fun ReplayCleanupSettingsSection(
     config: MonitorConfig,
@@ -4399,6 +4637,12 @@ private fun PlatformsSettingsTab(
         credentialRevision = credentialRevision,
         onSnackbar = onSnackbar,
         onError = onError,
+    )
+
+    BilibiliAutoUploadSettingsSection(
+        config = config,
+        credentialRevision = credentialRevision,
+        onSnackbar = onSnackbar,
     )
 
     SettingsSection(title = tr("移动端与跨设备数据互通 (备份与同步)"), icon = Icons.Default.SwapHoriz) {

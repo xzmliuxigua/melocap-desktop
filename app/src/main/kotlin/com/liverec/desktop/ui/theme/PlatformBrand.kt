@@ -12,6 +12,7 @@ object PlatformBrand {
     val Xiaohongshu = Color(0xFFFF2442)
     val Channels = Color(0xFF07C160)
     val Missevan = Color(0xFFF45B41)
+    val Pocket48 = Color(0xFF35B5F5)
     val Generic = Color(0xFF6366F1)
 
     fun colorOf(platform: PlatformId): Color = when (platform) {
@@ -23,6 +24,7 @@ object PlatformBrand {
         PlatformId.XIAOHONGSHU -> Xiaohongshu
         PlatformId.CHANNELS -> Channels
         PlatformId.MISSEVAN -> Missevan
+        PlatformId.POCKET48 -> Pocket48
     }
 
     fun brandWordOf(platform: PlatformId): String = when (platform) {
@@ -34,6 +36,7 @@ object PlatformBrand {
         PlatformId.XIAOHONGSHU -> "REDnote"
         PlatformId.CHANNELS -> "Channels"
         PlatformId.MISSEVAN -> "MissEvan"
+        PlatformId.POCKET48 -> "Pocket48"
     }
 
     fun badgeColorsOf(platform: PlatformId, isDark: Boolean): Pair<Color, Color> = when (platform) {
@@ -77,6 +80,11 @@ object PlatformBrand {
         } else {
             Color(0x1EF45B41) to Color(0xFF9E250F)
         }
+        PlatformId.POCKET48 -> if (isDark) {
+            Color(0x2656CCFF) to Color(0xFFA6E4FF)
+        } else {
+            Color(0x1E35B5F5) to Color(0xFF0D6E9E)
+        }
     }
 
     fun accentBarOf(platform: PlatformId, isDark: Boolean): Color = when (platform) {
@@ -88,6 +96,7 @@ object PlatformBrand {
         PlatformId.XIAOHONGSHU -> if (isDark) Color(0xFFFF5C72) else Color(0xFFFF2442)
         PlatformId.CHANNELS -> if (isDark) Color(0xFF34D399) else Color(0xFF07C160)
         PlatformId.MISSEVAN -> if (isDark) Color(0xFFFF7861) else Color(0xFFF45B41)
+        PlatformId.POCKET48 -> if (isDark) Color(0xFF56CCFF) else Color(0xFF35B5F5)
     }
 
     fun secondaryAccentOf(platform: PlatformId, isDark: Boolean): Color? = when (platform) {
