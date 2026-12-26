@@ -91,8 +91,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.data.LiveTriggerMode
+import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.formatLocalizedReplayDuration
 import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingSession
@@ -111,6 +113,7 @@ import com.liverec.desktop.ui.screens.MonitorUiStatus
 import com.liverec.desktop.ui.screens.monitorActionLabel
 import com.liverec.desktop.ui.screens.monitorActions
 import com.liverec.desktop.ui.screens.monitorTelemetry
+import com.liverec.desktop.ui.screens.monitorUiStatus
 import com.liverec.desktop.ui.screens.presentedStatus
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -145,7 +148,9 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 private val PassCardShape = RoundedCornerShape(AppDimens.RoomCardRadius)
+private val MiniPassCardShape = RoundedCornerShape(12.dp)
 internal val PassCardHeight = 174.dp
+internal val MiniPassCardHeight = 104.dp
 private val PassCardHoverSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 290f)
 
 /**
@@ -1334,6 +1339,646 @@ internal fun PlatformPassCard(
     }
 }
 
+private fun computeMiniPassCardSplitPx(
+    cardWidthPx: Int,
+    density: Density,
+    isDark: Boolean,
+): Pair<Int, Int> = with(density) {
+    val maxWidthDp = cardWidthPx.toDp()
+    val avatarWidthDp = (maxWidthDp * 0.31f)
+        .coerceIn(72.dp, 108.dp)
+        .coerceAtMost((maxWidthDp - 172.dp).coerceAtLeast(58.dp))
+    val avatarBleedWidthDp = if (isDark) {
+        (avatarWidthDp + 34.dp).coerceAtMost(maxWidthDp * 0.56f)
+    } else {
+        (avatarWidthDp + 8.dp).coerceAtMost(maxWidthDp * 0.44f)
+    }
+    avatarWidthDp.roundToPx() to avatarBleedWidthDp.roundToPx()
+}
+
+/**
+ * 迷你通票卡片的轻量运行态快照：剥离 4Hz 码率/时长统计字段，
+ * 避免录制进行中每 250ms 触发监控室侧栏与选人弹窗卡片全量重组。
+ */
+internal data class MiniPassLiveState(
+    val recPhase: Phase? = null,
+    val recReconnecting: Boolean = false,
+    val replayPhase: ReplayPhase? = null,
+    val replayManualCapturing: Boolean = false,
+) {
+    val activeRecording: Boolean get() = recPhase != null && recPhase != Phase.IDLE
+    val effectiveReplayPhase: ReplayPhase?
+        get() = replayPhase?.takeUnless { activeRecording && it == ReplayPhase.STOPPING }
+    val activeReplay: Boolean
+        get() = effectiveReplayPhase != null && effectiveReplayPhase != ReplayPhase.STOPPING
+    val isLiveActive: Boolean get() = activeRecording || activeReplay
+}
+
+/**
+ * 监控室「主播上墙」与选人弹窗专用的迷你通票卡片：
+ * 1:1 复刻录制页 [PlatformPassCard] 的左半柔焦融合头像、头像主色+平台色 3D 晶莹光晕、
+ * 悬停微倾角与流光描边、平台角标和状态胶囊，紧凑排版适配窄侧栏与弹窗列表。
+ */
+@Composable
+internal fun MiniPlatformPassCard(
+    streamer: Streamer,
+    label: String,
+    entry: RoomDirectory.Entry?,
+    roomStatus: RoomStatus?,
+    liveState: MiniPassLiveState,
+    selected: Boolean,
+    trailingBadge: String? = null,
+    allowMotion: Boolean = true,
+    allowDiskAvatarLookup: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ms = LocalAppStrings.current.monitor
+    val isDark = AppleColors.isDark
+    val platformAccent = PlatformBrand.accentBarOf(streamer.platform, isDark)
+    val platformSecondary = PlatformBrand.secondaryAccentOf(streamer.platform, isDark)
+    val platformWord = PlatformBrand.brandWordOf(streamer.platform)
+
+    val effectiveRoomStatus = roomStatus ?: RoomStatus(streamer.id)
+    val activeRecording = liveState.activeRecording
+    val effectiveReplayPhase = liveState.effectiveReplayPhase
+    val activeReplay = liveState.activeReplay
+    val isRecording = liveState.recPhase == Phase.RECORDING
+    val isReconnecting = isRecording && liveState.recReconnecting
+    val rowModel = remember(streamer, effectiveRoomStatus, activeRecording, activeReplay) {
+        MonitorRowModel(
+            streamer = streamer,
+            roomStatus = effectiveRoomStatus,
+            uiStatus = monitorUiStatus(effectiveRoomStatus.phase, activeRecording, effectiveRoomStatus, activeReplay),
+            activeRecording = activeRecording,
+            searchableText = "",
+            activeReplay = activeReplay,
+        )
+    }
+    val status = rowModel.presentedStatus(ms)
+
+    val avatarUrl = entry?.avatarUrl?.takeIf { it.isNotBlank() && !entry.isStale(System.currentTimeMillis()) }
+    val avatarVisual = rememberStreamerAvatarVisual(
+        name = label,
+        platformKey = streamer.platform.key,
+        roomId = streamer.roomId,
+        avatarUrl = avatarUrl,
+        allowDiskLookup = allowDiskAvatarLookup,
+    )
+    val avatarColor = avatarVisual.dominantColor
+
+    val isWindowResizing = LocalIsWindowResizing.current
+    val motionEnabled = allowMotion && !isWindowResizing
+    val pulseEnabled = allowMotion && !isWindowResizing
+    // 仅在宿主窗口提供共享相位时钟时启用静止态流光，避免独立副屏窗口中每张卡片自建 60fps 无限协程
+    val idleAmbientEnabled = motionEnabled && LocalCardAmbientPhase.current != null
+    val hoverState = remember { PassCardHoverState() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardBg = AppleColors.CardBackground
+    val ambientPhase = rememberCardAmbientPhase(enabled = idleAmbientEnabled)
+    val ambientOffset = remember(streamer.id) { ambientPhaseOffsetOf(streamer.id) }
+    val highlighted = selected || activeRecording
+
+    val cardModifier = modifier
+        .fillMaxWidth()
+        .height(MiniPassCardHeight)
+        .pointerInput(motionEnabled, isWindowResizing) {
+            if (!motionEnabled) {
+                hoverState.hoverAlpha.snapTo(0f)
+                return@pointerInput
+            }
+            coroutineScope {
+                var isHovered = false
+                var alphaJob: Job? = null
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Enter, PointerEventType.Move -> {
+                                event.changes.firstOrNull()?.position?.let { pos ->
+                                    hoverState.pointerX = pos.x
+                                    hoverState.pointerY = pos.y
+                                    if (!isHovered) {
+                                        isHovered = true
+                                        alphaJob?.cancel()
+                                        alphaJob = launch {
+                                            hoverState.hoverAlpha.animateTo(1f, PassCardHoverSpring)
+                                        }
+                                    }
+                                }
+                            }
+                            PointerEventType.Exit -> {
+                                if (isHovered) {
+                                    isHovered = false
+                                    alphaJob?.cancel()
+                                    alphaJob = launch {
+                                        hoverState.hoverAlpha.animateTo(0f, PassCardHoverSpring)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .then(
+            if (isWindowResizing) {
+                Modifier
+            } else {
+                Modifier.graphicsLayer {
+                    val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
+                    val idleW = if (idleAmbientEnabled) (1f - g).coerceIn(0f, 1f) else 0f
+                    val hoverActive = g > 0.002f
+                    if (hoverActive || idleW > 0.002f) {
+                        var rx = if (hoverActive) -hoverState.normY() * 4.8f * g else 0f
+                        var ry = if (hoverActive) hoverState.normX() * 6.0f * g else 0f
+                        var ty = if (hoverActive) -g * 2.4.dp.toPx() else 0f
+                        if (idleW > 0.002f) {
+                            val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
+                            val a = phase * 2f * PI.toFloat()
+                            rx += cos(a) * 0.65f * idleW
+                            ry += sin(a) * 1.0f * idleW
+                            ty += -((sin(a) + 1f) * 0.5f) * 0.7.dp.toPx() * idleW
+                        }
+                        rotationX = rx
+                        rotationY = ry
+                        translationY = ty
+                        if (hoverActive) {
+                            scaleX = 1f + 0.014f * g
+                            scaleY = 1f + 0.014f * g
+                        }
+                        cameraDistance = 9.0f * density
+                    }
+                }
+            },
+        )
+        .let { mod ->
+            val haloColor = if (activeRecording) StatusColors.Recording else if (selected) AppleColors.Accent else platformAccent
+            when {
+                isWindowResizing -> mod.lightweightCardShadow(
+                    shape = MiniPassCardShape,
+                    contactColor = if (isDark) Color.Black.copy(alpha = 0.68f) else Color(0xFF0F172A).copy(alpha = 0.14f),
+                    offsetY = 1.5.dp,
+                )
+                isDark -> {
+                    val darkGlow = lerp(haloColor, avatarColor, 0.22f)
+                    mod.softCardShadow(
+                        shape = MiniPassCardShape,
+                        ambientColor = darkGlow.copy(alpha = if (highlighted) 0.44f else 0.26f),
+                        ambientBlur = 10.dp,
+                        ambientOffsetY = 3.5.dp,
+                        contactColor = Color.Black.copy(alpha = 0.68f),
+                        contactBlur = 4.dp,
+                        contactOffsetY = 3.dp,
+                    )
+                }
+                else -> {
+                    val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.52f)
+                    mod.softCardShadow(
+                        shape = MiniPassCardShape,
+                        ambientColor = shadowAccent.copy(alpha = if (highlighted) 0.24f else 0.16f),
+                        ambientBlur = 9.dp,
+                        ambientOffsetY = 4.5.dp,
+                        contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.12f),
+                        contactBlur = 2.dp,
+                        contactOffsetY = 2.dp,
+                    )
+                }
+            }
+        }
+        .clip(MiniPassCardShape)
+        .background(cardBg)
+        .then(
+            if (isWindowResizing) {
+                val simpleBorder = when {
+                    selected -> AppleColors.Accent.copy(alpha = 0.78f)
+                    activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
+                    isDark -> lerp(avatarColor, platformAccent, 0.52f).copy(alpha = 0.42f)
+                    else -> lerp(Color(0xFFA8B7CE), platformAccent, 0.36f)
+                }
+                Modifier.border(
+                    width = if (highlighted) 1.35.dp else 0.95.dp,
+                    color = simpleBorder,
+                    shape = MiniPassCardShape,
+                )
+            } else {
+                Modifier.border(
+                    width = if (highlighted) 1.35.dp else 0.95.dp,
+                    brush = if (isDark) {
+                        val rimLead = when {
+                            selected -> lerp(Color.White, AppleColors.Accent, 0.45f).copy(alpha = 0.90f)
+                            activeRecording -> lerp(Color.White, StatusColors.Recording, 0.55f).copy(alpha = 0.84f)
+                            else -> lerp(Color.White, avatarColor, 0.36f).copy(alpha = 0.44f)
+                        }
+                        val rimTail = when {
+                            selected -> AppleColors.Accent.copy(alpha = 0.82f)
+                            activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
+                            else -> (platformSecondary ?: platformAccent).copy(alpha = 0.52f)
+                        }
+                        Brush.linearGradient(
+                            0.0f to rimLead,
+                            0.48f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = if (highlighted) 0.54f else 0.28f),
+                            1.0f to rimTail,
+                        )
+                    } else {
+                        val edgeAccent = when {
+                            selected -> AppleColors.Accent
+                            activeRecording -> StatusColors.Recording
+                            else -> platformAccent
+                        }
+                        val topEdge = if (highlighted) edgeAccent.copy(alpha = 0.82f) else lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
+                        val bottomEdge = if (highlighted) edgeAccent.copy(alpha = 0.72f) else lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.42f)
+                        Brush.linearGradient(0.0f to topEdge, 1.0f to bottomEdge)
+                    },
+                    shape = MiniPassCardShape,
+                )
+            },
+        )
+        .pointerHoverIcon(PointerIcon.Hand)
+        .clickable(
+            interactionSource = cardInteraction,
+            indication = null,
+            role = Role.Button,
+            onClick = onClick,
+        )
+
+    Box(modifier = cardModifier) {
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
+                // 1. 背景层：通透炫彩光晕 + 左侧融合头像 + 3D 玻璃反光/星芒/平台水印
+                Layout(
+                    content = {
+                        Spacer(
+                            modifier = Modifier.drawWithCache {
+                                val endColor = platformSecondary ?: platformAccent
+                                val (avatarWidthPxInt, _) = computeMiniPassCardSplitPx(size.width.roundToInt(), this, isDark)
+                                val staticBrushes = roomCardBackdrop(
+                                    size = size,
+                                    avatarWidth = avatarWidthPxInt.toFloat(),
+                                    avatarColor = avatarColor,
+                                    platformAccent = platformAccent,
+                                    endColor = endColor,
+                                    dark = isDark,
+                                    selected = selected,
+                                    simplified = isWindowResizing,
+                                )
+                                if (isWindowResizing) {
+                                    onDrawBehind {
+                                        for (brush in staticBrushes) drawRect(brush = brush)
+                                    }
+                                } else {
+                                    val hoverRadius = (if (isDark) 170.dp else 155.dp).toPx()
+                                    val hoverTint = if (isDark) lerp(endColor, Color.White, 0.15f) else lerp(avatarColor, endColor, 0.52f)
+                                    val hoverPeakAlpha = if (isDark) 0.22f else 0.13f
+                                    onDrawBehind {
+                                        for (brush in staticBrushes) drawRect(brush = brush)
+                                        val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
+                                        if (g > 0.01f) {
+                                            drawRect(
+                                                brush = Brush.radialGradient(
+                                                    colors = listOf(
+                                                        hoverTint.copy(alpha = hoverPeakAlpha * g),
+                                                        Color.Transparent,
+                                                    ),
+                                                    center = Offset(hoverState.pointerX, hoverState.pointerY),
+                                                    radius = hoverRadius,
+                                                ),
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        PassAvatarBleedCore(
+                            visual = avatarVisual,
+                            isDark = isDark,
+                            staticGlowAlpha = 0f,
+                            staticNormX = 0f,
+                            staticNormY = 0f,
+                            hoverState = hoverState,
+                            allowMotion = motionEnabled,
+                            splitMode = true,
+                            focalWidth = null,
+                            focalWidthPxProvider = { hoverState.avatarWidthPx },
+                            platformAccent = platformSecondary ?: platformAccent,
+                            cleanLightSurface = true,
+                            isFastResize = isWindowResizing,
+                        )
+
+                        Box(
+                            modifier = if (isWindowResizing) {
+                                Modifier
+                            } else {
+                                Modifier.drawWithCache {
+                                    val cornerPx = 12.dp.toPx()
+                                    val outerBorderPx = (if (highlighted) 1.35.dp else 0.95.dp).toPx()
+                                    val rightTint = platformSecondary ?: platformAccent
+                                    val stroke1 = Stroke(width = 1.0.dp.toPx())
+                                    val strokeGlow = Stroke(width = (if (isDark) 1.8.dp else 1.45.dp).toPx())
+                                    val strokeAura = Stroke(width = (if (isDark) 3.6.dp else 2.8.dp).toPx())
+                                    val innerInset = outerBorderPx + stroke1.width * 0.5f
+                                    val innerTopLeft = Offset(innerInset, innerInset)
+                                    val innerSize = Size(
+                                        (size.width - innerInset * 2f).coerceAtLeast(1f),
+                                        (size.height - innerInset * 2f).coerceAtLeast(1f),
+                                    )
+                                    val innerRadius = CornerRadius((cornerPx - innerInset).coerceAtLeast(1f))
+                                    val glowInset = outerBorderPx + strokeGlow.width * 0.5f
+                                    val glowTopLeft = Offset(glowInset, glowInset)
+                                    val glowSize = Size(
+                                        (size.width - glowInset * 2f).coerceAtLeast(1f),
+                                        (size.height - glowInset * 2f).coerceAtLeast(1f),
+                                    )
+                                    val glowRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(1f))
+                                    val sheenRadius = 150.dp.toPx()
+                                    val rimY = innerInset
+                                    val sheenBandLeft = size.width * 0.36f
+                                    val sheenBandRight = (size.width - cornerPx * 0.7f).coerceAtLeast(sheenBandLeft + 20f)
+                                    val topRimBrush = Brush.linearGradient(
+                                        0.00f to Color.White.copy(alpha = if (isDark) 0.36f else 0.86f),
+                                        0.40f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.20f else 0.40f),
+                                        0.68f to Color.Transparent,
+                                        1.00f to rightTint.copy(alpha = if (isDark) 0.24f else 0.20f),
+                                        start = Offset(size.width * 0.15f, 0f),
+                                        end = Offset(size.width * 0.85f, size.height),
+                                    )
+                                    val staticGlassSheen = Brush.linearGradient(
+                                        0.00f to Color.Transparent,
+                                        0.32f to Color.Transparent,
+                                        0.50f to Color.White.copy(alpha = if (isDark) 0.075f else 0.24f),
+                                        0.62f to Color.Transparent,
+                                        1.00f to Color.Transparent,
+                                        start = Offset(size.width * 0.22f, 0f),
+                                        end = Offset(size.width * 1.0f, size.height),
+                                    )
+                                    val topGlassRibbonBrush = Brush.horizontalGradient(
+                                        0.00f to Color.Transparent,
+                                        0.30f to Color.White.copy(alpha = if (isDark) 0.22f else 0.48f),
+                                        0.60f to Color.White.copy(alpha = if (isDark) 0.72f else 0.92f),
+                                        0.82f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.42f else 0.56f),
+                                        1.00f to Color.Transparent,
+                                        startX = sheenBandLeft,
+                                        endX = sheenBandRight,
+                                    )
+                                    val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
+                                    val starY = rimY + 0.5.dp.toPx()
+                                    val starCoreR = 3.2.dp.toPx()
+                                    val starArmH = 7.2.dp.toPx()
+                                    val starArmV = 4.0.dp.toPx()
+                                    val starStrokePx = 0.95.dp.toPx()
+                                    onDrawWithContent {
+                                        val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
+                                        drawRect(brush = staticGlassSheen)
+                                        if (g > 0.01f) {
+                                            drawRect(
+                                                brush = Brush.radialGradient(
+                                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.20f else 0.40f) * g),
+                                                    0.42f to platformAccent.copy(alpha = (if (isDark) 0.22f else 0.11f) * g),
+                                                    1.00f to Color.Transparent,
+                                                    center = Offset(hoverState.pointerX, hoverState.pointerY),
+                                                    radius = sheenRadius,
+                                                ),
+                                            )
+                                        }
+                                        drawContent()
+                                        drawRoundRect(
+                                            brush = topRimBrush,
+                                            topLeft = innerTopLeft,
+                                            size = innerSize,
+                                            cornerRadius = innerRadius,
+                                            style = stroke1,
+                                        )
+                                        drawLine(
+                                            brush = topGlassRibbonBrush,
+                                            start = Offset(sheenBandLeft, rimY),
+                                            end = Offset(sheenBandRight, rimY),
+                                            strokeWidth = 1.4.dp.toPx(),
+                                            cap = StrokeCap.Round,
+                                        )
+                                        if (idleAmbientEnabled) {
+                                            drawAmbientCrystalMotion(
+                                                rawPhase = ambientPhase.value,
+                                                phaseOffset = ambientOffset,
+                                                idleWeight = (1f - g).coerceIn(0f, 1f),
+                                                isDark = isDark,
+                                                primary = platformAccent,
+                                                secondary = rightTint,
+                                                rimTopLeft = glowTopLeft,
+                                                rimSize = glowSize,
+                                                rimCornerRadius = glowRadius,
+                                                rimStroke = strokeGlow,
+                                                auraStroke = strokeAura,
+                                                bevelStartX = sheenBandLeft,
+                                                bevelEndX = sheenBandRight,
+                                                bevelY = rimY,
+                                                starCenter = Offset(starX, starY),
+                                                starCoreR = starCoreR,
+                                                starArmH = starArmH,
+                                                starArmV = starArmV,
+                                                starStrokePx = starStrokePx,
+                                            )
+                                        }
+                                        if (g > 0.01f) {
+                                            drawRoundRect(
+                                                brush = Brush.radialGradient(
+                                                    0.0f to Color.White.copy(alpha = 0.90f * g),
+                                                    0.35f to platformAccent.copy(alpha = 0.80f * g),
+                                                    0.72f to rightTint.copy(alpha = 0.50f * g),
+                                                    1.0f to Color.Transparent,
+                                                    center = Offset(hoverState.pointerX, hoverState.pointerY),
+                                                    radius = sheenRadius,
+                                                ),
+                                                topLeft = glowTopLeft,
+                                                size = glowSize,
+                                                cornerRadius = glowRadius,
+                                                style = strokeGlow,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            if (!isRecording && effectiveReplayPhase == null) {
+                                val lightBadgeInk = PlatformBrand.badgeColorsOf(streamer.platform, isDark = false).second
+                                val motifPrimary = if (isDark) platformAccent else lerp(platformAccent, lightBadgeInk, 0.24f)
+                                val motifSecondary = if (isDark) platformSecondary else platformSecondary?.let { lerp(it, Color(0xFF007878), 0.30f) }
+                                val wordColor = if (isDark) {
+                                    lerp(platformAccent, Color.White, 0.18f).copy(alpha = 0.12f)
+                                } else {
+                                    val baseWord = if (streamer.platform == PlatformId.DOUYIN) {
+                                        lerp(Color(0xFF181C29), platformAccent, 0.36f)
+                                    } else {
+                                        lerp(platformAccent, lightBadgeInk, 0.28f)
+                                    }
+                                    baseWord.copy(alpha = 0.11f)
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(end = 9.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    PlatformBrandMotif(
+                                        platform = streamer.platform,
+                                        color = motifPrimary,
+                                        secondaryColor = motifSecondary,
+                                        size = 14.dp,
+                                        alpha = 0.17f,
+                                    )
+                                    Text(
+                                        text = platformWord,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
+                                        fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
+                                        color = wordColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ) { bgMeasurables, bgConstraints ->
+                    val w = bgConstraints.maxWidth
+                    val h = bgConstraints.maxHeight
+                    val (_, bleedW) = computeMiniPassCardSplitPx(w, this, isDark)
+                    val fullConstraints = Constraints.fixed(w, h)
+                    val bgAtmosphere = bgMeasurables[0].measure(fullConstraints)
+                    val avatarBleed = bgMeasurables[1].measure(Constraints.fixed(bleedW.coerceIn(0, w), h))
+                    val overlay = bgMeasurables[2].measure(fullConstraints)
+                    layout(w, h) {
+                        bgAtmosphere.placeRelative(0, 0)
+                        avatarBleed.placeRelative(0, 0)
+                        overlay.placeRelative(0, 0)
+                    }
+                }
+
+                // 2. 右侧前景信息区：紧凑三行（平台+房号+格位徽章 / 真实主播名+直播标题 / 录制页同款状态胶囊）
+                Column(
+                    modifier = Modifier
+                        .padding(end = 10.dp, top = 7.dp, bottom = 7.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(Modifier.width(2.5.dp).height(11.dp).clip(CircleShape).background(platformAccent))
+                        PlatformBadge(streamer.platform)
+                        Text(
+                            text = streamer.roomId,
+                            style = TabularNumberStyle,
+                            fontSize = 10.5.sp,
+                            color = AppleColors.LabelSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!trailingBadge.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (isDark) Color(0xD90E271C) else AppleColors.AccentSoft)
+                                    .border(0.7.dp, AppleColors.Accent.copy(alpha = if (isDark) 0.65f else 0.45f), RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                            ) {
+                                Text(
+                                    text = trailingBadge,
+                                    fontSize = 10.sp,
+                                    lineHeight = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = AppleColors.Accent,
+                                    style = TabularNumberStyle,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                    ) {
+                        Text(
+                            text = label,
+                            color = AppleColors.LabelPrimary,
+                            fontSize = 13.5.sp,
+                            lineHeight = 17.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        entry?.title?.takeIf { it.isNotBlank() && it != label }?.let { title ->
+                            Text(
+                                text = title,
+                                color = if (isDark) AppleColors.LabelSecondary else Color(0xFF474D5D),
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        when {
+                            effectiveReplayPhase != null -> StatusBadgePill(
+                                text = when {
+                                    liveState.replayManualCapturing -> ms.replayForwardButton
+                                    effectiveReplayPhase == ReplayPhase.PREPARING -> ms.replayBadgePreparing
+                                    effectiveReplayPhase == ReplayPhase.BUFFERING -> ms.replayBadgeBuffering
+                                    else -> ms.replayBadgeStopping
+                                },
+                                color = if (liveState.replayManualCapturing) StatusColors.Recording else StatusColors.Info,
+                                isPulsing = pulseEnabled && (liveState.replayManualCapturing || effectiveReplayPhase == ReplayPhase.BUFFERING),
+                            )
+                            isReconnecting -> StatusBadgePill(
+                                text = ms.statusReconnecting,
+                                color = StatusColors.Queued,
+                                isPulsing = pulseEnabled,
+                            )
+                            isRecording -> StatusBadgePill(
+                                text = status.label,
+                                color = StatusColors.Recording,
+                                isPulsing = pulseEnabled,
+                            )
+                            isDark -> DesktopStatusBadge(status.copy(detail = null))
+                            else -> LightPassStatusBadge(status.copy(detail = null))
+                        }
+                    }
+                }
+            },
+        ) { measurables, constraints ->
+            val cardW = constraints.maxWidth
+            val cardH = constraints.maxHeight
+            val (avatarWidthPx, _) = computeMiniPassCardSplitPx(cardW, this, isDark)
+            hoverState.widthPx = cardW.toFloat().coerceAtLeast(1f)
+            hoverState.heightPx = cardH.toFloat().coerceAtLeast(1f)
+            hoverState.avatarWidthPx = avatarWidthPx.toFloat()
+
+            val rightStartX = (avatarWidthPx + 6.dp.roundToPx()).coerceIn(0, cardW)
+            val bgPlaceable = measurables[0].measure(Constraints.fixed(cardW, cardH))
+            val fgPlaceable = measurables[1].measure(Constraints.fixed((cardW - rightStartX).coerceAtLeast(0), cardH))
+            layout(cardW, cardH) {
+                bgPlaceable.placeRelative(0, 0)
+                fgPlaceable.placeRelative(rightStartX, 0)
+            }
+        }
+    }
+}
+
 internal val ReplaySession.canSaveFromUi: Boolean
     get() = phase == ReplayPhase.BUFFERING && !isSaving
 
@@ -1537,6 +2182,9 @@ private fun LightPassStatusBadge(
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 style = numberStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
             )
             status.detail?.takeIf { it.isNotBlank() }?.let { detail ->
                 Text(

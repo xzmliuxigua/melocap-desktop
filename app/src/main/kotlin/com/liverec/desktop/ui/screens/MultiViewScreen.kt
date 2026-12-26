@@ -97,6 +97,7 @@ import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -108,6 +109,8 @@ import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -123,12 +126,29 @@ fun MultiViewScreen(
 ) {
     val language = LocalAppLanguage.current
     val mvState by MultiViewController.state.collectAsState()
-    val streamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> = remember { multiViewStreamersFlow() }
+    val streamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> = remember(multiViewTestStreamersOverride) {
+        multiViewTestStreamersOverride ?: multiViewStreamersFlow()
+    }
+    val statusesFlow: kotlinx.coroutines.flow.StateFlow<Map<String, RoomStatus>> = remember(multiViewTestStatusesOverride) {
+        multiViewTestStatusesOverride ?: MonitorHost.statuses
+    }
     val streamers by streamersFlow.collectAsState()
-    val statuses by MonitorHost.statuses.collectAsState()
+    val statuses by statusesFlow.collectAsState()
     val recSessions by RecordingController.sessions.collectAsState()
     val replaySessions by ReplayController.sessions.collectAsState()
+    // 抽屉与选人弹窗迷你卡只订阅轻量化状态映射，彻底切断录制期 4Hz 码率刷新引起的卡片全量重组
+    val recPhaseByKey by remember {
+        RecordingController.sessions
+            .map { list -> list.associate { it.key to (it.phase to it.stats.reconnecting) } }
+            .distinctUntilChanged()
+    }.collectAsState(initial = emptyMap())
+    val replayPhaseByKey by remember {
+        ReplayController.sessions
+            .map { list -> list.associate { it.key to (it.phase to it.manualCapturing) } }
+            .distinctUntilChanged()
+    }.collectAsState(initial = emptyMap())
     val directory by RoomDirectory.entries.collectAsState()
+    val allowMotion = hostVisible && rememberRecordingPulseAllowed()
     val scope = rememberCoroutineScope()
 
     val modalBlurTracker = LocalModalBlurTracker.current
@@ -225,9 +245,23 @@ fun MultiViewScreen(
     val streamerById = remember(streamers) { streamers.associateBy { it.id } }
     val recByKey = remember(recSessions) { recSessions.associateBy { it.key } }
     val replayByKey = remember(replaySessions) { replaySessions.associateBy { it.key } }
+    val liveStateByStreamerId = remember(streamers, recPhaseByKey, replayPhaseByKey) {
+        streamers.associate { s ->
+            val rec = recPhaseByKey[s.sessionKey] ?: recPhaseByKey[s.legacyMonitorSessionKey]
+            val rep = replayPhaseByKey[s.sessionKey] ?: replayPhaseByKey[s.legacyMonitorSessionKey]
+            s.id to MiniPassLiveState(
+                recPhase = rec?.first,
+                recReconnecting = rec?.second == true,
+                replayPhase = rep?.first,
+                replayManualCapturing = rep?.second == true,
+            )
+        }
+    }
 
-    val liveCount = remember(streamers, statuses) {
-        streamers.count { s -> isMonitorLivePhase(statuses[s.id]?.phase) }
+    val liveCount = remember(streamers, statuses, liveStateByStreamerId) {
+        streamers.count { s ->
+            liveStateByStreamerId[s.id]?.isLiveActive == true || isMonitorLivePhase(statuses[s.id]?.phase)
+        }
     }
 
     fun findRecSession(s: Streamer): RecordingSession? =
@@ -236,13 +270,17 @@ fun MultiViewScreen(
     fun findReplaySession(s: Streamer): ReplaySession? =
         replayByKey[s.sessionKey] ?: replayByKey[s.legacyMonitorSessionKey]
 
+    fun displayNameOf(s: Streamer): String =
+        roomLabelsOf(s.platform.key, s.roomId, s.recordName, directory).main
+
     fun toggleRecord(s: Streamer) {
+        val label = displayNameOf(s)
         val activeRec = findRecSession(s)
         if (activeRec != null && activeRec.phase != Phase.IDLE) {
             if (activeRec.phase == Phase.PREPARING) {
                 RecordingController.stop(s.sessionKey)
                 RecordingController.stop(s.legacyMonitorSessionKey)
-                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", s.label))
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", label))
                 return
             }
             if (s.liveMode == LiveTriggerMode.FULL_RECORD) {
@@ -251,7 +289,7 @@ fun MultiViewScreen(
                 RecordingController.stop(s.sessionKey)
             }
             RecordingController.stop(s.legacyMonitorSessionKey)
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", s.label))
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", label))
             return
         }
         val activeReplay = findReplaySession(s)
@@ -267,14 +305,14 @@ fun MultiViewScreen(
             roomInput = s.roomId,
             key = s.sessionKey,
             streamerId = s.id,
-            displayName = s.label,
+            displayName = s.recordName,
             quality = s.quality,
             perRoomSegmentMinutes = s.segmentMinutes,
             perRoomRecordDanmaku = s.recordDanmaku,
             overrides = RoomOverrides.of(s),
         )
         if (started) {
-            feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已启动录制：{0}", s.label))
+            feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已启动录制：{0}", label))
         }
     }
 
@@ -558,9 +596,14 @@ fun MultiViewScreen(
                         MultiViewTileCell(
                             tile = tile,
                             streamer = s,
+                            displayName = s?.let(::displayNameOf).orEmpty(),
                             recSession = s?.let(::findRecSession),
                             replaySession = s?.let(::findReplaySession),
-                            avatarUrl = s?.let { directory[it.sessionKey]?.avatarUrl },
+                            avatarUrl = s?.let {
+                                directory[it.sessionKey]
+                                    ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
+                                    ?.avatarUrl
+                            },
                             slotCount = mvState.layout.slotCount,
                             isFocused = true,
                             isDraggingSource = false,
@@ -602,9 +645,14 @@ fun MultiViewScreen(
                             MultiViewTileCell(
                                 tile = tile,
                                 streamer = s,
+                                displayName = s?.let(::displayNameOf).orEmpty(),
                                 recSession = s?.let(::findRecSession),
                                 replaySession = s?.let(::findReplaySession),
-                                avatarUrl = s?.let { directory[it.sessionKey]?.avatarUrl },
+                                avatarUrl = s?.let {
+                                directory[it.sessionKey]
+                                    ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
+                                    ?.avatarUrl
+                            },
                                 slotCount = mvState.layout.slotCount,
                                 isFocused = false,
                                 isDraggingSource = draggingFromSlot == slotIdx,
@@ -665,6 +713,9 @@ fun MultiViewScreen(
                     MultiViewStreamerDrawer(
                         streamers = streamers,
                         statuses = statuses,
+                        directory = directory,
+                        liveStateByStreamerId = liveStateByStreamerId,
+                        allowMotion = allowMotion,
                         assignedSlotById = remember(mvState.tiles) {
                             mvState.tiles.mapNotNull { t -> t.streamerId?.let { it to t.slotIndex } }.toMap()
                         },
@@ -678,7 +729,7 @@ fun MultiViewScreen(
                             } else {
                                 feedback = FeedbackMessage(
                                     DesktopFeedbackTone.Success,
-                                    I18nCatalog.format(language, "已将 {0} 放入第 {1} 格", streamer.label, assigned + 1),
+                                    I18nCatalog.format(language, "已将 {0} 放入第 {1} 格", displayNameOf(streamer), assigned + 1),
                                 )
                             }
                         },
@@ -769,6 +820,9 @@ fun MultiViewScreen(
             slotIndex = targetSlot,
             streamers = streamers,
             statuses = statuses,
+            directory = directory,
+            liveStateByStreamerId = liveStateByStreamerId,
+            allowMotion = allowMotion,
             currentStreamerId = mvState.tiles.getOrNull(targetSlot)?.streamerId,
             onSelect = { sid ->
                 MultiViewController.assignSlot(targetSlot, sid)
@@ -1392,6 +1446,7 @@ private fun MultiViewGrid(
 private fun MultiViewTileCell(
     tile: MultiViewTileSnapshot,
     streamer: Streamer?,
+    displayName: String,
     recSession: RecordingSession?,
     replaySession: ReplaySession?,
     avatarUrl: String?,
@@ -1583,6 +1638,7 @@ private fun MultiViewTileCell(
                     TilePlaceholderContent(
                         tile = tile,
                         streamer = streamer,
+                        displayName = displayName,
                         avatarUrl = avatarUrl,
                         onRefresh = onRefresh,
                         modifier = Modifier.align(Alignment.Center),
@@ -1620,7 +1676,7 @@ private fun MultiViewTileCell(
                             .background(PlatformBrand.colorOf(streamer.platform)),
                     )
                     Text(
-                        text = streamer.label,
+                        text = displayName.ifBlank { streamer.label },
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
@@ -1923,10 +1979,12 @@ private fun LiveVuMeterBar(
 private fun TilePlaceholderContent(
     tile: MultiViewTileSnapshot,
     streamer: Streamer,
+    displayName: String,
     avatarUrl: String?,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val shownName = displayName.ifBlank { streamer.label }
     Column(
         modifier = modifier.padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1935,7 +1993,7 @@ private fun TilePlaceholderContent(
         when (tile.phase) {
             MultiViewTilePhase.AUDIO_ONLY -> {
                 StreamerAvatar(
-                    name = streamer.label,
+                    name = shownName,
                     size = 48.dp,
                     platformKey = streamer.platform.key,
                     roomId = streamer.roomId,
@@ -1965,7 +2023,7 @@ private fun TilePlaceholderContent(
             }
             MultiViewTilePhase.OFFLINE -> {
                 StreamerAvatar(
-                    name = streamer.label,
+                    name = shownName,
                     size = 42.dp,
                     platformKey = streamer.platform.key,
                     roomId = streamer.roomId,
@@ -2083,32 +2141,61 @@ private fun SaveSceneDialog(
     }
 }
 
+private fun filterAndSortMultiViewStreamers(
+    streamers: List<Streamer>,
+    statuses: Map<String, RoomStatus>,
+    directory: Map<String, RoomDirectory.Entry>,
+    liveStateByStreamerId: Map<String, MiniPassLiveState>,
+    query: String,
+    platformNames: Map<com.liverec.desktop.platform.PlatformId, String>,
+): List<Pair<Streamer, String>> {
+    val q = query.trim().lowercase()
+    return streamers
+        .map { s -> s to roomLabelsOf(s.platform.key, s.roomId, s.recordName, directory).main }
+        .filter { (s, shown) ->
+            if (q.isEmpty()) return@filter true
+            val entry = directory[s.sessionKey]
+            shown.lowercase().contains(q) ||
+                (entry?.anchorName?.lowercase()?.contains(q) == true) ||
+                (entry?.title?.lowercase()?.contains(q) == true) ||
+                s.label.lowercase().contains(q) ||
+                s.roomId.lowercase().contains(q) ||
+                (platformNames[s.platform] ?: s.platform.displayName).lowercase().contains(q) ||
+                s.platform.displayName.lowercase().contains(q)
+        }
+        .sortedByDescending { (s, _) ->
+            liveStateByStreamerId[s.id]?.isLiveActive == true || isMonitorLivePhase(statuses[s.id]?.phase)
+        }
+}
+
 @Composable
 private fun MultiViewStreamerDrawer(
     streamers: List<Streamer>,
     statuses: Map<String, RoomStatus>,
+    directory: Map<String, RoomDirectory.Entry>,
+    liveStateByStreamerId: Map<String, MiniPassLiveState>,
+    allowMotion: Boolean,
     assignedSlotById: Map<String, Int>,
     onSelectStreamer: (Streamer) -> Unit,
     onClose: () -> Unit,
 ) {
     val ms = LocalAppStrings.current.monitor
     var query by remember { mutableStateOf("") }
-    val filtered = remember(streamers, statuses, query, ms) {
-        val q = query.trim().lowercase()
-        streamers
-            .filter { s ->
-                q.isEmpty() ||
-                    s.label.lowercase().contains(q) ||
-                    s.roomId.lowercase().contains(q) ||
-                    (ms.platformNames[s.platform] ?: s.platform.displayName).lowercase().contains(q) ||
-                    s.platform.displayName.lowercase().contains(q)
-            }
-            .sortedByDescending { s -> isMonitorLivePhase(statuses[s.id]?.phase) }
+    val filtered = remember(streamers, statuses, directory, liveStateByStreamerId, query, ms) {
+        filterAndSortMultiViewStreamers(
+            streamers = streamers,
+            statuses = statuses,
+            directory = directory,
+            liveStateByStreamerId = liveStateByStreamerId,
+            query = query,
+            platformNames = ms.platformNames,
+        )
     }
     Column(
         modifier = Modifier
-            .width(248.dp)
+            .width(304.dp)
             .fillMaxHeight()
+            .testTag("multiview-drawer")
             .background(AppleColors.SidebarBackground)
             .border(0.8.dp, AppleColors.HairlineBorder)
             .padding(10.dp),
@@ -2135,60 +2222,27 @@ private fun MultiViewStreamerDrawer(
             value = query,
             onValueChange = { query = it },
             placeholder = tr("搜索主播…"),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("multiview-drawer-search"),
         )
         LazyColumn(
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(filtered, key = { it.id }) { s ->
-                val isLive = isMonitorLivePhase(statuses[s.id]?.phase)
+            items(filtered, key = { it.first.id }) { (s, shownName) ->
                 val assignedSlot = assignedSlotById[s.id]
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AppDimens.RadiusControl)
-                        .background(
-                            if (assignedSlot != null) AppleColors.AccentSoft else AppleColors.SurfaceElevated.copy(alpha = 0.6f),
-                        )
-                        .clickable { onSelectStreamer(s) }
-                        .padding(horizontal = 8.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(if (isLive) StatusColors.Live else AppleColors.LabelTertiary.copy(alpha = 0.45f)),
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = s.label,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${ms.platformNames[s.platform] ?: s.platform.displayName} · ${s.roomId}",
-                            fontSize = 10.5.sp,
-                            color = AppleColors.LabelSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (assignedSlot != null) {
-                        Text(
-                            text = tr("第 {0} 格", assignedSlot + 1),
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = AppleColors.Accent,
-                            style = TabularNumberStyle,
-                        )
-                    }
-                }
+                MiniPlatformPassCard(
+                    streamer = s,
+                    label = shownName,
+                    entry = directory[s.sessionKey],
+                    roomStatus = statuses[s.id],
+                    liveState = liveStateByStreamerId[s.id] ?: MiniPassLiveState(),
+                    selected = assignedSlot != null,
+                    trailingBadge = assignedSlot?.let { tr("第 {0} 格", it + 1) },
+                    allowMotion = allowMotion,
+                    onClick = { onSelectStreamer(s) },
+                    modifier = Modifier.testTag("multiview-drawer-card:${s.id}"),
+                )
             }
         }
     }
@@ -2199,28 +2253,29 @@ private fun MultiViewStreamerPickerDialog(
     slotIndex: Int,
     streamers: List<Streamer>,
     statuses: Map<String, RoomStatus>,
+    directory: Map<String, RoomDirectory.Entry>,
+    liveStateByStreamerId: Map<String, MiniPassLiveState>,
+    allowMotion: Boolean,
     currentStreamerId: String?,
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val ms = LocalAppStrings.current.monitor
     var query by remember { mutableStateOf("") }
-    val filtered = remember(streamers, statuses, query, ms) {
-        val q = query.trim().lowercase()
-        streamers
-            .filter { s ->
-                q.isEmpty() ||
-                    s.label.lowercase().contains(q) ||
-                    s.roomId.lowercase().contains(q) ||
-                    (ms.platformNames[s.platform] ?: s.platform.displayName).lowercase().contains(q) ||
-                    s.platform.displayName.lowercase().contains(q)
-            }
-            .sortedByDescending { s -> isMonitorLivePhase(statuses[s.id]?.phase) }
+    val filtered = remember(streamers, statuses, directory, liveStateByStreamerId, query, ms) {
+        filterAndSortMultiViewStreamers(
+            streamers = streamers,
+            statuses = statuses,
+            directory = directory,
+            liveStateByStreamerId = liveStateByStreamerId,
+            query = query,
+            platformNames = ms.platformNames,
+        )
     }
     DesktopModalDialog(
         onDismissRequest = onDismiss,
         title = tr("选择第 {0} 格主播", slotIndex + 1),
-        width = 440.dp,
+        width = 480.dp,
         confirmButton = {
             if (currentStreamerId != null) {
                 DesktopGhostButton(onClick = { onSelect(null) }, danger = true) {
@@ -2240,53 +2295,23 @@ private fun MultiViewStreamerPickerDialog(
                 modifier = Modifier.fillMaxWidth(),
             )
             LazyColumn(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                items(filtered, key = { it.id }) { s ->
-                    val isLive = isMonitorLivePhase(statuses[s.id]?.phase)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(AppDimens.RadiusControl)
-                            .background(
-                                if (s.id == currentStreamerId) AppleColors.AccentSoft else AppleColors.SurfaceElevated,
-                            )
-                            .clickable { onSelect(s.id) }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(if (isLive) StatusColors.Live else AppleColors.LabelTertiary.copy(alpha = 0.45f)),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = s.label,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleColors.LabelPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${ms.platformNames[s.platform] ?: s.platform.displayName} · ${s.roomId}",
-                                fontSize = 11.sp,
-                                color = AppleColors.LabelSecondary,
-                            )
-                        }
-                        if (isLive) {
-                            Text(
-                                text = tr("直播中"),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = StatusColors.Live,
-                            )
-                        }
-                    }
+                items(filtered, key = { it.first.id }) { (s, shownName) ->
+                    MiniPlatformPassCard(
+                        streamer = s,
+                        label = shownName,
+                        entry = directory[s.sessionKey],
+                        roomStatus = statuses[s.id],
+                        liveState = liveStateByStreamerId[s.id] ?: MiniPassLiveState(),
+                        selected = s.id == currentStreamerId,
+                        trailingBadge = if (s.id == currentStreamerId) tr("第 {0} 格", slotIndex + 1) else null,
+                        allowMotion = allowMotion,
+                        onClick = { onSelect(s.id) },
+                        modifier = Modifier.testTag("multiview-picker-card:${s.id}"),
+                    )
                 }
             }
         }
@@ -2295,6 +2320,11 @@ private fun MultiViewStreamerPickerDialog(
 
 private val EmptyStreamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> =
     kotlinx.coroutines.flow.MutableStateFlow<List<Streamer>>(emptyList())
+
+@Volatile
+internal var multiViewTestStreamersOverride: kotlinx.coroutines.flow.StateFlow<List<Streamer>>? = null
+@Volatile
+internal var multiViewTestStatusesOverride: kotlinx.coroutines.flow.StateFlow<Map<String, RoomStatus>>? = null
 
 /** MonitorHost 尚未 init（无头 UI 单测）时回退到空列表，避免整屏崩溃。 */
 private fun multiViewStreamersFlow(): kotlinx.coroutines.flow.StateFlow<List<Streamer>> =

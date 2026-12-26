@@ -14,17 +14,27 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.WindowScope
 import com.liverec.desktop.data.MultiViewLayout
+import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.monitor.RoomDirectory
+import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.multiview.MultiViewController
+import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.RoomInfo
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowChromeActions
 import com.liverec.desktop.ui.screens.MultiViewScreen
+import com.liverec.desktop.ui.screens.multiViewTestStatusesOverride
+import com.liverec.desktop.ui.screens.multiViewTestStreamersOverride
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -42,11 +52,17 @@ class MultiViewLayoutUiTest {
 
     @Before
     fun setUp() {
+        multiViewTestStreamersOverride = null
+        multiViewTestStatusesOverride = null
+        RoomDirectory.resetForTest()
         MultiViewController.resetForTest()
     }
 
     @After
     fun tearDown() {
+        multiViewTestStreamersOverride = null
+        multiViewTestStatusesOverride = null
+        RoomDirectory.resetForTest()
         MultiViewController.resetForTest()
     }
 
@@ -572,6 +588,136 @@ class MultiViewLayoutUiTest {
             }.use { scene ->
                 scene.render()
                 ImageIO.write(scene.snapshot(), "png", File(outDir, "multiview-poppedout-dark-1200x760.png"))
+            }
+        }
+    }
+
+    @Test
+    fun `drawer mini pass cards and tile nameplates show real RoomDirectory anchor names and filter cleanly`() {
+        val sampleStreamers = listOf(
+            Streamer(id = "s-bili-1", platform = PlatformId.BILIBILI, roomInput = "23929781", roomId = "23929781", displayName = ""),
+            Streamer(id = "s-bili-2", platform = PlatformId.BILIBILI, roomInput = "21669525", roomId = "21669525", displayName = ""),
+            Streamer(id = "s-dy-1", platform = PlatformId.DOUYIN, roomInput = "web:241573122489", roomId = "web:241573122489", displayName = ""),
+            Streamer(id = "s-huya-1", platform = PlatformId.HUYA, roomInput = "243547", roomId = "243547", displayName = ""),
+            Streamer(id = "s-douyu-1", platform = PlatformId.DOUYU, roomInput = "71415", roomId = "71415", displayName = "老陈备注名"),
+            Streamer(id = "s-bili-3", platform = PlatformId.BILIBILI, roomInput = "21919321", roomId = "21919321", displayName = ""),
+        )
+        val now = System.currentTimeMillis()
+        RoomDirectory.remember(sampleStreamers[0].sessionKey, RoomInfo(title = "我吃好了", anchorName = "罗太又破防了"), now)
+        RoomDirectory.remember(sampleStreamers[1].sessionKey, RoomInfo(title = "崩坏星穹铁道", anchorName = "雨说体育徐静雨"), now)
+        RoomDirectory.remember(sampleStreamers[2].sessionKey, RoomInfo(title = "无能的名（三角洲行动）正在直播", anchorName = "无能的名（三角洲行动）"), now)
+        RoomDirectory.remember(sampleStreamers[3].sessionKey, RoomInfo(title = "英雄联盟峡谷排位", anchorName = "霸哥"), now)
+        RoomDirectory.remember(sampleStreamers[4].sessionKey, RoomInfo(title = "深夜刀塔冲分", anchorName = "YYF"), now)
+        RoomDirectory.remember(sampleStreamers[5].sessionKey, RoomInfo(title = "热热手然后师徒杯试训", anchorName = "HiiroVTuber"), now)
+
+        val statusesMap = mapOf(
+            "s-bili-1" to RoomStatus("s-bili-1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = now),
+            "s-bili-2" to RoomStatus("s-bili-2", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = now),
+            "s-dy-1" to RoomStatus("s-dy-1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = now),
+            "s-huya-1" to RoomStatus("s-huya-1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = now),
+            "s-douyu-1" to RoomStatus("s-douyu-1", phase = MonitorPhase.WAITING, lastCheckAtMillis = now),
+            "s-bili-3" to RoomStatus("s-bili-3", phase = MonitorPhase.WAITING, lastCheckAtMillis = now),
+        )
+        multiViewTestStreamersOverride = MutableStateFlow(sampleStreamers)
+        multiViewTestStatusesOverride = MutableStateFlow(statusesMap)
+
+        MultiViewController.resetForTest()
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "s-bili-1")
+
+        val chrome = WindowChromeActions(
+            isMaximized = false,
+            onMinimize = {},
+            onToggleMaximize = {},
+            onClose = {},
+        )
+        val captureDir = System.getenv("MULTIVIEW_CAPTURES")?.takeIf { it.isNotBlank() }?.let { File(it).apply { mkdirs() } }
+
+        for (dark in listOf(true, false)) {
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(1200, 760), 1f) {
+                    LiveRecDesktopTheme(isDark = dark) {
+                        CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                            Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                                MacSidebar(
+                                    selected = NavItem.MULTIVIEW,
+                                    onSelect = {},
+                                    liveBadge = 4,
+                                    recordingBadge = 1,
+                                    convertingBadge = 0,
+                                    isMonitoring = true,
+                                    totalKbps = 8420,
+                                    diskFreeBytes = 428_600_000_000L,
+                                    diskTotalBytes = 1_000_000_000_000L,
+                                    diskRootPath = "E:\\Recordings",
+                                    isLowDisk = false,
+                                    isDark = dark,
+                                    modifier = Modifier.width(196.dp).fillMaxHeight(),
+                                )
+                                Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
+                                Box(Modifier.weight(1f).fillMaxHeight()) {
+                                    MultiViewScreen(isPopoutWindow = false, hostVisible = false)
+                                }
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    // 点击顶栏「在播主播列表」按钮展开右侧「主播上墙」迷你卡片抽屉
+                    val drawerBtn = scene.nodeByDescription("在播主播列表")
+                    assertNotNull("Expected drawer toggle button", drawerBtn)
+                    drawerBtn!!.config[SemanticsActions.OnClick].action?.invoke()
+                    scene.render()
+
+                    // 验证迷你卡片和第 1 格画面名牌均展示真实主播昵称，且不退化成纯房间号
+                    val allTexts = scene.semanticsNodes().flatMap { n ->
+                        n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+                    }
+                    assertTrue("Drawer/tile must show real anchor name 罗太又破防了, got $allTexts", "罗太又破防了" in allTexts)
+                    assertTrue("Drawer must show real anchor name 雨说体育徐静雨", "雨说体育徐静雨" in allTexts)
+                    assertTrue("Drawer must show real anchor name 无能的名（三角洲行动）", "无能的名（三角洲行动）" in allTexts)
+                    assertTrue("Drawer must show live room title 崩坏星穹铁道", "崩坏星穹铁道" in allTexts)
+                    assertTrue("Assigned streamer card must show 第 1 格 badge", "第 1 格" in allTexts)
+
+                    val cardNode = scene.semanticsNodes().firstOrNull {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "multiview-drawer-card:s-bili-1"
+                    }
+                    assertNotNull("Expected MiniPlatformPassCard node for s-bili-1", cardNode)
+                    assertTrue("Mini card height should be ~104px", abs(cardNode!!.boundsInRoot.height - 104f) <= 2.5f)
+                    assertTrue("Mini card width should fit cleanly inside drawer", cardNode.boundsInRoot.width >= 260f)
+
+                    if (captureDir != null) {
+                        val suffix = if (dark) "dark" else "light"
+                        ImageIO.write(scene.snapshot(), "png", File(captureDir, "multiview-drawer-minicards-$suffix-1200x760.png"))
+                    }
+
+                    // 验证搜索框支持按真实主播昵称（而非房间号）过滤迷你卡片
+                    val searchNode = scene.semanticsNodes().firstOrNull {
+                        it.config.getOrNull(SemanticsProperties.TestTag) == "multiview-drawer-search"
+                    }
+                    val setTextNode = searchNode?.let { root ->
+                        listOf(root).plus(root.children).firstOrNull {
+                            it.config.getOrNull(SemanticsActions.SetText) != null
+                        }
+                    } ?: scene.semanticsNodes().firstOrNull {
+                        it.config.getOrNull(SemanticsActions.SetText) != null
+                    }
+                    assertNotNull("Expected searchable text field inside drawer", setTextNode)
+                    setTextNode!!.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("静雨"))
+                    scene.render()
+                    val filteredTags = scene.semanticsNodes()
+                        .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+                        .filter { it.startsWith("multiview-drawer-card:") }
+                    assertEquals(listOf("multiview-drawer-card:s-bili-2"), filteredTags)
+
+                    // 验证设置自定义备注名后，依然能按 RoomDirectory 真实 anchorName（"YYF"）搜索命中
+                    setTextNode.config[SemanticsActions.SetText].action?.invoke(AnnotatedString("YYF"))
+                    scene.render()
+                    val anchorSearchTags = scene.semanticsNodes()
+                        .mapNotNull { it.config.getOrNull(SemanticsProperties.TestTag) }
+                        .filter { it.startsWith("multiview-drawer-card:") }
+                    assertEquals(listOf("multiview-drawer-card:s-douyu-1"), anchorSearchTags)
+                }
             }
         }
     }
