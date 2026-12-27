@@ -175,4 +175,64 @@ class PlayerKernelTest {
         assertFalse(liveArgs.contains("-noaccurate_seek"))
         assertTrue(liveArgs.contains("-vf"))
     }
+
+    @Test
+    fun `buildFfmpegArgs 在 NV12 硬解阶梯下正确注入 d3d11va 与 p010le 兜底参数`() {
+        val local = MediaInput.LocalFile(File("sample.mp4"))
+        val ladderWin = FfmpegVideoSource.buildTierLadder(useNv12 = true, preferHwaccel = true, isWindows = true)
+        assertEquals(
+            listOf(
+                FfmpegVideoSource.DecodeTier.D3D11_NV12,
+                FfmpegVideoSource.DecodeTier.D3D11_P010,
+                FfmpegVideoSource.DecodeTier.SOFTWARE_NV12,
+            ),
+            ladderWin,
+        )
+
+        val d3d11Args = FfmpegVideoSource.buildFfmpegArgs(
+            ffmpegPath = "ffmpeg",
+            input = local,
+            startMillis = 0L,
+            port = 12345,
+            decodeTier = FfmpegVideoSource.DecodeTier.D3D11_NV12,
+        )
+        assertTrue(d3d11Args.contains("-hwaccel"))
+        assertTrue(d3d11Args.contains("d3d11va"))
+        assertTrue(d3d11Args.contains("-hwaccel_output_format"))
+        assertTrue(d3d11Args.contains("d3d11"))
+        assertEquals("hwdownload,format=nv12", d3d11Args[d3d11Args.indexOf("-vf") + 1])
+        assertEquals("nv12", d3d11Args[d3d11Args.indexOf("-pix_fmt") + 1])
+
+        val p010Args = FfmpegVideoSource.buildFfmpegArgs(
+            ffmpegPath = "ffmpeg",
+            input = local,
+            startMillis = 0L,
+            port = 12345,
+            decodeTier = FfmpegVideoSource.DecodeTier.D3D11_P010,
+        )
+        assertEquals("hwdownload,format=p010le,format=nv12", p010Args[p010Args.indexOf("-vf") + 1])
+        assertEquals("nv12", p010Args[p010Args.indexOf("-pix_fmt") + 1])
+
+        // 构造 NV12 FfmpegVideoSource 时 frameBytes 为 width*height*3/2
+        val nv12Info = MediaInfo(
+            durationMillis = 10_000L,
+            width = 1920,
+            height = 1080,
+            fps = 60.0,
+            hasVideo = true,
+            hasAudio = true,
+            videoCodec = "h264",
+            audioCodec = "aac",
+        )
+        val nv12Src = FfmpegVideoSource(
+            ffmpegPath = "ffmpeg",
+            input = local,
+            info = nv12Info,
+            poolSize = 2,
+            preferNv12 = true,
+            preferHwaccel = true,
+        )
+        assertTrue(nv12Src.useNv12)
+        assertEquals(1920 * 1080 * 3 / 2, nv12Src.frameBytes)
+    }
 }

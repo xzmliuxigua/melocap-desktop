@@ -33,9 +33,10 @@ import kotlin.concurrent.thread
  */
 object LiveFlvRelayHub {
     private const val TAG = "LiveFlvRelay"
-    private const val MAX_GOP_TAGS = 320
-    private const val MAX_GOP_BYTES = 6 * 1024 * 1024
-    private const val SUBSCRIBER_QUEUE_CAPACITY = 160
+    private const val MAX_GOP_TAGS = 720
+    private const val MAX_GOP_BYTES = 16 * 1024 * 1024
+    private const val SUBSCRIBER_QUEUE_CAPACITY = 640
+    private const val REBASE_STEP_MS = 33L
     private const val REQUEST_HEADER_TIMEOUT_MS = 5_000
     private const val SOCKET_SEND_BUFFER = 1 shl 20
     private const val MAX_CONCURRENT_CLIENTS = 16
@@ -61,6 +62,7 @@ object LiveFlvRelayHub {
     private data class TimestampedTag(
         val tag: FlvTag,
         val outTs: Long,
+        val rebaseTimestamp: Boolean = false,
     )
 
     private class Subscriber(
@@ -71,6 +73,8 @@ object LiveFlvRelayHub {
         val queue = ArrayBlockingQueue<TimestampedTag>(SUBSCRIBER_QUEUE_CAPACITY)
         val closed = AtomicBoolean(false)
         @Volatile var awaitingKeyframe: Boolean = initialAwaitingKeyframe
+        /** 仅在 `RelayChannel.lock` 内读写：丢 GOP / 流重置后由第一条恢复入队的媒体 Tag 携带重锚标记。 */
+        var pendingRebase: Boolean = false
 
         fun close() {
             if (!closed.compareAndSet(false, true)) return
@@ -122,7 +126,9 @@ object LiveFlvRelayHub {
                 gopTruncated = false
                 awaitingGopStart = seenVideo
                 for (sub in subscribers) {
+                    sub.queue.clear()
                     sub.awaitingKeyframe = seenVideo
+                    sub.pendingRebase = true
                 }
             }
         }
@@ -212,14 +218,26 @@ object LiveFlvRelayHub {
                             continue
                         }
                     }
-                    if (!sub.queue.offer(entry)) {
-                        // 慢消费端背压保护：清空积压并等待下一关键帧恢复，零阻塞录制主线
+                    val toOffer = if (!isHeaderUpdate && sub.pendingRebase) {
+                        entry.copy(rebaseTimestamp = true)
+                    } else {
+                        entry
+                    }
+                    if (!sub.queue.offer(toOffer)) {
+                        // 慢消费端背压保护：清空积压并等待下一关键帧恢复，重锚标记绑定到恢复后的首条媒体 Tag
                         sub.queue.clear()
                         sub.awaitingKeyframe = seenVideo
-                        if (isHeaderUpdate || !seenVideo || (tag.isVideo && tag.isKeyframe)) {
+                        sub.pendingRebase = true
+                        if (isHeaderUpdate) {
                             sub.queue.offer(entry)
-                            if (tag.isVideo && tag.isKeyframe) sub.awaitingKeyframe = false
+                        } else if (!seenVideo || (tag.isVideo && tag.isKeyframe)) {
+                            if (sub.queue.offer(entry.copy(rebaseTimestamp = true))) {
+                                sub.pendingRebase = false
+                                if (tag.isVideo && tag.isKeyframe) sub.awaitingKeyframe = false
+                            }
                         }
+                    } else if (toOffer.rebaseTimestamp) {
+                        sub.pendingRebase = false
                     }
                 }
             }
@@ -295,6 +313,9 @@ object LiveFlvRelayHub {
                         }
                         baseOutTs = item.outTs
                         sentMedia = true
+                    } else if (item.rebaseTimestamp) {
+                        // 重锚标记随恢复后的首条媒体 Tag 精确送达，把音视频共享基准平滑对齐至 lastSentTs + 33ms
+                        baseOutTs = item.outTs - (lastSentTs + REBASE_STEP_MS)
                     }
                     if (baseOutTs < 0L) baseOutTs = item.outTs
                     val rel = (item.outTs - baseOutTs).coerceAtLeast(lastSentTs)

@@ -542,6 +542,7 @@ fun MainWindow(
                             ),
                             label = "sidebar_width",
                         )
+                        val allowSidebarPulse = selectedNav != NavItem.MULTIVIEW && playback == null && !isEditorActive
                         LiveMacSidebar(
                             selected = if (usageOpen) null else selectedNav,
                             onSelect = onSelectNav,
@@ -560,6 +561,7 @@ fun MainWindow(
                             isDark = isDark,
                             expanded = sidebarExpanded,
                             onToggleExpanded = { sidebarExpanded = !sidebarExpanded },
+                            allowActivityPulse = allowSidebarPulse,
                             modifier = Modifier.width(sidebarWidth).fillMaxHeight(),
                         )
 
@@ -914,6 +916,7 @@ private fun LiveMacSidebar(
     isDark: Boolean,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
+    allowActivityPulse: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     MacSidebarShell(
@@ -959,13 +962,14 @@ private fun LiveMacSidebar(
                 else -> null
             }
         },
-        telemetryCard = { LiveSidebarTelemetrySection(onOpenUsage = onOpenUsage) },
+        telemetryCard = { LiveSidebarTelemetrySection(onOpenUsage = onOpenUsage, allowActivityPulse = allowActivityPulse) },
     )
 }
 
 @Composable
 private fun LiveSidebarTelemetrySection(
     onOpenUsage: () -> Unit,
+    allowActivityPulse: Boolean = true,
 ) {
     val recordingRootPath by remember {
         MonitorHost.config.map { it.recordingRootPath }.distinctUntilChanged()
@@ -989,12 +993,14 @@ private fun LiveSidebarTelemetrySection(
         diskRootPath = rootDir.absolutePath,
         isLowDisk = isLowDisk,
         onOpenUsage = onOpenUsage,
-        activityRow = { LiveSidebarActivityRow() },
+        activityRow = { LiveSidebarActivityRow(allowPulse = allowActivityPulse) },
     )
 }
 
 @Composable
-private fun LiveSidebarActivityRow() {
+private fun LiveSidebarActivityRow(
+    allowPulse: Boolean = true,
+) {
     val summary by remember {
         val recFlow = RecordingController.sessions
             .map { list ->
@@ -1036,6 +1042,7 @@ private fun LiveSidebarActivityRow() {
         replayBadge = summary.replayCount,
         isMonitoring = summary.isMonitoring,
         totalKbps = summary.totalKbps,
+        allowPulse = allowPulse,
     )
 }
 
@@ -1685,11 +1692,12 @@ private fun SidebarActivityContent(
     replayBadge: Int,
     isMonitoring: Boolean,
     totalKbps: Int,
+    allowPulse: Boolean = true,
 ) {
     val strings = LocalAppStrings.current
     val isWindowResizing = LocalIsWindowResizing.current
     val isWindowDragging = LocalIsWindowDragging.current
-    val pulseAllowed = rememberRecordingPulseAllowed()
+    val pulseAllowed = allowPulse && rememberRecordingPulseAllowed()
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),

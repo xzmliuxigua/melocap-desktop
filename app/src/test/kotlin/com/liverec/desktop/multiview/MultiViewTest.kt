@@ -1,5 +1,6 @@
 package com.liverec.desktop.multiview
 
+import com.liverec.desktop.core.WindowsTimerPrecision
 import com.liverec.desktop.danmaku.DanmakuClient
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
@@ -22,6 +23,7 @@ import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
+import com.liverec.desktop.player.VideoColorSpace
 import com.liverec.desktop.player.decoderInputOptions
 import com.liverec.desktop.recorder.Flv
 import com.liverec.desktop.recorder.FlvTag
@@ -65,30 +67,33 @@ class MultiViewTest {
     }
 
     @Test
-    fun `computeTileRenderSpec always produces even dimensions and sharper upgraded budgets`() {
+    fun `computeTileRenderSpec always produces even dimensions and 60Hz integer-divisor framerates`() {
+        val allowedFps = setOf(15, 20, 30, 60)
         for (layout in MultiViewLayout.entries) {
             for (preset in MultiViewQualityPreset.entries) {
                 for (slot in 0 until layout.slotCount) {
                     val spec = computeTileRenderSpec(layout, slot, preset, isFocused = false)
                     assertEquals("width must be even", 0, spec.width % 2)
                     assertEquals("height must be even", 0, spec.height % 2)
-                    assertTrue(spec.fps in 18..30)
+                    assertTrue("fps=${spec.fps} must evenly divide 60Hz/180Hz", spec.fps in allowedFps)
                     assertEquals(spec.width * spec.height * 4, spec.frameBytes)
+                    assertEquals(spec.width * spec.height * 3 / 2, spec.nv12FrameBytes)
                 }
             }
         }
         val grid2x2 = computeTileRenderSpec(MultiViewLayout.GRID_2X2, 0, MultiViewQualityPreset.BALANCED)
         assertEquals(960, grid2x2.width)
         assertEquals(540, grid2x2.height)
-        assertEquals(25, grid2x2.fps)
+        assertEquals(30, grid2x2.fps)
 
         val focusedHigh = computeTileRenderSpec(MultiViewLayout.GRID_3X3, 4, MultiViewQualityPreset.HIGH, isFocused = true)
         assertEquals(1600, focusedHigh.width)
         assertEquals(900, focusedHigh.height)
+        assertEquals(60, focusedHigh.fps)
     }
 
     @Test
-    fun `buildLiveArgs generates single-connection DUAL_AV, COVER crop, AUDIO_ONLY and RTMP-safe args`() {
+    fun `buildLiveArgs generates D3D11 VRAM-side fps drop, NV12, 10-bit P010 fallback and RTMP-safe args`() {
         val httpInput = MediaInput.RemoteSingle(
             url = "https://live.example.com/stream.flv",
             displayName = "test",
@@ -113,15 +118,18 @@ class MultiViewTest {
             videoPort = 12345,
             width = 960,
             height = 540,
-            fps = 25,
+            fps = 30,
             scaleMode = MultiViewScaleMode.COVER,
             hwaccel = "d3d11va",
         )
         assertFalse("Must never pass -flags low_delay (disables FF_THREAD_FRAME)", dualArgs.contains("low_delay"))
         assertTrue(dualArgs.contains("-hwaccel"))
         assertTrue(dualArgs.contains("d3d11va"))
+        assertTrue(dualArgs.contains("-hwaccel_output_format"))
+        assertTrue(dualArgs.contains("d3d11"))
         assertTrue(dualArgs.contains("-fps_mode"))
         assertTrue(dualArgs.contains("passthrough"))
+        assertTrue(dualArgs.contains("nv12"))
         assertTrue(dualArgs.contains("tcp://127.0.0.1:12345"))
         assertTrue(dualArgs.contains("pipe:1"))
         val vfArg = dualArgs.first { it.contains("force_original_aspect_ratio=increase") }
@@ -129,7 +137,63 @@ class MultiViewTest {
         assertTrue(vfArg.contains("flags=fast_bilinear"))
         assertTrue(vfArg.contains("crop=960:540"))
         assertTrue(vfArg.contains("setsar=1"))
-        assertTrue("fps filter should precede scale to save CPU", vfArg.indexOf("fps=25") < vfArg.indexOf("scale="))
+        assertTrue(vfArg.contains("hwdownload,format=nv12"))
+        assertTrue("fps filter must precede hwdownload to drop excess frames in VRAM", vfArg.indexOf("fps=30") < vfArg.indexOf("hwdownload"))
+        assertTrue("hwdownload must precede CPU scale", vfArg.indexOf("hwdownload") < vfArg.indexOf("scale="))
+
+        // 10-bit HEVC HDR (Bilibili 真彩HDR) P010LE fallback tier
+        val p010Args = MultiViewTilePlayer.buildLiveArgs(
+            ffmpegPath = "ffmpeg.exe",
+            input = httpInput,
+            mode = MultiViewTilePlayer.PipeMode.VIDEO_ONLY,
+            videoPort = 12349,
+            width = 1280,
+            height = 720,
+            fps = 30,
+            scaleMode = MultiViewScaleMode.FIT,
+            decodeTier = MultiViewTilePlayer.VideoDecodeTier.D3D11_P010,
+        )
+        val p010Vf = p010Args[p010Args.indexOf("-vf") + 1]
+        assertTrue(p010Vf.contains("fps=30,hwdownload,format=p010le,scale="))
+        assertTrue(p010Vf.endsWith(",format=nv12"))
+
+        // Decode tier fallback ladder checks
+        assertTrue(
+            MultiViewTilePlayer.detectHwDownloadFormatMismatchFromStderr(
+                "[hwdownload @ 0001] Invalid output format nv12 for hwframe download.",
+            ),
+        )
+        assertEquals(
+            MultiViewTilePlayer.VideoDecodeTier.D3D11_P010,
+            MultiViewTilePlayer.nextDecodeTierOnFailure(
+                MultiViewTilePlayer.VideoDecodeTier.D3D11_NV12,
+                formatMismatch = true,
+                hwaccelFailed = false,
+            ),
+        )
+        assertEquals(
+            MultiViewTilePlayer.VideoDecodeTier.SOFTWARE_NV12,
+            MultiViewTilePlayer.nextDecodeTierOnFailure(
+                MultiViewTilePlayer.VideoDecodeTier.D3D11_P010,
+                formatMismatch = true,
+                hwaccelFailed = false,
+            ),
+        )
+        assertEquals(
+            MultiViewTilePlayer.VideoDecodeTier.SOFTWARE_NV12,
+            MultiViewTilePlayer.nextDecodeTierOnFailure(
+                MultiViewTilePlayer.VideoDecodeTier.D3D11_NV12,
+                formatMismatch = false,
+                hwaccelFailed = true,
+            ),
+        )
+        assertNull(
+            MultiViewTilePlayer.nextDecodeTierOnFailure(
+                MultiViewTilePlayer.VideoDecodeTier.SOFTWARE_NV12,
+                formatMismatch = true,
+                hwaccelFailed = true,
+            ),
+        )
 
         val audioOnlyArgs = MultiViewTilePlayer.buildLiveArgs(
             ffmpegPath = "ffmpeg.exe",
@@ -138,7 +202,7 @@ class MultiViewTest {
             videoPort = 0,
             width = 640,
             height = 360,
-            fps = 24,
+            fps = 30,
             hwaccel = "d3d11va",
         )
         assertFalse(audioOnlyArgs.contains("-hwaccel"))
@@ -672,5 +736,196 @@ class MultiViewTest {
         // Third surge 16s later (>= 15s cooldown) promotes slot 1 cleanly
         MultiViewController.notifySurgeForTest(slotIndex = 1, ratio = 4.5f, nowMillis = t0 + 16_000L)
         assertEquals("s1", MultiViewController.state.value.tiles[0].streamerId)
+    }
+
+    @Test
+    fun `ManagedSkiaFrame NV12 SkSL shader accurately converts BT709 colors and releases cleanly`() {
+        assertTrue("Skiko runtime must support NV12 SkSL shader", ManagedSkiaFrame.isNv12Supported())
+
+        fun solidNv12(w: Int, h: Int, y: Int, u: Int, v: Int): ByteArray {
+            val out = ByteArray(w * h * 3 / 2)
+            val yLen = w * h
+            out.fill(y.toByte(), 0, yLen)
+            var idx = yLen
+            while (idx + 1 < out.size) {
+                out[idx] = u.toByte()
+                out[idx + 1] = v.toByte()
+                idx += 2
+            }
+            return out
+        }
+
+        // Known BT.709 limited-range NV12 test colors: (name, Y, U, V, expectedR, expectedG, expectedB)
+        data class ColorCase(val name: String, val y: Int, val u: Int, val v: Int, val er: Int, val eg: Int, val eb: Int)
+        val cases = listOf(
+            ColorCase("Black", 16, 128, 128, 0, 0, 0),
+            ColorCase("White", 235, 128, 128, 255, 255, 255),
+            ColorCase("Red", 63, 102, 240, 255, 0, 0),
+            ColorCase("Green", 173, 42, 26, 0, 255, 0),
+            ColorCase("Blue", 32, 240, 118, 0, 0, 255),
+        )
+
+        for (c in cases) {
+            val frame = ManagedSkiaFrame.fromNv12Bytes(
+                nv12Bytes = solidNv12(16, 16, c.y, c.u, c.v),
+                width = 16,
+                height = 16,
+                colorSpace = VideoColorSpace.BT709,
+            )
+            try {
+                assertTrue(frame.isNv12)
+                val img = frame.toAwtImageOrNull()
+                assertNotNull("NV12 frame ${c.name} must render to BufferedImage", img)
+                val rgb = img!!.getRGB(8, 8)
+                val r = (rgb shr 16) and 0xFF
+                val g = (rgb shr 8) and 0xFF
+                val b = rgb and 0xFF
+                assertTrue("${c.name} R expected ~${c.er} got $r", kotlin.math.abs(r - c.er) <= 6)
+                assertTrue("${c.name} G expected ~${c.eg} got $g", kotlin.math.abs(g - c.eg) <= 6)
+                assertTrue("${c.name} B expected ~${c.eb} got $b", kotlin.math.abs(b - c.eb) <= 6)
+            } finally {
+                frame.release()
+                assertTrue("NV12 native images must close on zero refs", frame.isReleased)
+            }
+        }
+    }
+
+    @Test
+    fun `WindowsTimerPrecision refcounts leases idempotently and cleans up on shutdown`() {
+        var beginCalls = 0
+        var endCalls = 0
+        WindowsTimerPrecision.installBackendForTest(
+            object : WindowsTimerPrecision.Backend {
+                override fun beginPeriod(periodMs: Int): Boolean {
+                    assertEquals(1, periodMs)
+                    beginCalls++
+                    return true
+                }
+
+                override fun endPeriod(periodMs: Int): Boolean {
+                    assertEquals(1, periodMs)
+                    endCalls++
+                    return true
+                }
+            },
+        )
+        try {
+            val l1 = WindowsTimerPrecision.acquire("t1")
+            val l2 = WindowsTimerPrecision.acquire("t2")
+            assertEquals(1, beginCalls)
+            assertEquals(0, endCalls)
+            assertTrue(WindowsTimerPrecision.isActive)
+
+            // Double close on l1 must be idempotent and NOT drop count below 1
+            l1.close()
+            l1.close()
+            assertEquals(1, WindowsTimerPrecision.activeLeaseCount)
+            assertEquals(0, endCalls)
+
+            l2.close()
+            assertEquals(0, WindowsTimerPrecision.activeLeaseCount)
+            assertEquals(1, endCalls)
+            assertFalse(WindowsTimerPrecision.isActive)
+
+            // Shutdown force-restores leaked leases
+            WindowsTimerPrecision.acquire("leaked")
+            assertEquals(2, beginCalls)
+            WindowsTimerPrecision.shutdown()
+            assertEquals(2, endCalls)
+            assertFalse(WindowsTimerPrecision.isActive)
+        } finally {
+            WindowsTimerPrecision.installBackendForTest(null)
+        }
+    }
+
+    @Test
+    fun `MultiViewFramePacer absorbs 28-frame CDN burst with zero drops and VSync mailbox batches slots`() {
+        val pacer = MultiViewFramePacer(frameBytes = 16, targetFps = 60, capacity = MultiViewFramePacer.DEFAULT_CAPACITY)
+        val presented = mutableListOf<Byte>()
+        val presenter = Thread {
+            pacer.runPresentationLoop(
+                nowNanosProvider = System::nanoTime,
+                parkNanosStrategy = { /* synthetic fast test: no real sleep */ },
+            ) { bytes ->
+                presented += bytes[0]
+            }
+        }
+        presenter.start()
+        try {
+            for (i in 1..28) {
+                val buf = pacer.borrowWriteBuffer()
+                buf[0] = i.toByte()
+                assertTrue(pacer.enqueue(buf))
+            }
+            val deadline = System.currentTimeMillis() + 1_500L
+            while (presented.size < 28 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(10L)
+            }
+            assertEquals("All 28 burst frames must be absorbed without dropping", 28, presented.size)
+            assertEquals(0L, pacer.droppedCount())
+        } finally {
+            pacer.close()
+            presenter.join(500L)
+        }
+
+        // Unified VSync staging mailbox batches multiple dirty slots in one call
+        val f0 = ManagedSkiaFrame(SkiaImage.makeRaster(ImageInfo(4, 4, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), ByteArray(4 * 4 * 4), 16))
+        val f2 = ManagedSkiaFrame(SkiaImage.makeRaster(ImageInfo(4, 4, ColorType.BGRA_8888, ColorAlphaType.OPAQUE), ByteArray(4 * 4 * 4), 16))
+        try {
+            assertFalse(MultiViewController.hasPendingMediaUpdates())
+            MultiViewController.stageFrameForTest(0, f0)
+            MultiViewController.stageFrameForTest(2, f2)
+            assertTrue(MultiViewController.hasPendingMediaUpdates())
+            assertTrue(MultiViewController.syncStagedMediaToUi())
+            assertFalse(MultiViewController.hasPendingMediaUpdates())
+            assertEquals(f0, MultiViewController.frameStateFor(0).value)
+            assertEquals(f2, MultiViewController.frameStateFor(2).value)
+            assertFalse("Second sync with no new frames must be a no-op", MultiViewController.syncStagedMediaToUi())
+        } finally {
+            MultiViewController.resetForTest()
+            f0.release()
+            f2.release()
+        }
+    }
+
+    @Test
+    fun `classifyNoVideoFailure never demotes 10-bit HDR or hwaccel failure to AUDIO_ONLY when audio PCM arrives first`() {
+        // Bilibili 10-bit HDR dual-output: PCM arrives first, then hwdownload fails with invalid nv12 -> must step to D3D11_P010
+        val hdrOutcome = MultiViewTilePlayer.classifyNoVideoFailure(
+            mode = MultiViewTilePlayer.PipeMode.DUAL_AV,
+            decodeTier = MultiViewTilePlayer.VideoDecodeTier.D3D11_NV12,
+            gotAudioChunk = true,
+            stderrSummary = "[hwdownload @ 0001] Invalid output format nv12 for hwframe download.\n[vf#0:0] Error reinitializing filters!",
+        )
+        assertNull("10-bit HDR must NOT demote to AUDIO_ONLY", hdrOutcome.fallbackMode)
+        assertTrue(hdrOutcome.hwDownloadFormatMismatch)
+
+        // Hardware filter graph mismatch (e.g. H.264 4:4:4) with PCM already received -> must step to SOFTWARE_NV12
+        val hwFilterOutcome = MultiViewTilePlayer.classifyNoVideoFailure(
+            mode = MultiViewTilePlayer.PipeMode.DUAL_AV,
+            decodeTier = MultiViewTilePlayer.VideoDecodeTier.D3D11_NV12,
+            gotAudioChunk = true,
+            stderrSummary = "Impossible to convert between the formats supported by the filter 'Parsed_fps_1' and the filter 'auto_scale_0'",
+        )
+        assertNull(hwFilterOutcome.fallbackMode)
+        assertTrue(hwFilterOutcome.hwaccelFailed)
+
+        // Genuine audio-only stream (no video stream in container) -> immediate AUDIO_ONLY regardless of decode tier
+        val genuineAudioOnly = MultiViewTilePlayer.classifyNoVideoFailure(
+            mode = MultiViewTilePlayer.PipeMode.DUAL_AV,
+            decodeTier = MultiViewTilePlayer.VideoDecodeTier.D3D11_NV12,
+            gotAudioChunk = false,
+            stderrSummary = "Stream map '0:V:0' matches no streams.",
+        )
+        assertEquals(MultiViewTilePlayer.PipeMode.AUDIO_ONLY, genuineAudioOnly.fallbackMode)
+
+        // Fake video header audio radio after already falling back to software decode -> demote to AUDIO_ONLY
+        val swFakeVideoOutcome = MultiViewTilePlayer.classifyNoVideoFailure(
+            mode = MultiViewTilePlayer.PipeMode.DUAL_AV,
+            decodeTier = MultiViewTilePlayer.VideoDecodeTier.SOFTWARE_NV12,
+            gotAudioChunk = true,
+            stderrSummary = "",
+        )
+        assertEquals(MultiViewTilePlayer.PipeMode.AUDIO_ONLY, swFakeVideoOutcome.fallbackMode)
     }
 }

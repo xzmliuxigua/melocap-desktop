@@ -124,6 +124,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.min
@@ -278,6 +279,33 @@ fun MultiViewScreen(
                     is ReplaySaveEvent.Failed -> FeedbackMessage(DesktopFeedbackTone.Error, event.reason)
                 }
             }
+        }
+    }
+
+    // 推转拉统一 VSync 采样泵：仅在当前窗口真实绘制监控网格时运行，将多格帧/VU 合并进单一屏幕刷新周期（上限 ~60Hz 防 180Hz 过刷）
+    val shouldPumpFrames = hostVisible && mvState.active && (isPopoutWindow || !mvState.poppedOut)
+    LaunchedEffect(shouldPumpFrames) {
+        if (!shouldPumpFrames) return@LaunchedEffect
+        val registration = MultiViewController.registerUiFramePump()
+        try {
+            var lastSyncNanos = 0L
+            while (isActive) {
+                if (!MultiViewController.hasPendingMediaUpdates()) {
+                    MultiViewController.awaitFrameSignal()
+                }
+                val elapsedNanos = System.nanoTime() - lastSyncNanos
+                if (lastSyncNanos != 0L && elapsedNanos in 0 until MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS) {
+                    val waitMs = (MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS - elapsedNanos) / 1_000_000L
+                    if (waitMs >= 1L) delay(waitMs)
+                }
+                withFrameNanos { frameNanos ->
+                    if (MultiViewController.syncStagedMediaToUi()) {
+                        lastSyncNanos = frameNanos
+                    }
+                }
+            }
+        } finally {
+            registration.close()
         }
     }
 
@@ -2353,44 +2381,15 @@ private fun MultiViewTileCell(
                     )
                 }
 
-                // 轻量实时弹幕浮层
-                if (tile.danmakuEnabled && tile.recentDanmaku.isNotEmpty()) {
-                    Column(
+                // 轻量实时弹幕浮层（独立叶子 State 订阅，来弹幕仅局部刷新浮层，根部 0 重组）
+                if (tile.danmakuEnabled) {
+                    TileLiveDanmakuOverlay(
+                        slotIndex = tile.slotIndex,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(start = 7.dp, end = 7.dp, bottom = if (hovered) 52.dp else 18.dp)
                             .widthIn(max = 320.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        tile.recentDanmaku.forEach { dm ->
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(
-                                        if (dm.isSuperChat) StatusColors.Recording.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.56f),
-                                    )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                if (dm.user.isNotEmpty()) {
-                                    Text(
-                                        text = "${dm.user}:",
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = StatusColors.Info,
-                                        maxLines = 1,
-                                    )
-                                }
-                                Text(
-                                    text = dm.text,
-                                    fontSize = 10.5.sp,
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
+                    )
                 }
 
                 // 滚轮音量瞬态提示胶囊
@@ -2924,6 +2923,54 @@ private fun MultiViewClipActionBar(
         }
     }
 }
+
+/**
+ * 叶子级单格实时弹幕浮层：仅订阅对应槽位的独立弹幕 State，热门直播间每秒 30~50 条弹幕也不会触发监控室全树重组。
+ */
+@Composable
+private fun TileLiveDanmakuOverlay(
+    slotIndex: Int,
+    modifier: Modifier = Modifier,
+) {
+    val items by MultiViewController.danmakuStateFor(slotIndex)
+    if (items.isEmpty()) return
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        items.forEach { dm ->
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(
+                        if (dm.isSuperChat) StatusColors.Recording.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.56f),
+                    )
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (dm.user.isNotEmpty()) {
+                    Text(
+                        text = "${dm.user}:",
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = StatusColors.Info,
+                        maxLines = 1,
+                    )
+                }
+                Text(
+                    text = dm.text,
+                    fontSize = 10.5.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+// 12ms 节拍门限：在 180Hz 屏稳定跳过 5.55ms/11.11ms 周期防过刷，同时为 60Hz(16.67ms) 留足 4.6ms 调度余量避免偶发掉成 30fps
+private const val MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS = 12_000_000L
 
 /**
  * 零双拷贝、零重组、无 Mipmap 重建的视频帧直绘画布：

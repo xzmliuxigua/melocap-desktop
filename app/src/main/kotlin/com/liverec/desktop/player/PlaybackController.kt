@@ -1,6 +1,7 @@
 package com.liverec.desktop.player
 
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.WindowsTimerPrecision
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.SessionMarker
 import com.liverec.desktop.data.SessionMarkerStore
@@ -16,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -36,6 +38,7 @@ import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.LockSupport
 import javax.swing.SwingUtilities
 
 /**
@@ -1043,7 +1046,14 @@ class PlaybackController private constructor(
             }
 
             videoSource = if (hasVideo) {
-                FfmpegVideoSource(ffmpegPath, input, info, poolSize = VIDEO_FRAME_POOL_SIZE)
+                FfmpegVideoSource(
+                    ffmpegPath = ffmpegPath,
+                    input = input,
+                    info = info,
+                    poolSize = VIDEO_FRAME_POOL_SIZE,
+                    preferNv12 = ManagedSkiaFrame.isNv12Supported(),
+                    preferHwaccel = true,
+                )
             } else {
                 null
             }
@@ -1086,6 +1096,10 @@ class PlaybackController private constructor(
         }
     }
 
+    private data class PrefetchedFrame(
+        val frame: ManagedSkiaFrame?,
+    )
+
     private fun startLoop(videoSource: FfmpegVideoSource?, info: MediaInfo, myGeneration: Int) {
         playJob = scope.launch {
             if (videoSource == null) {
@@ -1096,99 +1110,168 @@ class PlaybackController private constructor(
             var frameIndex = 0L
             val frameDurationMs = 1000.0 / fps
             val loopStreamStart = streamStartGlobalMillis
-            val frameImageInfo = ImageInfo(info.width, info.height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
-            val rowBytes = info.width * 4
-            AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$loopStreamStart")
+            val useNv12 = videoSource.useNv12
+            val outW = videoSource.outputWidth
+            val outH = videoSource.outputHeight
+            val frameImageInfo = if (!useNv12) {
+                ImageInfo(outW, outH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+            } else {
+                null
+            }
+            val rowBytes = outW * 4
+            AppLog.i(TAG, "loop-start gen=$myGeneration fps=$fps base=$loopStreamStart nv12=$useNv12 tier=${videoSource.activeDecodeTier}")
 
-            while (!closed && myGeneration == generation) {
-                val bytes = videoSource.readFrame()
-                if (bytes == null) {
-                    AppLog.i(TAG, "loop-eof gen=$myGeneration frames=$frameIndex closed=$closed gen_now=$generation")
-                    break
-                }
-
-                // 暂停状态下：先投递第一帧（frameIndex == 0）避免黑屏，之后再在下一帧阻塞挂起
-                if (frameIndex > 0L) {
-                    while (paused && !closed && myGeneration == generation) {
-                        delay(16)
+            // 2 帧有界异步预取通道：使 TCP 读帧/建 Skia 帧与等待呈现时刻完全重叠，关闭或中断时自动释放未消费帧零泄漏
+            val prefetchChannel = Channel<PrefetchedFrame>(
+                capacity = PREFETCH_CHANNEL_CAPACITY,
+                onUndeliveredElement = { it.frame?.release() },
+            )
+            val readerJob = launch(Dispatchers.IO) {
+                var produced = 0L
+                try {
+                    while (!closed && myGeneration == generation) {
+                        val bytes = videoSource.readFrame() ?: break
+                        produced++
+                        val built = runCatching {
+                            if (useNv12) {
+                                ManagedSkiaFrame.fromNv12Bytes(bytes, outW, outH, VideoColorSpace.BT709)
+                            } else {
+                                buildSkiaFrame(bytes, frameImageInfo!!, rowBytes)
+                            }
+                        }.onFailure {
+                            if (produced == 1L) AppLog.w(TAG, "生成播放画面失败：${it.message}")
+                        }.getOrNull()
+                        prefetchChannel.send(PrefetchedFrame(built))
                     }
-                    if (closed || myGeneration != generation) return@launch
+                } finally {
+                    prefetchChannel.close()
+                }
+            }
 
-                    val targetGlobal = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
-                    val clock = currentPositionMillis()
-                    val behind = targetGlobal - clock
+            var timerLease: WindowsTimerPrecision.Lease? = null
+            var inFlightFrame: ManagedSkiaFrame? = null
+            try {
+                while (!closed && myGeneration == generation) {
+                    val item = prefetchChannel.receiveCatching().getOrNull()
+                    if (item == null) {
+                        AppLog.i(TAG, "loop-eof gen=$myGeneration frames=$frameIndex closed=$closed gen_now=$generation")
+                        break
+                    }
+                    inFlightFrame = item.frame
 
-                    if (behind > 0L) {
-                        // 媒体时间差 ÷ 倍速 = 真实要等的墙钟时间
-                        waitUntilMediaTime(targetGlobal, myGeneration)
+                    // 暂停状态下：先投递第一帧（frameIndex == 0）避免黑屏，之后再在下一帧挂起并归还 1ms 计时器
+                    if (frameIndex > 0L) {
+                        if (paused) {
+                            timerLease?.close()
+                            timerLease = null
+                        }
+                        while (paused && !closed && myGeneration == generation) {
+                            delay(16)
+                        }
+                        if (closed || myGeneration != generation) {
+                            return@launch
+                        }
+                        if (timerLease == null) {
+                            timerLease = WindowsTimerPrecision.acquire("player")
+                        }
+
+                        val targetGlobal = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
+                        val clock = currentPositionMillis()
+                        val behind = targetGlobal - clock
+
+                        if (behind > 0L) {
+                            // 媒体时间差 ÷ 倍速 = 真实要等的墙钟时间
+                            waitUntilMediaTime(targetGlobal, myGeneration)
+                            if (paused) {
+                                timerLease?.close()
+                                timerLease = null
+                            }
+                            while (paused && !closed && myGeneration == generation) {
+                                delay(16)
+                            }
+                            if (closed || myGeneration != generation) {
+                                return@launch
+                            }
+                            if (timerLease == null) {
+                                timerLease = WindowsTimerPrecision.acquire("player")
+                            }
+                        } else if (behind < -250L) {
+                            // 落后超过 250ms：直接丢弃并立即释放原生帧，从预取通道快进追齐
+                            inFlightFrame?.release()
+                            inFlightFrame = null
+                            frameIndex++
+                            continue
+                        }
+                    } else if (!paused && timerLease == null) {
+                        timerLease = WindowsTimerPrecision.acquire("player")
+                    }
+
+                    frameIndex++
+
+                    var staleFrame: ManagedSkiaFrame? = null
+                    var evictedFrame: ManagedSkiaFrame? = null
+                    synchronized(pendingLock) {
+                        val candidate = inFlightFrame
+                        inFlightFrame = null
+                        if (closed || myGeneration != generation) {
+                            staleFrame = candidate
+                        } else if (paused && frameIndex > 1L) {
+                            // 在无锁等待期间触发了 pause()：保留 pause() 记录的精确位置，丢弃过时帧避免位置/画面回跳。
+                            decodedFrames = frameIndex
+                            evictedFrame = candidate
+                        } else {
+                            if (candidate != null) {
+                                if (pendingClose.size >= 3) {
+                                    evictedFrame = pendingClose.removeFirst()
+                                }
+                                pendingClose.addLast(candidate)
+                                _frame.value = candidate
+                            }
+                            decodedFrames = frameIndex
+                            val nextRaw = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
+                            val nextPos = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, _state.value.durationMillis)
+                            _positionMillisFlow.value = nextPos
+                            val targetPhase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
+                            val nowNanos = System.nanoTime()
+                            if (_state.value.phase != targetPhase ||
+                                frameIndex == 1L ||
+                                nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS
+                            ) {
+                                lastStateSyncNanos = nowNanos
+                                _state.update {
+                                    it.copy(
+                                        positionMillis = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, it.durationMillis),
+                                        phase = targetPhase,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (staleFrame != null) {
+                        staleFrame.release()
+                        return@launch
+                    }
+                    evictedFrame?.release()
+
+                    applyAbRepeatIfNeeded(myGeneration)
+                    if (frameIndex == 1L && paused) {
+                        timerLease?.close()
+                        timerLease = null
                         while (paused && !closed && myGeneration == generation) {
                             delay(16)
                         }
                         if (closed || myGeneration != generation) return@launch
-                    } else if (behind < -250L) {
-                        // 落后超过 250ms：直接丢这一帧，别让积压滚雪球
-                        frameIndex++
-                        continue
                     }
                 }
-
-                frameIndex++
-                // Skia 像素拷贝（仅 1 次原生拷贝，零 SkBitmap 二次分配）在 pendingLock 外完成，不阻塞 UI 线程调用 pause/seek/close。
-                val builtFrame = runCatching { buildSkiaFrame(bytes, frameImageInfo, rowBytes) }
-                    .onFailure {
-                        if (frameIndex == 1L) AppLog.w(TAG, "生成播放画面失败：${it.message}")
-                    }
-                    .getOrNull()
-
-                var staleFrame: ManagedSkiaFrame? = null
-                var evictedFrame: ManagedSkiaFrame? = null
-                synchronized(pendingLock) {
-                    if (closed || myGeneration != generation) {
-                        staleFrame = builtFrame
-                    } else if (paused && frameIndex > 1L) {
-                        // 在无锁拷帧期间触发了 pause()：保留 pause() 记录的精确位置，丢弃过时帧避免位置/画面回跳。
-                        decodedFrames = frameIndex
-                        evictedFrame = builtFrame
-                    } else {
-                        if (builtFrame != null) {
-                            if (pendingClose.size >= 3) {
-                                evictedFrame = pendingClose.removeFirst()
-                            }
-                            pendingClose.addLast(builtFrame)
-                            _frame.value = builtFrame
-                        }
-                        decodedFrames = frameIndex
-                        val nextRaw = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
-                        val nextPos = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, _state.value.durationMillis)
-                        _positionMillisFlow.value = nextPos
-                        val targetPhase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
-                        val nowNanos = System.nanoTime()
-                        if (_state.value.phase != targetPhase ||
-                            frameIndex == 1L ||
-                            nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS
-                        ) {
-                            lastStateSyncNanos = nowNanos
-                            _state.update {
-                                it.copy(
-                                    positionMillis = if (remoteInput == null) nextRaw else cappedPosition(nextRaw, it.durationMillis),
-                                    phase = targetPhase,
-                                )
-                            }
-                        }
-                    }
-                }
-                if (staleFrame != null) {
-                    staleFrame.release()
-                    return@launch
-                }
-                evictedFrame?.release()
-
-                applyAbRepeatIfNeeded(myGeneration)
-                if (frameIndex == 1L && paused) {
-                    while (paused && !closed && myGeneration == generation) {
-                        delay(16)
-                    }
-                    if (closed || myGeneration != generation) return@launch
+            } finally {
+                inFlightFrame?.release()
+                inFlightFrame = null
+                timerLease?.close()
+                readerJob.cancel()
+                prefetchChannel.cancel()
+                while (true) {
+                    val leftover = prefetchChannel.tryReceive().getOrNull() ?: break
+                    leftover.frame?.release()
                 }
             }
 
@@ -1378,9 +1461,9 @@ class PlaybackController private constructor(
                 wallStartNanos + (deltaMedia * 1_000_000.0 / curSpeed).toLong() - System.nanoTime()
             }
             if (remain <= 0L) return
-            if (remain > 2_000_000L) {
-                // 粗睡。被中断也无所谓，下一轮会重新算剩余时间
-                runCatching { Thread.sleep(1) }
+            if (remain > WAIT_SPIN_TAIL_NANOS) {
+                // 配合 Windows 1ms 多媒体计时器做短切片 parkNanos，兼顾倍速/暂停响应与亚毫秒帧率精度
+                LockSupport.parkNanos((remain - WAIT_SPIN_TAIL_NANOS).coerceAtMost(WAIT_MAX_PARK_NANOS))
             } else {
                 Thread.onSpinWait()
             }
@@ -1500,6 +1583,9 @@ class PlaybackController private constructor(
          * 读帧循环严格串行消费，2 份双缓冲即可安全无拷贝竞争，同时将每次 seek 的巨型数组分配量降低 75%。
          */
         private const val VIDEO_FRAME_POOL_SIZE = 2
+        private const val PREFETCH_CHANNEL_CAPACITY = 2
+        private const val WAIT_SPIN_TAIL_NANOS = 500_000L
+        private const val WAIT_MAX_PARK_NANOS = 8_000_000L
 
         /** 常规播放时向低频 [state] 同步 `positionMillis` 的节流间隔（兼容历史订阅方与测试，避免 60fps 全量重组）。 */
         private const val STATE_POSITION_SYNC_INTERVAL_NANOS = 250_000_000L

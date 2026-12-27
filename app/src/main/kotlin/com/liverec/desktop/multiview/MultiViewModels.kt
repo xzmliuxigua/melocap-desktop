@@ -17,6 +17,7 @@ data class MultiViewRenderSpec(
     val fps: Int,
 ) {
     val frameBytes: Int get() = width * height * 4
+    val nv12FrameBytes: Int get() = (width * height * 3) / 2
 }
 
 enum class MultiViewTilePhase {
@@ -53,7 +54,7 @@ data class MultiViewTileSnapshot(
     val isLocalRelay: Boolean = false,
     val danmakuSurgeRatio: Float = 0f,
     val danmakuSurgeActive: Boolean = false,
-    val renderSpec: MultiViewRenderSpec = MultiViewRenderSpec(960, 540, 25),
+    val renderSpec: MultiViewRenderSpec = MultiViewRenderSpec(960, 540, 30),
     val reconnectAttempt: Int = 0,
 )
 
@@ -81,7 +82,8 @@ data class MultiViewUiState(
 )
 
 /**
- * 按当前布局、格位角色（主画面/聚焦/普通小格）与性能档位计算清晰的偶数宽高与帧率。
+ * 按当前布局、格位角色（主画面/聚焦/普通小格）与性能档位计算偶数宽高与 60/180Hz 整约数帧率（15/20/30/60fps），
+ * 彻底消除 60fps 游戏直播强压 25/24/18fps 造成的 3:2 抽帧顿挫。
  */
 fun computeTileRenderSpec(
     layout: MultiViewLayout,
@@ -91,29 +93,29 @@ fun computeTileRenderSpec(
 ): MultiViewRenderSpec {
     if (isFocused || layout == MultiViewLayout.SINGLE) {
         return when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(960, 540, 24)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(960, 540, 30)
             MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1600, 900, 30)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1600, 900, 60)
         }
     }
     if (slotIndex == 0 && layout.hasHeroSlot) {
         return when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(854, 480, 24)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(854, 480, 30)
             MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 60)
         }
     }
     val dense = layout.slotCount > 4
     return if (dense) {
         when (qualityPreset) {
-            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(480, 270, 18)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(640, 360, 24)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(854, 480, 25)
+            MultiViewQualityPreset.ECO -> MultiViewRenderSpec(480, 270, 15)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(640, 360, 30)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(854, 480, 30)
         }
     } else {
         when (qualityPreset) {
             MultiViewQualityPreset.ECO -> MultiViewRenderSpec(640, 360, 20)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(960, 540, 25)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(960, 540, 30)
             MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
         }
     }

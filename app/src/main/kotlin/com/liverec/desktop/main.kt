@@ -180,6 +180,7 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     runCatching { com.liverec.desktop.danmaku.LiveDanmakuHub.shutdown() }
     runCatching { com.liverec.desktop.player.PlaybackController.awaitPendingCleanups(2_000L) }
         .onFailure { AppLog.w(TAG, "等待播放器子进程清理超时或失败：${it.message}", it) }
+    runCatching { com.liverec.desktop.core.WindowsTimerPrecision.shutdown() }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }
     runCatching { ipcServerSocket?.close() }
     runCatching { instanceLock?.release() }
@@ -1023,6 +1024,7 @@ fun main(args: Array<String>) {
                 LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
                     com.liverec.desktop.ui.screens.MultiViewScreen(
                         isPopoutWindow = true,
+                        hostVisible = !popoutState.isMinimized,
                         isFullscreen = popoutFullscreen,
                         onToggleFullscreen = {
                             popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {

@@ -16,6 +16,7 @@ import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
+import com.liverec.desktop.player.VideoColorSpace
 import com.liverec.desktop.player.decoderInputOptions
 import com.liverec.desktop.player.terminatePlayerProcess
 import com.liverec.desktop.player.videoLocation
@@ -66,6 +67,7 @@ internal class MultiViewTilePlayer(
     private val submitCleanup: (() -> Unit) -> Unit,
     private val onFrame: (ManagedSkiaFrame?) -> Unit = {},
     private val onAudioLevel: (Float) -> Unit = {},
+    private val onDanmakuChanged: (List<MultiViewLiveDanmaku>) -> Unit = {},
     private val onSurgeTriggered: (Float) -> Unit = {},
     private val onStateChanged: (TileRuntimeState) -> Unit,
     private val hwaccelPreference: String? = defaultHwaccel(),
@@ -86,6 +88,17 @@ internal class MultiViewTilePlayer(
         DUAL_AV,
         AUDIO_ONLY,
         VIDEO_ONLY,
+    }
+
+    internal enum class VideoDecodeTier(val isNv12: Boolean, val hwaccelName: String?) {
+        /** Windows 首选：d3d11va 硬解保留显存表面，先在显存句柄层 fps 降帧再 hwdownload NV12（省 72% CPU / 62.5% 流量）。 */
+        D3D11_NV12(isNv12 = true, hwaccelName = "d3d11va"),
+        /** B站 10-bit 真彩HDR 自动兜底：先在显存句柄层 fps 降帧再 hwdownload P010LE 转 NV12。 */
+        D3D11_P010(isNv12 = true, hwaccelName = "d3d11va"),
+        /** 通用回退：多核软解直出 NV12，由 GPU SkSL 着色器做色彩转换。 */
+        SOFTWARE_NV12(isNv12 = true, hwaccelName = null),
+        /** 极端显卡不支持 SkSL 着色器时的兜底 BGRA 路径。 */
+        SOFTWARE_BGRA(isNv12 = false, hwaccelName = null),
     }
 
     data class TileRuntimeState(
@@ -182,7 +195,7 @@ internal class MultiViewTilePlayer(
         if (enabled) {
             ensureDanmakuSubscribed()
         } else {
-            republishCurrentState()
+            onDanmakuChanged(emptyList())
         }
     }
 
@@ -201,6 +214,7 @@ internal class MultiViewTilePlayer(
         smoothedLevel = 0f
         lastEmittedLevel = 0f
         onAudioLevel(0f)
+        onDanmakuChanged(emptyList())
         val pacer = currentPacer
         currentPacer = null
         val proc = currentProcess
@@ -224,7 +238,7 @@ internal class MultiViewTilePlayer(
     private suspend fun runStreamLoop() {
         var failures = 0
         var preferredMode = if (streamer.platform == PlatformId.MISSEVAN) PipeMode.AUDIO_ONLY else PipeMode.DUAL_AV
-        var activeHwaccel: String? = hwaccelPreference?.takeIf { it.isNotBlank() }
+        var activeTier: VideoDecodeTier = resolveInitialDecodeTier(hwaccelPreference)
         var skipLocalRelayUntilNanos = 0L
 
         while (!disposed.get() && scope.isActive) {
@@ -271,7 +285,7 @@ internal class MultiViewTilePlayer(
                         scheduleDanmakuRadarAttach()
                     }
 
-                    val outcome = pumpSingleConnection(candidate, preferredMode, activeHwaccel, notifySuccess)
+                    val outcome = pumpSingleConnection(candidate, preferredMode, activeTier, notifySuccess)
                     if (disposed.get()) return
 
                     if (outcome.fallbackMode != null && outcome.fallbackMode != preferredMode) {
@@ -280,11 +294,18 @@ internal class MultiViewTilePlayer(
                         switchedModeOrHwaccel = true
                         break@candidateLoop
                     }
-                    if (!outcome.gotAnyMedia && activeHwaccel != null && preferredMode != PipeMode.AUDIO_ONLY && outcome.hwaccelFailed) {
-                        AppLog.i(TAG, "监控室格 #$slotIndex（${streamer.label}）硬件解码($activeHwaccel)不可用，自动回退多核软解")
-                        activeHwaccel = null
-                        switchedModeOrHwaccel = true
-                        break@candidateLoop
+                    if (!outcome.gotAnyMedia && preferredMode != PipeMode.AUDIO_ONLY) {
+                        val nextTier = nextDecodeTierOnFailure(
+                            current = activeTier,
+                            formatMismatch = outcome.hwDownloadFormatMismatch,
+                            hwaccelFailed = outcome.hwaccelFailed,
+                        )
+                        if (nextTier != null) {
+                            AppLog.i(TAG, "监控室格 #$slotIndex（${streamer.label}）解码通道 $activeTier 切换为 $nextTier")
+                            activeTier = nextTier
+                            switchedModeOrHwaccel = true
+                            break@candidateLoop
+                        }
                     }
                     if (outcome.gotAnyMedia) {
                         notifySuccess()
@@ -370,16 +391,17 @@ internal class MultiViewTilePlayer(
         }
     }
 
-    private data class PumpOutcome(
+    internal data class PumpOutcome(
         val gotAnyMedia: Boolean,
         val fallbackMode: PipeMode? = null,
         val hwaccelFailed: Boolean = false,
+        val hwDownloadFormatMismatch: Boolean = false,
     )
 
     private fun pumpSingleConnection(
         input: MediaInput.RemoteSingle,
         mode: PipeMode,
-        hwaccel: String?,
+        decodeTier: VideoDecodeTier,
         onFirstMedia: () -> Unit = {},
     ): PumpOutcome {
         val needsVideo = mode != PipeMode.AUDIO_ONLY
@@ -405,7 +427,8 @@ internal class MultiViewTilePlayer(
             height = renderSpec.height,
             fps = renderSpec.fps,
             scaleMode = scaleMode,
-            hwaccel = if (needsVideo) hwaccel else null,
+            hwaccel = if (needsVideo) decodeTier.hwaccelName else null,
+            decodeTier = if (needsVideo) decodeTier else VideoDecodeTier.SOFTWARE_NV12,
         )
 
         val process = try {
@@ -427,7 +450,7 @@ internal class MultiViewTilePlayer(
             return PumpOutcome(gotAnyMedia = false)
         }
 
-        val stderrLines = ArrayDeque<String>(10)
+        val stderrLines = ArrayDeque<String>(STDERR_RING_CAPACITY)
         val stderrThread = thread(isDaemon = true, name = "liverec-mv-err-$slotIndex") {
             runCatching {
                 process.errorStream.bufferedReader(Charsets.UTF_8).useLines { lines ->
@@ -435,7 +458,7 @@ internal class MultiViewTilePlayer(
                         val clean = line.trim()
                         if (clean.isEmpty()) continue
                         synchronized(stderrLines) {
-                            if (stderrLines.size >= 10) stderrLines.removeFirst()
+                            if (stderrLines.size >= STDERR_RING_CAPACITY) stderrLines.removeFirst()
                             stderrLines.addLast(clean)
                         }
                     }
@@ -479,7 +502,7 @@ internal class MultiViewTilePlayer(
                     }
                 }
             } else {
-                gotVideoFrame = pumpVideoSocket(server!!, process, onFirstMedia)
+                gotVideoFrame = pumpVideoSocket(server!!, process, decodeTier, onFirstMedia)
             }
         } finally {
             runCatching { currentClientSocket?.close() }
@@ -495,19 +518,12 @@ internal class MultiViewTilePlayer(
 
         if (!gotVideoFrame && !disposed.get()) {
             val stderrSummary = synchronized(stderrLines) { stderrLines.joinToString("\n") }
-            if (mode == PipeMode.DUAL_AV) {
-                if (gotAudioChunk.get()) {
-                    // 流容器声明含视频轨但实际无视频帧（如假视频头音频台），主动降级为 AUDIO_ONLY 避免每 15s 断音重连
-                    return PumpOutcome(gotAnyMedia = false, fallbackMode = PipeMode.AUDIO_ONLY)
-                }
-                val fallback = detectFallbackModeFromStderr(stderrSummary)
-                if (fallback != null) {
-                    return PumpOutcome(gotAnyMedia = false, fallbackMode = fallback)
-                }
-            }
-            if (needsVideo && !hwaccel.isNullOrBlank() && detectHwaccelFailureFromStderr(stderrSummary)) {
-                return PumpOutcome(gotAnyMedia = false, hwaccelFailed = true)
-            }
+            return classifyNoVideoFailure(
+                mode = mode,
+                decodeTier = decodeTier,
+                gotAudioChunk = gotAudioChunk.get(),
+                stderrSummary = stderrSummary,
+            )
         }
         return PumpOutcome(gotAnyMedia = gotVideoFrame || gotAudioChunk.get())
     }
@@ -572,28 +588,61 @@ internal class MultiViewTilePlayer(
     private fun pumpVideoSocket(
         server: ServerSocket,
         process: Process,
+        decodeTier: VideoDecodeTier,
         onFirstMedia: () -> Unit = {},
     ): Boolean {
         val gotFrame = AtomicBoolean(false)
         val connectionActive = AtomicBoolean(true)
+        val useNv12 = decodeTier.isNv12
+        val frameSize = if (useNv12) renderSpec.nv12FrameBytes else renderSpec.frameBytes
         val pacer = MultiViewFramePacer(
-            frameBytes = renderSpec.frameBytes,
+            frameBytes = frameSize,
             targetFps = renderSpec.fps,
             capacity = MultiViewFramePacer.DEFAULT_CAPACITY,
         )
         currentPacer = pacer
-        val imageInfo = ImageInfo(
-            renderSpec.width,
-            renderSpec.height,
-            ColorType.BGRA_8888,
-            ColorAlphaType.OPAQUE,
-        )
-        val rowBytes = renderSpec.width * 4
+        val bgraInfo = if (!useNv12) {
+            ImageInfo(
+                renderSpec.width,
+                renderSpec.height,
+                ColorType.BGRA_8888,
+                ColorAlphaType.OPAQUE,
+            )
+        } else {
+            null
+        }
+        val bgraRowBytes = renderSpec.width * 4
+        var diagWindowStartNanos = System.nanoTime()
+        var diagFramesInWindow = 0L
+        var diagLastDropped = 0L
+        var consecutiveBuildErrors = 0
 
         val presenterThread = thread(isDaemon = true, name = "liverec-mv-pace-$slotIndex") {
             pacer.runPresentationLoop { bytes ->
                 if (disposed.get() || !connectionActive.get()) return@runPresentationLoop
-                val frame = ManagedSkiaFrame(Image.makeRaster(imageInfo, bytes, rowBytes))
+                val frame = runCatching {
+                    if (useNv12) {
+                        ManagedSkiaFrame.fromNv12Bytes(
+                            nv12Bytes = bytes,
+                            width = renderSpec.width,
+                            height = renderSpec.height,
+                            colorSpace = VideoColorSpace.BT709,
+                        )
+                    } else {
+                        ManagedSkiaFrame(Image.makeRaster(bgraInfo!!, bytes, bgraRowBytes))
+                    }
+                }.onFailure { err ->
+                    consecutiveBuildErrors++
+                    if (consecutiveBuildErrors == 1 || consecutiveBuildErrors >= MAX_CONSECUTIVE_FRAME_BUILD_ERRORS) {
+                        AppLog.w(TAG, "监控室格 #$slotIndex（${streamer.label}）生成视频帧异常（连续 $consecutiveBuildErrors 次）：${err.message}")
+                    }
+                    if (consecutiveBuildErrors >= MAX_CONSECUTIVE_FRAME_BUILD_ERRORS) {
+                        connectionActive.set(false)
+                        pacer.close()
+                        runCatching { currentClientSocket?.close() }
+                    }
+                }.getOrNull() ?: return@runPresentationLoop
+                consecutiveBuildErrors = 0
                 if (!trackSkiaFrame(frame)) {
                     return@runPresentationLoop
                 }
@@ -603,12 +652,51 @@ internal class MultiViewTilePlayer(
                 onFrame(frame)
                 if (connectionActive.get() && gotFrame.compareAndSet(false, true)) {
                     onFirstMedia()
+                    AppLog.i(
+                        TAG,
+                        "监控室格 #$slotIndex（${streamer.label}）起播成功：tier=$decodeTier " +
+                            "spec=${renderSpec.width}x${renderSpec.height}@${renderSpec.fps} " +
+                            "quality=${lastQualityLabel ?: "-"} relay=$lastLocalRelay",
+                    )
                     publishState(
                         MultiViewTilePhase.PLAYING,
                         message = null,
                         qualityLabel = lastQualityLabel,
                         reconnectAttempt = 0,
                     )
+                    diagWindowStartNanos = System.nanoTime()
+                    diagFramesInWindow = 0L
+                    diagLastDropped = pacer.droppedCount()
+                } else {
+                    diagFramesInWindow++
+                    val now = System.nanoTime()
+                    val elapsed = now - diagWindowStartNanos
+                    if (elapsed >= DIAG_LOG_INTERVAL_NANOS) {
+                        val actualFps = diagFramesInWindow * 1_000_000_000.0 / elapsed.toDouble()
+                        val totalDropped = pacer.droppedCount()
+                        val deltaDropped = totalDropped - diagLastDropped
+                        AppLog.i(
+                            TAG,
+                            String.format(
+                                Locale.ROOT,
+                                "监控室格 #%d（%s）遥测：tier=%s target=%dx%d@%d actualFps=%.1f dropped=+%d(total=%d) q=%d relay=%s",
+                                slotIndex,
+                                streamer.label,
+                                decodeTier.name,
+                                renderSpec.width,
+                                renderSpec.height,
+                                renderSpec.fps,
+                                actualFps,
+                                deltaDropped,
+                                totalDropped,
+                                pacer.queuedCount(),
+                                lastLocalRelay,
+                            ),
+                        )
+                        diagWindowStartNanos = now
+                        diagFramesInWindow = 0L
+                        diagLastDropped = totalDropped
+                    }
                 }
             }
         }
@@ -693,6 +781,7 @@ internal class MultiViewTilePlayer(
         smoothedLevel = 0f
         lastEmittedLevel = 0f
         onAudioLevel(0f)
+        onDanmakuChanged(emptyList())
         val subToClose = synchronized(stateLock) {
             radarAttachJob?.cancel()
             radarAttachJob = null
@@ -734,7 +823,8 @@ internal class MultiViewTilePlayer(
 
     private fun handleIncomingDanmaku(item: DanmakuItem) {
         if (disposed.get()) return
-        var shouldPublish = false
+        var danmakuSnapshot: List<MultiViewLiveDanmaku>? = null
+        var shouldPublishState = false
         var triggeredRatio: Float? = null
 
         if (danmakuEnabled && (item.kind == DanmakuKind.CHAT || item.kind == DanmakuKind.SUPER_CHAT)) {
@@ -751,7 +841,7 @@ internal class MultiViewTilePlayer(
                     if (danmakuEnabled) {
                         if (danmakuRing.size >= MAX_DANMAKU_ITEMS) danmakuRing.removeFirst()
                         danmakuRing.addLast(entry)
-                        shouldPublish = true
+                        danmakuSnapshot = danmakuRing.toList()
                     }
                 }
             }
@@ -788,12 +878,15 @@ internal class MultiViewTilePlayer(
                         }
                     }
                 }
-                shouldPublish = true
+                shouldPublishState = true
                 triggeredRatio = ratio
             }
         }
 
-        if (shouldPublish) {
+        if (danmakuSnapshot != null && !disposed.get()) {
+            onDanmakuChanged(danmakuSnapshot!!)
+        }
+        if (shouldPublishState) {
             republishCurrentState()
         }
         if (triggeredRatio != null && !disposed.get()) {
@@ -811,7 +904,7 @@ internal class MultiViewTilePlayer(
                 danmakuSurgeRatio = lastSurgeRatio,
                 danmakuSurgeActive = lastSurgeActive,
                 reconnectAttempt = lastReconnectAttempt,
-                recentDanmaku = danmakuRing.toList(),
+                recentDanmaku = emptyList(),
             )
         }
         if (!disposed.get()) {
@@ -865,7 +958,7 @@ internal class MultiViewTilePlayer(
                 danmakuSurgeRatio = lastSurgeRatio,
                 danmakuSurgeActive = lastSurgeActive,
                 reconnectAttempt = reconnectAttempt,
-                recentDanmaku = danmakuRing.toList(),
+                recentDanmaku = emptyList(),
             )
         }
         if (!disposed.get()) {
@@ -883,8 +976,11 @@ internal class MultiViewTilePlayer(
         private const val ACCEPT_TIMEOUT_MS = 300
         private const val ACCEPT_TOTAL_TIMEOUT_NANOS = 15_000_000_000L
         private const val STREAM_READ_TIMEOUT_MS = 15_000
-        private const val SOCKET_RECV_BUFFER = 4 shl 20 // 4MB（大于单帧 720p BGRA 3.69MB）
-        private const val RETAINED_SKIA_FRAMES = 3 // 当前帧 + 2 帧缓冲，配合引用计数零 use-after-free 且即时释放
+        private const val SOCKET_RECV_BUFFER = 4 shl 20 // 4MB（远大于单帧 1600x900 NV12 2.16MB）
+        private const val RETAINED_SKIA_FRAMES = 4 // 当前帧 + 3 帧安全余量，适配 60fps 统一 VSync 拉帧零提前释放
+        private const val STDERR_RING_CAPACITY = 40 // 保留完整双管道报错首行，避免 FFmpeg 收尾日志挤掉 [hwdownload]
+        private const val MAX_CONSECUTIVE_FRAME_BUILD_ERRORS = 5
+        private const val DIAG_LOG_INTERVAL_NANOS = 30_000_000_000L // 每 30 秒记录单格实测 FPS 与丢帧遥测
         private const val VU_EMIT_INTERVAL_NANOS = 80_000_000L // ~12.5Hz 平滑电平条，减少无效整窗重绘
         private const val VU_CHANGE_DEADBAND = 0.02f
         private const val MAX_DANMAKU_ITEMS = 4
@@ -903,6 +999,41 @@ internal class MultiViewTilePlayer(
         internal fun defaultHwaccel(): String? {
             val os = System.getProperty("os.name").orEmpty().lowercase(Locale.ROOT)
             return if (os.contains("win")) "d3d11va" else null
+        }
+
+        internal fun resolveInitialDecodeTier(
+            hwaccelPreference: String?,
+            nv12Supported: Boolean = ManagedSkiaFrame.isNv12Supported(),
+        ): VideoDecodeTier {
+            if (!nv12Supported) return VideoDecodeTier.SOFTWARE_BGRA
+            val cleanHw = hwaccelPreference?.trim()?.lowercase(Locale.ROOT)
+            return if (cleanHw == "d3d11va") VideoDecodeTier.D3D11_NV12 else VideoDecodeTier.SOFTWARE_NV12
+        }
+
+        internal fun nextDecodeTierOnFailure(
+            current: VideoDecodeTier,
+            formatMismatch: Boolean,
+            hwaccelFailed: Boolean,
+        ): VideoDecodeTier? = when (current) {
+            VideoDecodeTier.D3D11_NV12 -> when {
+                formatMismatch -> VideoDecodeTier.D3D11_P010
+                hwaccelFailed -> VideoDecodeTier.SOFTWARE_NV12
+                else -> null
+            }
+            VideoDecodeTier.D3D11_P010 -> when {
+                formatMismatch || hwaccelFailed -> VideoDecodeTier.SOFTWARE_NV12
+                else -> null
+            }
+            VideoDecodeTier.SOFTWARE_NV12,
+            VideoDecodeTier.SOFTWARE_BGRA,
+            -> null
+        }
+
+        internal fun detectHwDownloadFormatMismatchFromStderr(stderr: String): Boolean {
+            if (stderr.isBlank()) return false
+            val lower = stderr.lowercase(Locale.ROOT)
+            return lower.contains("invalid output format") && lower.contains("hwframe download") ||
+                (lower.contains("hwdownload") && lower.contains("failed to configure output pad"))
         }
 
         internal fun buildCandidateInputs(stream: StreamInfo, displayName: String): List<MediaInput.RemoteSingle> {
@@ -938,9 +1069,47 @@ internal class MultiViewTilePlayer(
             return lower.contains("hwaccel") ||
                 lower.contains("d3d11") ||
                 lower.contains("dxva") ||
+                lower.contains("hwdownload") ||
                 lower.contains("device creation failed") ||
                 lower.contains("hardware device") ||
-                lower.contains("failed setup for format")
+                lower.contains("failed setup for format") ||
+                lower.contains("impossible to convert between the formats") ||
+                lower.contains("error reinitializing filters") ||
+                lower.contains("error initializing filters")
+        }
+
+        /**
+         * 统一判定“未收到任何视频帧”时的降级优先级（防双管道 10-bit HDR 被误降成纯音频）：
+         * 1. 若 stderr 明确缺少视频轨/音轨（如 `0:v:0 matches no streams`），立即切换 `PipeMode`；
+         * 2. 若当前仍在硬解通道（`D3D11_NV12` / `D3D11_P010`），优先识别 `hwdownload` 格式不匹配（10-bit HDR → `D3D11_P010`）
+         *    或硬解/滤镜异常（→ `SOFTWARE_NV12`），绝不因音频轨先吐出 PCM 就提前短路成 `AUDIO_ONLY`；
+         * 3. 仅当已落至软解仍只出音频不出画面（假视频头音频台）时，才降级 `PipeMode.AUDIO_ONLY`。
+         */
+        internal fun classifyNoVideoFailure(
+            mode: PipeMode,
+            decodeTier: VideoDecodeTier,
+            gotAudioChunk: Boolean,
+            stderrSummary: String,
+        ): PumpOutcome {
+            val needsVideo = mode != PipeMode.AUDIO_ONLY
+            if (mode == PipeMode.DUAL_AV) {
+                val explicitFallback = detectFallbackModeFromStderr(stderrSummary)
+                if (explicitFallback != null) {
+                    return PumpOutcome(gotAnyMedia = false, fallbackMode = explicitFallback)
+                }
+            }
+            if (needsVideo && decodeTier.hwaccelName != null) {
+                if (detectHwDownloadFormatMismatchFromStderr(stderrSummary)) {
+                    return PumpOutcome(gotAnyMedia = false, hwDownloadFormatMismatch = true)
+                }
+                if (detectHwaccelFailureFromStderr(stderrSummary) || gotAudioChunk) {
+                    return PumpOutcome(gotAnyMedia = false, hwaccelFailed = true)
+                }
+            }
+            if (mode == PipeMode.DUAL_AV && gotAudioChunk) {
+                return PumpOutcome(gotAnyMedia = false, fallbackMode = PipeMode.AUDIO_ONLY)
+            }
+            return PumpOutcome(gotAnyMedia = gotAudioChunk)
         }
 
         internal fun detectFallbackModeFromStderr(stderr: String): PipeMode? {
@@ -971,17 +1140,33 @@ internal class MultiViewTilePlayer(
             fps: Int,
             scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
             hwaccel: String? = null,
+            decodeTier: VideoDecodeTier? = null,
         ): List<String> = buildList {
             val location = input.videoLocation()
             val cleanW = (width / 2 * 2).coerceAtLeast(2)
             val cleanH = (height / 2 * 2).coerceAtLeast(2)
             val cleanFps = fps.coerceIn(5, 60)
+            val effectiveTier = decodeTier ?: when {
+                mode == PipeMode.AUDIO_ONLY -> VideoDecodeTier.SOFTWARE_NV12
+                hwaccel?.trim().equals("d3d11va", ignoreCase = true) -> VideoDecodeTier.D3D11_NV12
+                else -> VideoDecodeTier.SOFTWARE_NV12
+            }
             addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
             // 绝不加 -flags low_delay（会禁用 FF_THREAD_FRAME 帧级多线程，2K60 软解慢 3.5 倍）
             addAll(listOf("-fflags", "nobuffer", "-analyzeduration", "1500000", "-probesize", "2000000"))
-            val cleanHwaccel = hwaccel?.trim()?.takeIf { it.isNotEmpty() && mode != PipeMode.AUDIO_ONLY }
-            if (cleanHwaccel != null) {
-                addAll(listOf("-hwaccel", cleanHwaccel))
+            if (mode != PipeMode.AUDIO_ONLY) {
+                when (effectiveTier) {
+                    VideoDecodeTier.D3D11_NV12, VideoDecodeTier.D3D11_P010 -> {
+                        // 显存保留 d3d11 表面，让 fps 滤镜先在显存句柄层面丢掉多余帧再 hwdownload，避免无意义 PCIe 回读
+                        addAll(listOf("-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"))
+                    }
+                    VideoDecodeTier.SOFTWARE_NV12, VideoDecodeTier.SOFTWARE_BGRA -> {
+                        val customHw = hwaccel?.trim()?.takeIf { it.isNotEmpty() && !it.equals("d3d11va", ignoreCase = true) }
+                        if (customHw != null) {
+                            addAll(listOf("-hwaccel", customHw))
+                        }
+                    }
+                }
             }
             val pathNoQuery = location.substringBefore('?').substringBefore('#').lowercase(Locale.ROOT)
             if (pathNoQuery.endsWith(".m3u8")) {
@@ -991,16 +1176,25 @@ internal class MultiViewTilePlayer(
             addAll(listOf("-i", location))
 
             if (mode == PipeMode.DUAL_AV || mode == PipeMode.VIDEO_ONLY) {
+                val hwDownloadStep = when (effectiveTier) {
+                    VideoDecodeTier.D3D11_NV12 -> "hwdownload,format=nv12,"
+                    VideoDecodeTier.D3D11_P010 -> "hwdownload,format=p010le,"
+                    VideoDecodeTier.SOFTWARE_NV12, VideoDecodeTier.SOFTWARE_BGRA -> ""
+                }
+                val tailFmt = if (effectiveTier.isNv12) ",format=nv12" else ""
                 val vf = when (scaleMode) {
                     MultiViewScaleMode.COVER ->
-                        "setpts=PTS-STARTPTS,fps=$cleanFps,scale=$cleanW:$cleanH:force_original_aspect_ratio=increase:flags=fast_bilinear," +
-                            "crop=$cleanW:$cleanH,setsar=1"
+                        "setpts=PTS-STARTPTS,fps=$cleanFps,${hwDownloadStep}" +
+                            "scale=$cleanW:$cleanH:force_original_aspect_ratio=increase:flags=fast_bilinear," +
+                            "crop=$cleanW:$cleanH,setsar=1$tailFmt"
                     MultiViewScaleMode.FIT ->
-                        "setpts=PTS-STARTPTS,fps=$cleanFps,scale=$cleanW:$cleanH:force_original_aspect_ratio=decrease:flags=fast_bilinear," +
-                            "pad=$cleanW:$cleanH:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+                        "setpts=PTS-STARTPTS,fps=$cleanFps,${hwDownloadStep}" +
+                            "scale=$cleanW:$cleanH:force_original_aspect_ratio=decrease:flags=fast_bilinear," +
+                            "pad=$cleanW:$cleanH:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1$tailFmt"
                 }
+                val outPixFmt = if (effectiveTier.isNv12) "nv12" else "bgra"
                 addAll(listOf("-map", "0:V:0", "-an", "-sn", "-dn", "-fps_mode", "passthrough", "-vf", vf))
-                addAll(listOf("-f", "rawvideo", "-pix_fmt", "bgra", "tcp://127.0.0.1:$videoPort"))
+                addAll(listOf("-f", "rawvideo", "-pix_fmt", outPixFmt, "tcp://127.0.0.1:$videoPort"))
             }
 
             if (mode == PipeMode.DUAL_AV || mode == PipeMode.AUDIO_ONLY) {

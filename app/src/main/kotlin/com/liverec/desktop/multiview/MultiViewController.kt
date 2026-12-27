@@ -5,6 +5,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.WindowsTimerPrecision
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewPrefs
@@ -22,6 +23,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,6 +37,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -65,11 +68,19 @@ object MultiViewController {
     private val _state = MutableStateFlow(MultiViewUiState())
     val state: StateFlow<MultiViewUiState> = _state.asStateFlow()
 
-    // 每格独立帧 State 与音频电平 FloatState：仅 Canvas 绘制期读取，25~30fps 刷新零重组且无锁投递
+    // 每格独立帧 State、音频电平 FloatState 与弹幕列表 State：仅局部画布/浮层读取，零全树重组
     private val slotFrameStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<ManagedSkiaFrame?>(null) }
     private val slotAudioLevelStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableFloatStateOf(0f) }
+    private val slotDanmakuStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<List<MultiViewLiveDanmaku>>(emptyList()) }
+    // 推转拉统一 VSync 采样信箱：4~9 路后台线程只写无锁槽位与脏位掩码，由 UI 单一 VSync 泵合并批刷，避免 150~328Hz 整窗重绘风暴
+    private val stagedFrames = Array(MultiViewPrefs.MAX_SLOTS) { AtomicReference<ManagedSkiaFrame?>(null) }
+    private val stagedAudioLevelBits = Array(MultiViewPrefs.MAX_SLOTS) { AtomicInteger(0) }
+    private val slotDirtyMask = AtomicInteger(0)
+    private val frameWakeSignal = Channel<Unit>(Channel.CONFLATED)
+    private val activeUiPumpCount = AtomicInteger(0)
     private val slotActivePlayerRefs = Array(MultiViewPrefs.MAX_SLOTS) { AtomicReference<MultiViewTilePlayer?>(null) }
     private val slotCallbackLocks = Array(MultiViewPrefs.MAX_SLOTS) { Any() }
+    private var timerPrecisionLease: WindowsTimerPrecision.Lease? = null
 
     private data class ActiveTileEntry(
         val streamerId: String,
@@ -123,6 +134,62 @@ object MultiViewController {
 
     fun audioLevelStateFor(slotIndex: Int): FloatState =
         slotAudioLevelStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
+
+    fun danmakuStateFor(slotIndex: Int): State<List<MultiViewLiveDanmaku>> =
+        slotDanmakuStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
+
+    internal fun hasPendingMediaUpdates(): Boolean = slotDirtyMask.get() != 0
+
+    internal suspend fun awaitFrameSignal() {
+        frameWakeSignal.receive()
+    }
+
+    /**
+     * 注册监控室前端唯一 VSync 采样泵：挂载时立即同步已有暂存帧，卸载时自动归还计数。
+     */
+    internal fun registerUiFramePump(): AutoCloseable {
+        activeUiPumpCount.incrementAndGet()
+        syncStagedMediaToUi()
+        val closed = AtomicBoolean(false)
+        return AutoCloseable {
+            if (closed.compareAndSet(false, true)) {
+                activeUiPumpCount.decrementAndGet()
+            }
+        }
+    }
+
+    /**
+     * 在 Compose 单次 VSync 回调中批量同步所有脏格的最新视频帧与 VU 电平，
+     * 将 4~9 路非同步刷新合并为 1 次 GPU 整窗提交。
+     */
+    internal fun syncStagedMediaToUi(): Boolean {
+        val dirty = slotDirtyMask.getAndSet(0)
+        if (dirty == 0) return false
+        var updated = false
+        for (idx in 0 until MultiViewPrefs.MAX_SLOTS) {
+            if ((dirty and (1 shl idx)) == 0) continue
+            synchronized(slotCallbackLocks[idx]) {
+                val nextFrame = stagedFrames[idx].get()
+                if (slotFrameStates[idx].value !== nextFrame) {
+                    slotFrameStates[idx].value = nextFrame
+                    updated = true
+                }
+                val nextLevel = Float.fromBits(stagedAudioLevelBits[idx].get())
+                if (slotAudioLevelStates[idx].floatValue != nextLevel) {
+                    slotAudioLevelStates[idx].floatValue = nextLevel
+                    updated = true
+                }
+            }
+        }
+        return updated
+    }
+
+    internal fun stageFrameForTest(slotIndex: Int, frame: ManagedSkiaFrame?) {
+        val idx = slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)
+        stagedFrames[idx].set(frame)
+        slotDirtyMask.getAndUpdate { it or (1 shl idx) }
+        frameWakeSignal.trySend(Unit)
+    }
 
     private fun submitCleanup(task: () -> Unit) {
         lateinit var futureRef: Future<*>
@@ -819,6 +886,8 @@ object MultiViewController {
             observerJob?.cancel()
             observerJob = null
             stopAllTilesLocked()
+            timerPrecisionLease?.close()
+            timerPrecisionLease = null
             publishUiStateLocked()
             dirty
         }
@@ -1039,6 +1108,8 @@ object MultiViewController {
             offlineSweepJob = null
             stopAllTilesLocked()
             audioMixer.setOutputActive(false)
+            timerPrecisionLease?.close()
+            timerPrecisionLease = null
             publishUiStateLocked()
             return
         }
@@ -1116,14 +1187,33 @@ object MultiViewController {
                 onFrame = { frame ->
                     synchronized(slotCallbackLocks[slotIdx]) {
                         if (slotActivePlayerRefs[slotIdx].get() === playerRef) {
-                            slotFrameStates[slotIdx].value = frame
+                            stagedFrames[slotIdx].set(frame)
+                            if (activeUiPumpCount.get() > 0 && frame != null) {
+                                slotDirtyMask.getAndUpdate { it or (1 shl slotIdx) }
+                                frameWakeSignal.trySend(Unit)
+                            } else {
+                                slotFrameStates[slotIdx].value = frame
+                            }
                         }
                     }
                 },
                 onAudioLevel = { lvl ->
                     synchronized(slotCallbackLocks[slotIdx]) {
                         if (slotActivePlayerRefs[slotIdx].get() === playerRef) {
-                            slotAudioLevelStates[slotIdx].floatValue = lvl
+                            stagedAudioLevelBits[slotIdx].set(lvl.toRawBits())
+                            if (activeUiPumpCount.get() > 0) {
+                                slotDirtyMask.getAndUpdate { it or (1 shl slotIdx) }
+                                frameWakeSignal.trySend(Unit)
+                            } else {
+                                slotAudioLevelStates[slotIdx].floatValue = lvl
+                            }
+                        }
+                    }
+                },
+                onDanmakuChanged = { list ->
+                    synchronized(slotCallbackLocks[slotIdx]) {
+                        if (slotActivePlayerRefs[slotIdx].get() === playerRef) {
+                            slotDanmakuStates[slotIdx].value = list
                         }
                     }
                 },
@@ -1157,6 +1247,15 @@ object MultiViewController {
             player.start(audioEnabled = audioOn, volume = vol, danmaku = dmOn, initialDelayMs = staggerMs)
         }
 
+        if (activeTiles.isNotEmpty()) {
+            if (timerPrecisionLease == null) {
+                timerPrecisionLease = WindowsTimerPrecision.acquire("multiview")
+            }
+        } else {
+            timerPrecisionLease?.close()
+            timerPrecisionLease = null
+        }
+
         updateOfflineTimersLocked(System.currentTimeMillis())
         ensureOfflineSweepJobLocked()
         publishUiStateLocked()
@@ -1188,8 +1287,12 @@ object MultiViewController {
         val removed = activeTiles.remove(slotIndex)
         synchronized(slotCallbackLocks[slotIndex]) {
             slotActivePlayerRefs[slotIndex].set(null)
+            stagedFrames[slotIndex].set(null)
+            stagedAudioLevelBits[slotIndex].set(0)
+            slotDirtyMask.getAndUpdate { it and (1 shl slotIndex).inv() }
             slotFrameStates[slotIndex].value = null
             slotAudioLevelStates[slotIndex].floatValue = 0f
+            slotDanmakuStates[slotIndex].value = emptyList()
         }
         removed?.player?.stopAsync()
         runtimeBySlot.remove(slotIndex)
@@ -1319,6 +1422,16 @@ object MultiViewController {
             offlineSweepJob = null
             stopAllTilesLocked()
             audioMixer.setOutputActive(false)
+            timerPrecisionLease?.close()
+            timerPrecisionLease = null
+            slotDirtyMask.set(0)
+            for (i in 0 until MultiViewPrefs.MAX_SLOTS) {
+                stagedFrames[i].set(null)
+                stagedAudioLevelBits[i].set(0)
+                slotFrameStates[i].value = null
+                slotAudioLevelStates[i].floatValue = 0f
+                slotDanmakuStates[i].value = emptyList()
+            }
             runtimeBySlot.clear()
             multiListenSlots.clear()
             danmakuEnabledSlots.clear()
