@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +22,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -34,6 +36,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +58,7 @@ import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 internal data class SuperChatOverlayInsets(
     val start: Float,
@@ -155,39 +159,44 @@ fun SuperChatOverlay(
         val bottom = floor(view.bottom).toInt()
         if (right <= left || bottom <= top) return@BoxWithConstraints
 
-        val metrics = remember(view, safeStyle) {
+        val innerW = (right - left).coerceAtLeast(1)
+        val innerH = (bottom - top).coerceAtLeast(1)
+        val metrics = remember(innerW, innerH, safeStyle) {
             DanmakuLayout.superChatMetricsFor(
-                videoWidthPx = view.width,
-                videoHeightPx = view.height,
+                videoWidthPx = innerW.toFloat(),
+                videoHeightPx = innerH.toFloat(),
                 style = safeStyle,
             )
         }
         val extraInsideView = (extraBottomInsetPx - (boxHeight - bottom)).coerceAtLeast(0f)
         val bottomInsideView = maxOf(metrics.bottomMargin, extraInsideView)
+        val cardWidthPx = metrics.cardWidth.roundToInt().coerceAtLeast(1)
+        val maxOffsetX = (innerW - cardWidthPx).coerceAtLeast(0)
+        val offsetX = metrics.xLeft.roundToInt().coerceIn(0, maxOffsetX)
+        var stackHeightPx by remember { mutableIntStateOf(0) }
 
         Box(
             modifier = Modifier
                 .absoluteOffset { IntOffset(left, top) }
                 .size(
-                    width = with(density) { (right - left).toDp() },
-                    height = with(density) { (bottom - top).toDp() },
+                    width = with(density) { innerW.toDp() },
+                    height = with(density) { innerH.toDp() },
                 )
                 .clipToBounds(),
         ) {
+            val maxStackOffsetY = (innerH - stackHeightPx).coerceAtLeast(0)
             val stackModifier = if (metrics.stackDownwards) {
+                val offsetY = metrics.topMargin.roundToInt().coerceIn(0, maxStackOffsetY)
                 Modifier
                     .align(Alignment.TopStart)
-                    .padding(
-                        start = with(density) { metrics.xLeft.toDp() },
-                        top = with(density) { metrics.topMargin.toDp() },
-                    )
+                    .onSizeChanged { stackHeightPx = it.height }
+                    .offset { IntOffset(offsetX, offsetY) }
             } else {
+                val bottomOffset = bottomInsideView.roundToInt().coerceIn(0, maxStackOffsetY)
                 Modifier
                     .align(Alignment.BottomStart)
-                    .padding(
-                        start = with(density) { metrics.xLeft.toDp() },
-                        bottom = with(density) { bottomInsideView.toDp() },
-                    )
+                    .onSizeChanged { stackHeightPx = it.height }
+                    .offset { IntOffset(offsetX, -bottomOffset) }
             }
             WebSuperChatStack(
                 activeSCs = activeSCs,
@@ -245,8 +254,9 @@ internal fun WebSuperChatStack(
         }
     }
 
+    val cardWidthPx = metrics.cardWidth.roundToInt().coerceAtLeast(1)
     Column(
-        modifier = modifier.width(with(density) { metrics.cardWidth.toDp() }),
+        modifier = modifier.width(with(density) { cardWidthPx.toDp() }),
         verticalArrangement = Arrangement.spacedBy(with(density) { metrics.cardGap.toDp() }),
     ) {
         // 向上堆叠时最新卡片排最后贴底；向下堆叠时最新卡片排最前贴顶，与 ASS / Skia 完全一致。

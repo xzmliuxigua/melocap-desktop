@@ -446,5 +446,18 @@
   "右下": "Bottom Right",
   "醒目留言 SC 位置": "Super Chat Position",
   "拖拽画面调 SC 位置": "Drag on Video to Position SC",
-  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Burn Super Chat (SC) into video (using current layout position)"
+  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Burn Super Chat (SC) into video (using current layout position)",
+  "跟随弹幕": "Follow Danmaku",
+  "已关闭，开启后可调大小与贴边位置": "Off. Turn on to resize and snap to edges",
+  "完成 SC 调整": "Done Adjusting SC",
+  "SC 位置": "SC Position",
+  "拖动移位 · 拽角缩放 · 双击复位": "Drag to move · Drag corners to resize · Double-click to reset",
+  "SC 大小": "SC Size",
+  "默认左下": "Default Bottom-Left",
+  "{0}% · 独立": "{0}% · Independent",
+  "醒目留言 (SC)": "Super Chat (SC)",
+  "拖拽画面调大小与位置": "Drag on Video to Move & Resize",
+  "完成聊天流调整": "Done Adjusting Chat",
+  "复位 SC": "Reset SC",
+  "{0}% · 跟随弹幕": "{0}% · Follows danmaku"
 }

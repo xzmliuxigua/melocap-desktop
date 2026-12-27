@@ -1163,5 +1163,16 @@
   "官方登录页加载失败（{0}），请检查网络后重试。": "Official login page failed to load ({0}). Please check your network and retry.",
   "官方登录页加载失败，请检查网络后重试。": "Official login page failed to load. Please check your network and retry.",
   "独立登录窗口异常中断：{0}": "Isolated login window interrupted: {0}",
-  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "Isolated login window was interrupted. Please retry or paste Cookie manually."
+  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "Isolated login window was interrupted. Please retry or paste Cookie manually.",
+  "点选预设可 0px 贴合四角，也可直接在上方预览框拖动 SC 或拽角缩放": "Pick a preset for 0px flush corners, or drag & resize SC directly in the preview above",
+  "拖 SC 贴边、拽四角调大小（SC {0}% · X {1}% Y {2}% · {3}）": "Drag SC to edges, drag corners to resize (SC {0}% · X {1}% Y {2}% · {3})",
+  "传统滚动预览（字号 {0}% · 区域 {1}）": "Scrolling preview (Size {0}% · Area {1})",
+  "666666 终于等到了": "Finally here! GG!",
+  "哈哈哈哈哈前排围观": "Hahaha front row seat",
+  "这波操作太帅了！": "What an insane play!",
+  "调整聊天流": "Adjust Chat",
+  "传统横向滚动弹幕（画幅上方轨道，SC 可在下方预览框自由贴边与缩放）": "Classic scrolling danmaku along the top (SC can be dragged to any edge and resized in the preview below)",
+  "调整 SC": "Adjust SC",
+  "开启后可独立调整 SC 大小与四边贴边位置，同步作用于预览与硬压制": "Turn on to customize SC size and edge-snapped position across preview and burn-in",
+  "右侧悬浮聊天流（礼物/上舰融入右侧，SC 可自由贴边；外部 .ass 字幕仍保持传统滚动）": "Floating chat stream on the right (gifts integrated; SC snaps freely to any edge; external .ass remains scrolling)"
 }

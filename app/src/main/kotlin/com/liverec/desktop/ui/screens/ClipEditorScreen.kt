@@ -3268,6 +3268,8 @@ fun ClipEditorScreen(
                                 val clean = nextStyle.sanitized()
                                 if (chatAdjusting && clean.displayMode != DanmakuDisplayMode.CHAT_STREAM) {
                                     finishChatAdjust(commit = false)
+                                } else if (superChatAdjusting && !clean.showSuperChat) {
+                                    finishSuperChatAdjust(commit = false)
                                 } else if (chatAdjusting || superChatAdjusting) {
                                     draftDanmakuStyle = clean
                                 }
@@ -3668,14 +3670,16 @@ fun ClipEditorScreen(
                                                 MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
                                             },
                                             onSuperChatAdjustReset = {
-                                                val reset = activeDanmakuStyle.resetSuperChatPosition()
+                                                val reset = activeDanmakuStyle.resetSuperChatLayout()
                                                 draftDanmakuStyle = reset
                                                 MonitorHost.store.updateConfig { it.copy(danmakuStyle = reset) }
                                             },
                                             onSuperChatAdjustDone = {
                                                 finishSuperChatAdjust(commit = true)
-                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "SC 位置已保存"))
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "SC 位置与大小已保存"))
                                             },
+                                            onStartChatAdjust = { startChatAdjust() },
+                                            onStartSuperChatAdjust = { startSuperChatAdjust() },
                                             modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
                                         )
 

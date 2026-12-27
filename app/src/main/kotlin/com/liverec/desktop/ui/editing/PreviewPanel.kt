@@ -39,6 +39,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -64,6 +65,7 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -249,6 +251,8 @@ fun PreviewPanel(
     onSuperChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
     onSuperChatAdjustReset: (() -> Unit)? = null,
     onSuperChatAdjustDone: (() -> Unit)? = null,
+    onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -267,6 +271,8 @@ fun PreviewPanel(
         onDanmakuTextEditingChange = onDanmakuTextEditingChange,
         danmakuPopoverExpanded = danmakuPopoverExpanded,
         onDanmakuPopoverExpandedChange = onDanmakuPopoverExpandedChange,
+        onStartChatAdjust = onStartChatAdjust,
+        onStartSuperChatAdjust = onStartSuperChatAdjust,
         modifier = modifier,
     ) {
         val frameState = frameFlow.collectAsState()
@@ -346,6 +352,8 @@ fun PreviewPanel(
     onSuperChatStyleCommit: ((DanmakuStyleConfig) -> Unit)? = null,
     onSuperChatAdjustReset: (() -> Unit)? = null,
     onSuperChatAdjustDone: (() -> Unit)? = null,
+    onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     val frameState = rememberUpdatedState(frame)
@@ -365,6 +373,8 @@ fun PreviewPanel(
         onDanmakuTextEditingChange = onDanmakuTextEditingChange,
         danmakuPopoverExpanded = danmakuPopoverExpanded,
         onDanmakuPopoverExpandedChange = onDanmakuPopoverExpandedChange,
+        onStartChatAdjust = onStartChatAdjust,
+        onStartSuperChatAdjust = onStartSuperChatAdjust,
         modifier = modifier,
     ) {
         PreviewVideoViewport(
@@ -950,9 +960,14 @@ private fun PreviewSuperChatLayer(
     val density = LocalDensity.current
     val rect = metrics.rect
     val sc = metrics.superChat
-    val rectWidthDp = with(density) { rect.width.toDp() }
-    val rectHeightDp = with(density) { rect.height.toDp() }
-    val startPadDp = with(density) { sc.xLeft.toDp() }
+    val innerW = rect.width.roundToInt().coerceAtLeast(1)
+    val innerH = rect.height.roundToInt().coerceAtLeast(1)
+    val rectWidthDp = with(density) { innerW.toDp() }
+    val rectHeightDp = with(density) { innerH.toDp() }
+    val cardWidthPx = sc.cardWidth.roundToInt().coerceAtLeast(1)
+    val maxOffsetX = (innerW - cardWidthPx).coerceAtLeast(0)
+    val offsetX = sc.xLeft.roundToInt().coerceIn(0, maxOffsetX)
+    var stackHeightPx by remember { mutableIntStateOf(0) }
 
     Box(
         modifier = Modifier
@@ -960,14 +975,19 @@ private fun PreviewSuperChatLayer(
             .size(width = rectWidthDp, height = rectHeightDp)
             .clipToBounds(),
     ) {
+        val maxStackOffsetY = (innerH - stackHeightPx).coerceAtLeast(0)
         val stackModifier = if (sc.stackDownwards) {
+            val offsetY = sc.topMargin.roundToInt().coerceIn(0, maxStackOffsetY)
             Modifier
                 .align(Alignment.TopStart)
-                .padding(start = startPadDp, top = with(density) { sc.topMargin.toDp() })
+                .onSizeChanged { stackHeightPx = it.height }
+                .offset { IntOffset(offsetX, offsetY) }
         } else {
+            val bottomOffset = sc.bottomMargin.roundToInt().coerceIn(0, maxStackOffsetY)
             Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = startPadDp, bottom = with(density) { sc.bottomMargin.toDp() })
+                .onSizeChanged { stackHeightPx = it.height }
+                .offset { IntOffset(offsetX, -bottomOffset) }
         }
         WebSuperChatStack(
             activeSCs = activeSCs,
@@ -1025,6 +1045,8 @@ private fun PreviewPanelShell(
     onDanmakuTextEditingChange: (Boolean) -> Unit,
     danmakuPopoverExpanded: Boolean?,
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)?,
+    onStartChatAdjust: (() -> Unit)? = null,
+    onStartSuperChatAdjust: (() -> Unit)? = null,
     modifier: Modifier,
     videoViewport: @Composable () -> Unit,
 ) {
@@ -1160,6 +1182,8 @@ private fun PreviewPanelShell(
                                     onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
                                     onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
                                     onTextEditingChange = onDanmakuTextEditingChange,
+                                    onStartChatAdjust = onStartChatAdjust,
+                                    onStartSuperChatAdjust = onStartSuperChatAdjust,
                                 )
                             }
                         }

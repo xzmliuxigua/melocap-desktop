@@ -446,5 +446,18 @@
   "右下": "Bas droite",
   "醒目留言 SC 位置": "Position du Super Chat (SC)",
   "拖拽画面调 SC 位置": "Déplacer SC sur la vidéo",
-  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Incruster les Super Chats (SC) dans la vidéo (position actuelle)"
+  "将醒目留言（SC）烧录进画面（按当前样式位置）": "Incruster les Super Chats (SC) dans la vidéo (position actuelle)",
+  "跟随弹幕": "Suivre les danmaku",
+  "已关闭，开启后可调大小与贴边位置": "Désactivé. Activez pour ajuster la taille et coller aux bords",
+  "完成 SC 调整": "Terminer SC",
+  "SC 位置": "Position SC",
+  "拖动移位 · 拽角缩放 · 双击复位": "Glisser pour déplacer · Coins pour redimensionner · Double-clic pour réinitialiser",
+  "SC 大小": "Taille SC",
+  "默认左下": "Bas-gauche par défaut",
+  "{0}% · 独立": "{0}% · Indépendant",
+  "醒目留言 (SC)": "Super Chat (SC)",
+  "拖拽画面调大小与位置": "Glisser sur la vidéo pour déplacer/redimensionner",
+  "完成聊天流调整": "Terminer le chat",
+  "复位 SC": "Réinit. SC",
+  "{0}% · 跟随弹幕": "{0}% · Suit les danmaku"
 }

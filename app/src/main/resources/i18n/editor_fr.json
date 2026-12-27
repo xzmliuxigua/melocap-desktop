@@ -547,5 +547,7 @@
   "完成 SC": "Fin SC",
   "SC 位置": "Pos. SC",
   "已保存 SC 位置": "Position SC enregistrée",
-  "SC 位置已保存": "Position SC enregistrée"
+  "SC 位置已保存": "Position SC enregistrée",
+  "开启后可调独立大小与贴边位置，与成片硬压制同比例": "Activez pour régler la taille et coller aux bords, identique à l'export 1:1",
+  "SC 位置与大小已保存": "Position et taille SC enregistrées"
 }

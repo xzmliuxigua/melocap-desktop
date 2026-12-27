@@ -1163,5 +1163,16 @@
   "官方登录页加载失败（{0}），请检查网络后重试。": "Échec du chargement de la page officielle ({0}). Vérifiez votre réseau et réessayez.",
   "官方登录页加载失败，请检查网络后重试。": "Échec du chargement de la page officielle. Vérifiez votre réseau et réessayez.",
   "独立登录窗口异常中断：{0}": "Fenêtre de connexion isolée interrompue : {0}",
-  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "La fenêtre de connexion isolée a été interrompue. Réessayez ou collez le Cookie manuellement."
+  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "La fenêtre de connexion isolée a été interrompue. Réessayez ou collez le Cookie manuellement.",
+  "点选预设可 0px 贴合四角，也可直接在上方预览框拖动 SC 或拽角缩放": "Choisissez un coin à 0px, ou glissez/redimensionnez le SC dans l'aperçu ci-dessus",
+  "拖 SC 贴边、拽四角调大小（SC {0}% · X {1}% Y {2}% · {3}）": "Glisser le SC vers les bords, coins pour escaler (SC {0}% · X {1}% Y {2}% · {3})",
+  "传统滚动预览（字号 {0}% · 区域 {1}）": "Aperçu défilant (Taille {0}% · Zone {1})",
+  "666666 终于等到了": "Enfin là, GG !",
+  "哈哈哈哈哈前排围观": "Hahaha premier rang",
+  "这波操作太帅了！": "Quelle action incroyable !",
+  "调整聊天流": "Ajuster le chat",
+  "传统横向滚动弹幕（画幅上方轨道，SC 可在下方预览框自由贴边与缩放）": "Danmaku défilant classique (SC déplaçable jusqu'aux bords et redimensionnable dans l'aperçu ci-dessous)",
+  "调整 SC": "Ajuster SC",
+  "开启后可独立调整 SC 大小与四边贴边位置，同步作用于预览与硬压制": "Activez pour régler indépendamment la taille et la position bord à bord du SC",
+  "右侧悬浮聊天流（礼物/上舰融入右侧，SC 可自由贴边；外部 .ass 字幕仍保持传统滚动）": "Flux de chat à droite (cadeaux intégrés ; SC collable sur tous les bords ; .ass externe reste défilant)"
 }

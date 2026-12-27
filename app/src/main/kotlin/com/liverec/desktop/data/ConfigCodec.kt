@@ -551,6 +551,7 @@ internal object ConfigCodec {
                 put("showSuperChat", clean.showSuperChat)
                 put("superChatPosX", clean.superChatPosX?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
                 put("superChatPosY", clean.superChatPosY?.let { kotlin.math.round(it * 10_000.0) / 10_000.0 } ?: JSONObject.NULL)
+                put("superChatScale", clean.superChatScale?.let { kotlin.math.round(it * 1_000.0) / 1_000.0 } ?: JSONObject.NULL)
                 put("offsetMillis", clean.offsetMillis)
                 put("displayMode", clean.displayMode.id)
                 put("chatWidthRatio", kotlin.math.round(clean.chatWidthRatio * 1000.0) / 1000.0)
@@ -596,6 +597,11 @@ internal object ConfigCodec {
         } else {
             null
         }
+        val scScale = if (json.has("superChatScale") && !json.isNull("superChatScale")) {
+            json.optDouble("superChatScale", Double.NaN).toFloat().takeIf { it.isFinite() }
+        } else {
+            null
+        }
         val rawEnterEnabled = json.optBoolean("chatEnterAnim", true)
         val parsedAnimStyle = if (json.has("chatEnterAnimStyle")) {
             DanmakuChatEnterAnim.fromId(json.optString("chatEnterAnimStyle", ""))
@@ -636,6 +642,7 @@ internal object ConfigCodec {
             chatMaxItems = json.optInt("chatMaxItems", DanmakuStyleConfig.DEFAULT_CHAT_MAX_ITEMS),
             chatEnterAnim = resolvedAnimStyle != DanmakuChatEnterAnim.NONE,
             chatEnterAnimStyle = resolvedAnimStyle,
+            superChatScale = scScale,
         ).sanitized()
     }
 

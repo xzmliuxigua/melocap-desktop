@@ -428,12 +428,25 @@ data class DanmakuStyleConfig(
     /** 新消息出场动效风格（关闭 / 上推淡入 / 右侧滑入 / 柔和淡入 / 轻弹缩放 / 弹性上浮）。 */
     val chatEnterAnimStyle: DanmakuChatEnterAnim =
         if (chatEnterAnim) DEFAULT_CHAT_ENTER_ANIM_STYLE else DanmakuChatEnterAnim.NONE,
+    /** 醒目留言（SC）独立缩放倍率（`0.5f..2.0f`，`null` 表示跟随普通弹幕 `fontScale`）。 */
+    val superChatScale: Float? = null,
 ) {
     val hasCustomChatPosition: Boolean
         get() = chatPosX != null || chatPosY != null
 
     val hasCustomSuperChatPosition: Boolean
         get() = superChatPosX != null || superChatPosY != null
+
+    val hasCustomSuperChatScale: Boolean
+        get() = superChatScale != null
+
+    val hasCustomSuperChatLayout: Boolean
+        get() = hasCustomSuperChatPosition || hasCustomSuperChatScale
+
+    val effectiveSuperChatScale: Float
+        get() = superChatScale?.takeIf { it.isFinite() }?.coerceIn(MIN_SC_SCALE, MAX_SC_SCALE)
+            ?: fontScale.takeIf { it.isFinite() }?.coerceIn(MIN_FONT_SCALE, MAX_FONT_SCALE)
+            ?: DEFAULT_FONT_SCALE
 
     val effectiveChatEnterAnim: DanmakuChatEnterAnim
         get() = if (!chatEnterAnim) DanmakuChatEnterAnim.NONE else chatEnterAnimStyle
@@ -455,21 +468,27 @@ data class DanmakuStyleConfig(
         superChatPosY = null,
     )
 
+    fun resetSuperChatLayout(): DanmakuStyleConfig = copy(
+        superChatPosX = null,
+        superChatPosY = null,
+        superChatScale = null,
+    )
+
     fun withSuperChatCorner(corner: SuperChatCornerPreset): DanmakuStyleConfig = when (corner) {
-        SuperChatCornerPreset.BOTTOM_LEFT -> resetSuperChatPosition()
-        SuperChatCornerPreset.TOP_LEFT -> copy(superChatPosX = DEFAULT_SC_POS_X, superChatPosY = DEFAULT_SC_TOP_POS_Y)
-        SuperChatCornerPreset.TOP_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = DEFAULT_SC_TOP_POS_Y)
-        SuperChatCornerPreset.BOTTOM_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = DEFAULT_SC_BOTTOM_POS_Y)
+        SuperChatCornerPreset.BOTTOM_LEFT -> copy(superChatPosX = 0f, superChatPosY = 1f)
+        SuperChatCornerPreset.TOP_LEFT -> copy(superChatPosX = 0f, superChatPosY = 0f)
+        SuperChatCornerPreset.TOP_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = 0f)
+        SuperChatCornerPreset.BOTTOM_RIGHT -> copy(superChatPosX = RIGHT_PINNED_SC_POS_X, superChatPosY = 1f)
     }
 
     fun matchedSuperChatCorner(): SuperChatCornerPreset? {
-        val x = superChatPosX ?: DEFAULT_SC_POS_X
-        val y = superChatPosY ?: DEFAULT_SC_BOTTOM_POS_Y
+        val x = superChatPosX ?: return null
+        val y = superChatPosY ?: return null
         return when {
-            !hasCustomSuperChatPosition || (x <= 0.045f && y >= 0.92f) -> SuperChatCornerPreset.BOTTOM_LEFT
-            x <= 0.045f && y <= 0.08f -> SuperChatCornerPreset.TOP_LEFT
-            x >= 0.92f && y <= 0.08f -> SuperChatCornerPreset.TOP_RIGHT
-            x >= 0.92f && y >= 0.92f -> SuperChatCornerPreset.BOTTOM_RIGHT
+            x <= 0.02f && y >= 0.98f -> SuperChatCornerPreset.BOTTOM_LEFT
+            x <= 0.02f && y <= 0.02f -> SuperChatCornerPreset.TOP_LEFT
+            x >= 0.98f && y <= 0.02f -> SuperChatCornerPreset.TOP_RIGHT
+            x >= 0.98f && y >= 0.98f -> SuperChatCornerPreset.BOTTOM_RIGHT
             else -> null
         }
     }
@@ -483,6 +502,7 @@ data class DanmakuStyleConfig(
             speedFactor = speedFactor.takeIf { it.isFinite() }?.coerceIn(MIN_SPEED_FACTOR, MAX_SPEED_FACTOR) ?: DEFAULT_SPEED_FACTOR,
             superChatPosX = superChatPosX?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
             superChatPosY = superChatPosY?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+            superChatScale = superChatScale?.takeIf { it.isFinite() }?.coerceIn(MIN_SC_SCALE, MAX_SC_SCALE),
             offsetMillis = offsetMillis.coerceIn(MIN_OFFSET_MILLIS, MAX_OFFSET_MILLIS),
             chatWidthRatio = chatWidthRatio.takeIf { it.isFinite() }
                 ?.coerceIn(MIN_CHAT_WIDTH_RATIO, MAX_CHAT_WIDTH_RATIO)
@@ -514,6 +534,10 @@ data class DanmakuStyleConfig(
         const val RIGHT_PINNED_SC_POS_X = 1.0f
         const val DEFAULT_SC_TOP_POS_Y = 0.04f
         const val DEFAULT_SC_BOTTOM_POS_Y = 0.96f
+
+        const val MIN_SC_SCALE = 0.5f
+        const val MAX_SC_SCALE = 2.0f
+        const val DEFAULT_SC_SCALE = 1.0f
 
         const val MIN_OPACITY = 0.2f
         const val MAX_OPACITY = 1.0f

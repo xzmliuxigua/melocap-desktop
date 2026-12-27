@@ -1409,7 +1409,7 @@ fun PlayerScreen(
                         updateDanmakuStyle(clean)
                     },
                     onReset = {
-                        val reset = activeDanmakuStyle.resetSuperChatPosition()
+                        val reset = activeDanmakuStyle.resetSuperChatLayout()
                         draftDanmakuStyle = reset
                         updateDanmakuStyle(reset)
                     },
@@ -1975,22 +1975,31 @@ fun PlayerScreen(
                         draftDanmakuStyle = clean
                     }
                 } else if (superChatAdjusting) {
-                    draftDanmakuStyle = clean
+                    if (!clean.showSuperChat) {
+                        finishSuperChatAdjust(commit = false)
+                    } else {
+                        draftDanmakuStyle = clean
+                    }
                 }
                 updateDanmakuStyle(clean)
             },
             onDanmakuFilterChange = updateDanmakuFilter,
             onStartChatAdjust = if (!playbackSourceAlreadyBurned) {
-                { startChatAdjust() }
+                { if (chatAdjusting) finishChatAdjust(commit = true) else startChatAdjust() }
             } else null,
             onStartSuperChatAdjust = if (!playbackSourceAlreadyBurned) {
-                { startSuperChatAdjust() }
+                { if (superChatAdjusting) finishSuperChatAdjust(commit = true) else startSuperChatAdjust() }
             } else null,
+            chatAdjusting = chatAdjusting,
+            superChatAdjusting = superChatAdjusting,
             giftBannersOn = liveGiftBannersEnabled,
             onGiftBannersOn = { giftBannersOn = it && !playbackSourceAlreadyBurned },
             hasGiftBanners = hasGiftBanners && !playbackSourceAlreadyBurned,
             superChatOn = liveSuperChatEnabled,
-            onSuperChatOn = { superChatOn = it && !playbackSourceAlreadyBurned },
+            onSuperChatOn = { enabled ->
+                if (!enabled) finishSuperChatAdjust(commit = true)
+                superChatOn = enabled && !playbackSourceAlreadyBurned
+            },
             hasSuperChat = hasSuperChat && !playbackSourceAlreadyBurned,
             filteredDanmakuCount = danmaku.size,
             rawDanmakuCount = rawDanmaku.size,

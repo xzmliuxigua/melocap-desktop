@@ -739,8 +739,13 @@ private fun OverlayInspectorTab(
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(tr("弹幕样式与过滤"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                    val scScaleSummary = if (cleanDanmakuStyle.hasCustomSuperChatScale) {
+                        " · SC ${(cleanDanmakuStyle.effectiveSuperChatScale * 100f).roundToInt()}%"
+                    } else {
+                        ""
+                    }
                     Text(
-                        text = tr("字号 {0}% · 过滤 {1} 项", (cleanDanmakuStyle.fontScale * 100f).roundToInt(), filterCount),
+                        text = tr("字号 {0}% · 过滤 {1} 项", (cleanDanmakuStyle.fontScale * 100f).roundToInt(), filterCount) + scScaleSummary,
                         color = EditorColors.TextSecondary,
                         fontSize = 12.sp,
                         style = TabularNumberStyle,

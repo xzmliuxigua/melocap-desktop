@@ -1163,5 +1163,16 @@
   "官方登录页加载失败（{0}），请检查网络后重试。": "Offizielle Anmeldeseite konnte nicht geladen werden ({0}). Netzwerk prüfen und erneut versuchen.",
   "官方登录页加载失败，请检查网络后重试。": "Offizielle Anmeldeseite konnte nicht geladen werden. Netzwerk prüfen und erneut versuchen.",
   "独立登录窗口异常中断：{0}": "Isoliertes Anmeldefenster unerwartet unterbrochen: {0}",
-  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "Isoliertes Anmeldefenster wurde unterbrochen. Bitte erneut versuchen oder Cookie manuell einfügen."
+  "独立登录窗口异常中断，请重试或改用手动粘贴 Cookie。": "Isoliertes Anmeldefenster wurde unterbrochen. Bitte erneut versuchen oder Cookie manuell einfügen.",
+  "点选预设可 0px 贴合四角，也可直接在上方预览框拖动 SC 或拽角缩放": "Voreinstellung für 0px-Ecken wählen oder SC oben direkt ziehen & skalieren",
+  "拖 SC 贴边、拽四角调大小（SC {0}% · X {1}% Y {2}% · {3}）": "SC an den Rand ziehen, Ecken skalieren (SC {0}% · X {1}% Y {2}% · {3})",
+  "传统滚动预览（字号 {0}% · 区域 {1}）": "Scroll-Vorschau (Größe {0}% · Bereich {1})",
+  "666666 终于等到了": "Endlich geht es los!",
+  "哈哈哈哈哈前排围观": "Hahaha erste Reihe hier",
+  "这波操作太帅了！": "Was für ein starker Spielzug!",
+  "调整聊天流": "Chat anpassen",
+  "传统横向滚动弹幕（画幅上方轨道，SC 可在下方预览框自由贴边与缩放）": "Klassisches Scroll-Danmaku (SC unten in der Vorschau frei an den Rand ziehen und skalieren)",
+  "调整 SC": "SC anpassen",
+  "开启后可独立调整 SC 大小与四边贴边位置，同步作用于预览与硬压制": "Einschalten für eigene SC-Größe und randbündige Position in Vorschau & Export",
+  "右侧悬浮聊天流（礼物/上舰融入右侧，SC 可自由贴边；外部 .ass 字幕仍保持传统滚动）": "Schwebender Chat rechts (Geschenke integriert; SC frei randbündig; externes .ass bleibt laufend)"
 }

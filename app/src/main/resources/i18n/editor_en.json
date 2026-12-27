@@ -547,5 +547,7 @@
   "完成 SC": "Done SC",
   "SC 位置": "SC Pos",
   "已保存 SC 位置": "Super Chat position saved",
-  "SC 位置已保存": "Super Chat position saved"
+  "SC 位置已保存": "Super Chat position saved",
+  "开启后可调独立大小与贴边位置，与成片硬压制同比例": "Turn on to set independent size and edge-snapped position, matched 1:1 on export",
+  "SC 位置与大小已保存": "SC position and size saved"
 }

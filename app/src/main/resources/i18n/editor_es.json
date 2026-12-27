@@ -547,5 +547,7 @@
   "完成 SC": "Listo SC",
   "SC 位置": "Pos. SC",
   "已保存 SC 位置": "Posición de SC guardada",
-  "SC 位置已保存": "Posición de SC guardada"
+  "SC 位置已保存": "Posición de SC guardada",
+  "开启后可调独立大小与贴边位置，与成片硬压制同比例": "Activa para ajustar tamaño propio y pegar a los bordes, igual 1:1 al exportar",
+  "SC 位置与大小已保存": "Posición y tamaño de SC guardados"
 }

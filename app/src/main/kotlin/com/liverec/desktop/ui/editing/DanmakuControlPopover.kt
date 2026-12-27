@@ -1009,56 +1009,113 @@ private fun DanmakuStyleSection(
     )
     PopoverSwitchRow(
         title = tr("SC 醒目留言"),
-        subtitle = tr("分层卡片，支持自由调整位置，与成片硬压制同比例"),
+        subtitle = tr("开启后可调独立大小与贴边位置，与成片硬压制同比例"),
         checked = style.showSuperChat,
         onCheckedChange = { onStyleChange(style.copy(showSuperChat = it)) },
     )
-    val activeScCorner = style.matchedSuperChatCorner()
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(tr("醒目留言 SC 位置"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            Text(
-                text = activeScCorner?.let { I18nCatalog.tr(language, it.label) } ?: tr("自定义"),
-                color = EditorColors.Accent,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-            )
+    if (style.showSuperChat) {
+        val scScale = style.effectiveSuperChatScale
+        val scScalePct = (scScale * 100f).roundToInt()
+        val scScaleReadout = if (style.hasCustomSuperChatScale) {
+            tr("{0}% · 独立", scScalePct)
+        } else {
+            tr("{0}% · 跟随弹幕", scScalePct)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            SuperChatCornerPreset.entries.forEach { corner ->
-                PopoverOptionChip(
-                    label = I18nCatalog.tr(language, corner.label),
-                    selected = activeScCorner == corner,
-                    onClick = { onStyleChange(style.withSuperChatCorner(corner)) },
-                    modifier = Modifier.testTag("editor-sc-corner-${corner.id}"),
-                )
-            }
-        }
-        if (onStartSuperChatAdjust != null || style.hasCustomSuperChatPosition) {
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (onStartSuperChatAdjust != null) {
+                Text(tr("SC 大小"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = scScaleReadout,
+                    color = EditorColors.Accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TabularNumberStyle,
+                )
+            }
+            Slider(
+                value = scScale,
+                onValueChange = { raw ->
+                    val snapped = ((raw * 20f).roundToInt() / 20f)
+                        .coerceIn(DanmakuStyleConfig.MIN_SC_SCALE, DanmakuStyleConfig.MAX_SC_SCALE)
+                    onStyleChange(style.copy(superChatScale = snapped))
+                },
+                valueRange = DanmakuStyleConfig.MIN_SC_SCALE..DanmakuStyleConfig.MAX_SC_SCALE,
+                colors = sliderColors,
+                modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-sc-scale-slider"),
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%").forEach { (preset, label) ->
                     PopoverOptionChip(
-                        label = tr("拖拽画面调 SC 位置"),
-                        selected = true,
-                        onClick = onStartSuperChatAdjust,
-                        modifier = Modifier.weight(1f).testTag("editor-sc-adjust-btn"),
+                        label = label,
+                        selected = style.hasCustomSuperChatScale && abs(scScale - preset) < 0.025f,
+                        onClick = { onStyleChange(style.copy(superChatScale = preset)) },
+                        modifier = Modifier.testTag("editor-sc-scale-preset-$label"),
                     )
                 }
-                if (style.hasCustomSuperChatPosition) {
+                if (style.hasCustomSuperChatScale) {
                     PopoverOptionChip(
-                        label = tr("复位"),
+                        label = tr("跟随弹幕"),
                         selected = false,
-                        onClick = { onStyleChange(style.resetSuperChatPosition()) },
-                        modifier = Modifier.testTag("editor-sc-reset-pos"),
+                        onClick = { onStyleChange(style.copy(superChatScale = null)) },
+                        modifier = Modifier.testTag("editor-sc-scale-follow"),
                     )
+                }
+            }
+        }
+
+        val activeScCorner = style.matchedSuperChatCorner()
+        val scPosReadout = activeScCorner?.let { I18nCatalog.tr(language, it.label) }
+            ?: if (style.hasCustomSuperChatPosition) tr("自定义") else tr("默认左下")
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(tr("SC 位置"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    text = scPosReadout,
+                    color = EditorColors.Accent,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                SuperChatCornerPreset.entries.forEach { corner ->
+                    PopoverOptionChip(
+                        label = I18nCatalog.tr(language, corner.label),
+                        selected = activeScCorner == corner,
+                        onClick = { onStyleChange(style.withSuperChatCorner(corner)) },
+                        modifier = Modifier.testTag("editor-sc-corner-${corner.id}"),
+                    )
+                }
+            }
+            if (onStartSuperChatAdjust != null || style.hasCustomSuperChatLayout) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onStartSuperChatAdjust != null) {
+                        PopoverOptionChip(
+                            label = tr("拖拽画面调大小与位置"),
+                            selected = true,
+                            onClick = onStartSuperChatAdjust,
+                            modifier = Modifier.weight(1f).testTag("editor-sc-adjust-btn"),
+                        )
+                    }
+                    if (style.hasCustomSuperChatLayout) {
+                        PopoverOptionChip(
+                            label = tr("复位 SC"),
+                            selected = false,
+                            onClick = { onStyleChange(style.resetSuperChatLayout()) },
+                            modifier = Modifier.testTag("editor-sc-reset-pos"),
+                        )
+                    }
                 }
             }
         }

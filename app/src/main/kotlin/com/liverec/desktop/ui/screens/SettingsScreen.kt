@@ -46,6 +46,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -2273,6 +2274,7 @@ internal fun DanmakuSettingsTab(
 
         // 弹幕显示形式（传统滚动 / 右侧聊天流）
         val isChatMode = safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+        var advancedChatExpanded by remember { mutableStateOf(false) }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2282,9 +2284,9 @@ internal fun DanmakuSettingsTab(
                 Text(tr("弹幕显示形式"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
                     text = if (isChatMode) {
-                        tr("右侧悬浮聊天流（礼物/上舰融入右侧，SC 保留左下角；外部 .ass 字幕仍保持传统滚动）")
+                        tr("右侧悬浮聊天流（礼物/上舰融入右侧，SC 可自由贴边；外部 .ass 字幕仍保持传统滚动）")
                     } else {
-                        tr("传统横向滚动弹幕（画幅上方轨道）")
+                        tr("传统横向滚动弹幕（画幅上方轨道，SC 可在下方预览框自由贴边与缩放）")
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
@@ -2309,161 +2311,242 @@ internal fun DanmakuSettingsTab(
             }
         }
 
-        if (isChatMode) {
-            HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+        // 16:9 实时效果与拖拽预览舞台（传统滚动与右侧聊天流均可用，支持直接拖 SC 贴边与拽四角缩放）
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-            var previewDraftStyle by remember(safeStyle) { mutableStateOf(safeStyle) }
-            var previewBrightScene by remember { mutableStateOf(false) }
-            var previewPlayheadMs by remember { mutableStateOf(3_600L) }
-            var lastReplayedAnim by remember { mutableStateOf(safeStyle.effectiveChatEnterAnim) }
-            var advancedChatExpanded by remember { mutableStateOf(false) }
+        var previewDraftStyle by remember(safeStyle) { mutableStateOf(safeStyle) }
+        var previewBrightScene by remember { mutableStateOf(false) }
+        var previewPlayheadMs by remember { mutableStateOf(3_600L) }
+        var lastReplayedAnim by remember { mutableStateOf(safeStyle.effectiveChatEnterAnim) }
+        var previewTargetSc by remember { mutableStateOf(false) }
+        var stageSizePx by remember { mutableStateOf(androidx.compose.ui.unit.IntSize(560, 315)) }
 
-            // 切换出场动效时，在 16:9 预览舞台回放一次末条入场动画（空闲零开销）
-            LaunchedEffect(previewDraftStyle.effectiveChatEnterAnim) {
-                val anim = previewDraftStyle.effectiveChatEnterAnim
-                if (anim == lastReplayedAnim) return@LaunchedEffect
-                lastReplayedAnim = anim
-                val animDuration = DanmakuChatLayout.enterAnimMillisFor(anim)
-                if (animDuration <= 0L) {
+        LaunchedEffect(previewDraftStyle.showSuperChat) {
+            if (!previewDraftStyle.showSuperChat && previewTargetSc) {
+                previewTargetSc = false
+            }
+        }
+
+        val effectiveAdjustSc = if (isChatMode) {
+            previewTargetSc && previewDraftStyle.showSuperChat
+        } else {
+            previewDraftStyle.showSuperChat
+        }
+
+        // 切换出场动效时，在 16:9 预览舞台回放一次末条入场动画（空闲零开销）
+        LaunchedEffect(previewDraftStyle.effectiveChatEnterAnim, isChatMode) {
+            if (!isChatMode) return@LaunchedEffect
+            val anim = previewDraftStyle.effectiveChatEnterAnim
+            if (anim == lastReplayedAnim) return@LaunchedEffect
+            lastReplayedAnim = anim
+            val animDuration = DanmakuChatLayout.enterAnimMillisFor(anim)
+            if (animDuration <= 0L) {
+                previewPlayheadMs = 3_600L
+                return@LaunchedEffect
+            }
+            val startPlayhead = 3_100L
+            val totalSweepMs = animDuration + 80L
+            val startNanos = withFrameNanos { it }
+            while (true) {
+                val elapsedMs = (withFrameNanos { it } - startNanos) / 1_000_000L
+                if (elapsedMs >= totalSweepMs) {
                     previewPlayheadMs = 3_600L
-                    return@LaunchedEffect
+                    break
                 }
-                val startPlayhead = 3_100L
-                val totalSweepMs = animDuration + 80L
-                val startNanos = withFrameNanos { it }
-                while (true) {
-                    val elapsedMs = (withFrameNanos { it } - startNanos) / 1_000_000L
-                    if (elapsedMs >= totalSweepMs) {
-                        previewPlayheadMs = 3_600L
-                        break
-                    }
-                    previewPlayheadMs = startPlayhead + elapsedMs
-                }
+                previewPlayheadMs = startPlayhead + elapsedMs
             }
+        }
 
-            val draftWidthPct = (previewDraftStyle.chatWidthRatio * 100f).roundToInt()
-            val draftHeightPct = (previewDraftStyle.areaRatio * 100f).roundToInt()
-            val posSummary = if (previewDraftStyle.hasCustomChatPosition) {
-                val previewMetrics = DanmakuChatLayout.metricsFor(0f, 0f, 1600f, 900f, previewDraftStyle)
-                val xPct = ((previewMetrics.panelLeft / 1600f) * 100f).roundToInt().coerceIn(0, 100)
-                val yPct = ((previewMetrics.panelTop / 900f) * 100f).roundToInt().coerceIn(0, 100)
-                tr("自定义 X {0}% · Y {1}%", xPct, yPct)
-            } else {
-                tr("默认右下")
-            }
-            val canResetChatLayout = previewDraftStyle.hasCustomChatPosition ||
-                abs(previewDraftStyle.chatWidthRatio - DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO) > 0.005f ||
-                abs(previewDraftStyle.areaRatio - DanmakuStyleConfig.DEFAULT_AREA_RATIO) > 0.005f
+        val draftWidthPct = (previewDraftStyle.chatWidthRatio * 100f).roundToInt()
+        val draftHeightPct = (previewDraftStyle.areaRatio * 100f).roundToInt()
+        val posSummary = if (previewDraftStyle.hasCustomChatPosition) {
+            val previewMetrics = DanmakuChatLayout.metricsFor(0f, 0f, 1600f, 900f, previewDraftStyle)
+            val xPct = ((previewMetrics.panelLeft / 1600f) * 100f).roundToInt().coerceIn(0, 100)
+            val yPct = ((previewMetrics.panelTop / 900f) * 100f).roundToInt().coerceIn(0, 100)
+            tr("自定义 X {0}% · Y {1}%", xPct, yPct)
+        } else {
+            tr("默认右下")
+        }
+        val stageWf = stageSizePx.width.coerceAtLeast(1).toFloat()
+        val stageHf = stageSizePx.height.coerceAtLeast(1).toFloat()
+        val scPreviewMetrics = remember(previewDraftStyle, stageSizePx) {
+            DanmakuLayout.superChatMetricsFor(stageWf, stageHf, previewDraftStyle)
+        }
+        val scScalePctDraft = (previewDraftStyle.effectiveSuperChatScale * 100f).roundToInt()
+        val scMaxX = (stageWf - scPreviewMetrics.cardWidth).coerceAtLeast(0f)
+        val scXPct = if (scMaxX > 0.5f) {
+            ((scPreviewMetrics.xLeft / scMaxX) * 100f).roundToInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+        val scYPct = if (scPreviewMetrics.stackDownwards) {
+            if (scPreviewMetrics.yTopStart <= 0.5f) 0 else ((scPreviewMetrics.yTopStart / stageHf) * 100f).roundToInt().coerceIn(0, 100)
+        } else {
+            if (scPreviewMetrics.yBottomStart >= stageHf - 0.5f) 100 else ((scPreviewMetrics.yBottomStart / stageHf) * 100f).roundToInt().coerceIn(0, 100)
+        }
+        val scDirLabel = if (scPreviewMetrics.stackDownwards) tr("向下") else tr("向上")
+        val canResetChatLayout = previewDraftStyle.hasCustomChatPosition ||
+            abs(previewDraftStyle.chatWidthRatio - DanmakuStyleConfig.DEFAULT_CHAT_WIDTH_RATIO) > 0.005f ||
+            abs(previewDraftStyle.areaRatio - DanmakuStyleConfig.DEFAULT_AREA_RATIO) > 0.005f
+        val canResetPreview = if (effectiveAdjustSc) previewDraftStyle.hasCustomSuperChatLayout else canResetChatLayout
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f).padding(end = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(tr("效果与位置预览"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Text(
-                            text = tr(
+                    Text(tr("效果与位置预览"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = when {
+                            effectiveAdjustSc -> tr(
+                                "拖 SC 贴边、拽四角调大小（SC {0}% · X {1}% Y {2}% · {3}）",
+                                scScalePctDraft,
+                                scXPct,
+                                scYPct,
+                                scDirLabel,
+                            )
+                            isChatMode -> tr(
                                 "拖框挪位置、拽边角调大小（{0} · 宽 {1}% · 高 {2}% · {3}）",
                                 tr(previewDraftStyle.chatStyle.label),
                                 draftWidthPct,
                                 draftHeightPct,
                                 posSummary,
-                            ),
-                            style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
-                            color = AppleColors.LabelSecondary,
+                            )
+                            else -> tr(
+                                "传统滚动预览（字号 {0}% · 区域 {1}）",
+                                (previewDraftStyle.fontScale * 100f).roundToInt(),
+                                formatDanmakuAreaReadout(previewDraftStyle.areaRatio, language),
+                            )
+                        },
+                        style = MaterialTheme.typography.bodySmall.merge(TabularNumberStyle),
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (isChatMode && previewDraftStyle.showSuperChat) {
+                        DesktopFilterPill(
+                            selected = !effectiveAdjustSc,
+                            onClick = { previewTargetSc = false },
+                            label = tr("调整聊天流"),
+                            modifier = Modifier.testTag("settings-preview-target-chat"),
+                        )
+                        DesktopFilterPill(
+                            selected = effectiveAdjustSc,
+                            onClick = { previewTargetSc = true },
+                            label = tr("调整 SC"),
+                            modifier = Modifier.testTag("settings-preview-target-sc"),
                         )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        DesktopFilterPill(
-                            selected = !previewBrightScene,
-                            onClick = { previewBrightScene = false },
-                            label = tr("暗景"),
-                            modifier = Modifier.testTag("settings-danmaku-chat-preview-dark"),
-                        )
-                        DesktopFilterPill(
-                            selected = previewBrightScene,
-                            onClick = { previewBrightScene = true },
-                            label = tr("亮景"),
-                            modifier = Modifier.testTag("settings-danmaku-chat-preview-light"),
-                        )
+                    DesktopFilterPill(
+                        selected = !previewBrightScene,
+                        onClick = { previewBrightScene = false },
+                        label = tr("暗景"),
+                        modifier = Modifier.testTag("settings-danmaku-chat-preview-dark"),
+                    )
+                    DesktopFilterPill(
+                        selected = previewBrightScene,
+                        onClick = { previewBrightScene = true },
+                        label = tr("亮景"),
+                        modifier = Modifier.testTag("settings-danmaku-chat-preview-light"),
+                    )
+                    if (isChatMode || effectiveAdjustSc) {
                         DesktopSecondaryButton(
                             onClick = {
-                                val reset = previewDraftStyle.resetChatLayout()
+                                val reset = if (effectiveAdjustSc) {
+                                    previewDraftStyle.resetSuperChatLayout()
+                                } else {
+                                    previewDraftStyle.resetChatLayout()
+                                }
                                 previewDraftStyle = reset
                                 updateStyle(reset)
                             },
-                            enabled = canResetChatLayout,
+                            enabled = canResetPreview,
                             modifier = Modifier.testTag("settings-danmaku-chat-reset-layout"),
                         ) {
-                            Text(tr("复位位置"))
+                            Text(if (effectiveAdjustSc) tr("复位 SC") else tr("复位位置"))
                         }
                     }
-                }
-
-                val stageBrush = remember(previewBrightScene) {
-                    if (previewBrightScene) {
-                        androidx.compose.ui.graphics.Brush.linearGradient(
-                            colors = listOf(Color(0xFFCFDCE8), Color(0xFFE9EFF5), Color(0xFFD8E4D8)),
-                        )
-                    } else {
-                        androidx.compose.ui.graphics.Brush.linearGradient(
-                            colors = listOf(Color(0xFF0E131C), Color(0xFF1A2232), Color(0xFF141B24)),
-                        )
-                    }
-                }
-                val latestUpdateStyle by rememberUpdatedState(updateStyle)
-                val previewPlayheadProvider = remember { { previewPlayheadMs } }
-                val onPreviewChatStyle = remember(safeStyle) { { next: DanmakuStyleConfig -> previewDraftStyle = next.sanitized() } }
-                val onCommitChatStyle = remember(safeStyle) {
-                    { next: DanmakuStyleConfig ->
-                        val clean = next.sanitized()
-                        previewDraftStyle = clean
-                        latestUpdateStyle(clean)
-                    }
-                }
-                val onResetChatStyle = remember(safeStyle) {
-                    {
-                        val reset = previewDraftStyle.resetChatLayout()
-                        previewDraftStyle = reset
-                        latestUpdateStyle(reset)
-                    }
-                }
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 560.dp)
-                        .aspectRatio(16f / 9f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(stageBrush)
-                        .border(1.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
-                        .drawBehind {
-                            val gridColor = if (previewBrightScene) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f)
-                            drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokeWidth = 1f)
-                            drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokeWidth = 1f)
-                            drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokeWidth = 1f)
-                            drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokeWidth = 1f)
-                        }
-                        .testTag("settings-danmaku-chat-preview-stage"),
-                ) {
-                    val stageW = constraints.maxWidth
-                    val stageH = constraints.maxHeight
-                    DanmakuChatPreviewStageContent(
-                        stageWidthPx = stageW,
-                        stageHeightPx = stageH,
-                        playheadMsProvider = previewPlayheadProvider,
-                        style = previewDraftStyle,
-                        onStylePreview = onPreviewChatStyle,
-                        onStyleCommit = onCommitChatStyle,
-                        onReset = onResetChatStyle,
-                    )
                 }
             }
 
+            val stageBrush = remember(previewBrightScene) {
+                if (previewBrightScene) {
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        colors = listOf(Color(0xFFCFDCE8), Color(0xFFE9EFF5), Color(0xFFD8E4D8)),
+                    )
+                } else {
+                    androidx.compose.ui.graphics.Brush.linearGradient(
+                        colors = listOf(Color(0xFF0E131C), Color(0xFF1A2232), Color(0xFF141B24)),
+                    )
+                }
+            }
+            val latestUpdateStyle by rememberUpdatedState(updateStyle)
+            val previewPlayheadProvider = remember { { previewPlayheadMs } }
+            val onPreviewDraftStyle: (DanmakuStyleConfig) -> Unit = { next ->
+                previewDraftStyle = next.sanitized()
+            }
+            val onCommitDraftStyle: (DanmakuStyleConfig) -> Unit = { next ->
+                val clean = next.sanitized()
+                previewDraftStyle = clean
+                latestUpdateStyle(clean)
+            }
+            val onResetChatStyle: () -> Unit = {
+                val reset = previewDraftStyle.resetChatLayout()
+                previewDraftStyle = reset
+                latestUpdateStyle(reset)
+            }
+            val onResetScStyle: () -> Unit = {
+                val reset = previewDraftStyle.resetSuperChatLayout()
+                previewDraftStyle = reset
+                latestUpdateStyle(reset)
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(stageBrush)
+                    .border(1.dp, AppleColors.HairlineBorder, RoundedCornerShape(10.dp))
+                    .drawBehind {
+                        val gridColor = if (previewBrightScene) Color.Black.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.06f)
+                        drawLine(gridColor, Offset(size.width / 3f, 0f), Offset(size.width / 3f, size.height), strokeWidth = 1f)
+                        drawLine(gridColor, Offset(size.width * 2f / 3f, 0f), Offset(size.width * 2f / 3f, size.height), strokeWidth = 1f)
+                        drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokeWidth = 1f)
+                        drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokeWidth = 1f)
+                    }
+                    .testTag("settings-danmaku-chat-preview-stage"),
+            ) {
+                val stageW = constraints.maxWidth
+                val stageH = constraints.maxHeight
+                LaunchedEffect(stageW, stageH) {
+                    if (stageW > 1 && stageH > 1 && (stageSizePx.width != stageW || stageSizePx.height != stageH)) {
+                        stageSizePx = androidx.compose.ui.unit.IntSize(stageW, stageH)
+                    }
+                }
+                DanmakuChatPreviewStageContent(
+                    stageWidthPx = stageW,
+                    stageHeightPx = stageH,
+                    playheadMsProvider = previewPlayheadProvider,
+                    style = previewDraftStyle,
+                    adjustingSuperChat = effectiveAdjustSc,
+                    onStylePreview = onPreviewDraftStyle,
+                    onStyleCommit = onCommitDraftStyle,
+                    onResetChat = onResetChatStyle,
+                    onResetSuperChat = onResetScStyle,
+                )
+            }
+        }
+
+        if (isChatMode) {
             HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
             // 外观风格 + 排版方式（单行精简）
@@ -3062,53 +3145,111 @@ internal fun DanmakuSettingsTab(
             Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(tr("显示醒目留言（SC 悬浮卡）"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(
-                    tr("同步控制分层 SC 卡片在预览与压制画面中的显示及位置"),
+                    tr("开启后可独立调整 SC 大小与四边贴边位置，同步作用于预览与硬压制"),
                     style = MaterialTheme.typography.bodySmall,
                     color = AppleColors.LabelSecondary,
                 )
             }
-            DesktopSwitch(
-                checked = safeStyle.showSuperChat,
-                onCheckedChange = { updateStyle(safeStyle.copy(showSuperChat = it)) },
-                modifier = Modifier.testTag("settings-danmaku-show-sc"),
-            )
-        }
-
-        val activeScCorner = safeStyle.matchedSuperChatCorner()
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(tr("醒目留言 SC 默认位置"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                    Text(
-                        tr("可选择画幅四角预设，或在播放器 / 剪辑预览画面中自由拖动调整"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AppleColors.LabelSecondary,
-                    )
-                }
-                if (safeStyle.hasCustomSuperChatPosition) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (safeStyle.showSuperChat && safeStyle.hasCustomSuperChatLayout) {
                     DesktopSecondaryButton(
-                        onClick = { updateStyle(safeStyle.resetSuperChatPosition()) },
+                        onClick = { updateStyle(safeStyle.resetSuperChatLayout()) },
                         modifier = Modifier.testTag("settings-sc-pos-reset"),
                     ) {
                         Text(tr("恢复默认"))
                     }
                 }
+                DesktopSwitch(
+                    checked = safeStyle.showSuperChat,
+                    onCheckedChange = { updateStyle(safeStyle.copy(showSuperChat = it)) },
+                    modifier = Modifier.testTag("settings-danmaku-show-sc"),
+                )
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                com.liverec.desktop.data.SuperChatCornerPreset.entries.forEach { corner ->
-                    DesktopFilterPill(
-                        label = I18nCatalog.tr(language, corner.label),
-                        selected = activeScCorner == corner,
-                        onClick = { updateStyle(safeStyle.withSuperChatCorner(corner)) },
-                        modifier = Modifier.testTag("settings-sc-corner-${corner.id}"),
+        }
+
+        if (safeStyle.showSuperChat) {
+            val scScale = safeStyle.effectiveSuperChatScale
+            val scScalePct = (scScale * 100f).roundToInt()
+            val scScaleReadout = if (safeStyle.hasCustomSuperChatScale) {
+                tr("{0}% · 独立", scScalePct)
+            } else {
+                tr("{0}% · 跟随弹幕", scScalePct)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr("SC 大小"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        text = scScaleReadout,
+                        style = MaterialTheme.typography.bodyMedium.merge(TabularNumberStyle),
+                        fontWeight = FontWeight.SemiBold,
+                        color = AppleColors.Accent,
                     )
+                }
+                SettingsDanmakuSlider(
+                    value = scScale,
+                    valueRange = DanmakuStyleConfig.MIN_SC_SCALE..DanmakuStyleConfig.MAX_SC_SCALE,
+                    onValueChange = { raw ->
+                        val stepped = ((raw * 20f).roundToInt() / 20f)
+                            .coerceIn(DanmakuStyleConfig.MIN_SC_SCALE, DanmakuStyleConfig.MAX_SC_SCALE)
+                        updateStyle(safeStyle.copy(superChatScale = stepped))
+                    },
+                    modifier = Modifier.testTag("settings-sc-scale-slider"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%").forEach { (preset, label) ->
+                        DesktopFilterPill(
+                            selected = safeStyle.hasCustomSuperChatScale && abs(scScale - preset) < 0.025f,
+                            onClick = { updateStyle(safeStyle.copy(superChatScale = preset)) },
+                            label = label,
+                            modifier = Modifier.testTag("settings-sc-scale-preset-$label"),
+                        )
+                    }
+                    if (safeStyle.hasCustomSuperChatScale) {
+                        DesktopFilterPill(
+                            selected = false,
+                            onClick = { updateStyle(safeStyle.copy(superChatScale = null)) },
+                            label = tr("跟随弹幕"),
+                            modifier = Modifier.testTag("settings-sc-scale-follow"),
+                        )
+                    }
+                }
+            }
+
+            val activeScCorner = safeStyle.matchedSuperChatCorner()
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(tr("醒目留言 SC 默认位置"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                        Text(
+                            tr("点选预设可 0px 贴合四角，也可直接在上方预览框拖动 SC 或拽角缩放"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    com.liverec.desktop.data.SuperChatCornerPreset.entries.forEach { corner ->
+                        DesktopFilterPill(
+                            label = I18nCatalog.tr(language, corner.label),
+                            selected = activeScCorner == corner,
+                            onClick = { updateStyle(safeStyle.withSuperChatCorner(corner)) },
+                            modifier = Modifier.testTag("settings-sc-corner-${corner.id}"),
+                        )
+                    }
                 }
             }
         }
@@ -4633,32 +4774,125 @@ private fun DanmakuChatPreviewStageContent(
     stageHeightPx: Int,
     playheadMsProvider: () -> Long,
     style: DanmakuStyleConfig,
+    adjustingSuperChat: Boolean,
     onStylePreview: (DanmakuStyleConfig) -> Unit,
     onStyleCommit: (DanmakuStyleConfig) -> Unit,
-    onReset: () -> Unit,
+    onResetChat: () -> Unit,
+    onResetSuperChat: () -> Unit,
 ) {
     val wPx = stageWidthPx.toFloat()
     val hPx = stageHeightPx.toFloat()
     if (wPx <= 1f || hPx <= 1f) return
+    val isChatMode = style.displayMode == DanmakuDisplayMode.CHAT_STREAM
     val stageRect = remember(stageWidthPx, stageHeightPx) {
         androidx.compose.ui.geometry.Rect(0f, 0f, wPx, hPx)
     }
-    com.liverec.desktop.ui.components.DanmakuChatOverlay(
-        items = emptyList(),
-        playheadMsProvider = playheadMsProvider,
-        viewportRect = stageRect,
-        style = style,
-        showSampleWhenEmpty = true,
-    )
-    com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay(
-        viewportRect = stageRect,
-        style = style,
-        onStylePreview = onStylePreview,
-        onStyleCommit = onStyleCommit,
-        onReset = onReset,
-        showToolbar = false,
-        compact = true,
-    )
+    val density = androidx.compose.ui.platform.LocalDensity.current
+
+    if (isChatMode) {
+        com.liverec.desktop.ui.components.DanmakuChatOverlay(
+            items = emptyList(),
+            playheadMsProvider = playheadMsProvider,
+            viewportRect = stageRect,
+            style = style,
+            showSampleWhenEmpty = true,
+        )
+    } else if (style.showNormal) {
+        val sampleFontPx = DanmakuLayout.fontSizeFor(hPx, style.fontScale)
+        val sampleFontSp = with(density) { sampleFontPx.toSp() }
+        val laneH = sampleFontPx * DanmakuLayout.LANE_SPACING
+        val maxY = (hPx * style.areaRatio - sampleFontPx).coerceAtLeast(0f)
+        val cues = listOf(
+            Triple(tr("这波操作太帅了！"), 0.14f, 0.06f),
+            Triple(tr("666666 终于等到了"), 0.48f, 0.24f),
+            Triple(tr("哈哈哈哈哈前排围观"), 0.26f, 0.46f),
+        )
+        cues.forEachIndexed { idx, (label, xRatio, yRatio) ->
+            val yPx = (DanmakuLayout.topMarginFor(sampleFontPx) + idx * laneH).coerceAtMost(maxY)
+            if (yRatio <= style.areaRatio + 0.05f || idx == 0) {
+                Text(
+                    text = label,
+                    color = Color.White.copy(alpha = style.opacity),
+                    fontSize = sampleFontSp,
+                    fontWeight = FontWeight.Medium,
+                    style = androidx.compose.ui.text.TextStyle(
+                        shadow = androidx.compose.ui.graphics.Shadow(
+                            color = Color.Black.copy(alpha = (0.85f * style.opacity).coerceIn(0f, 1f)),
+                            offset = Offset(1f, 1f),
+                            blurRadius = 3f,
+                        ),
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier
+                        .offset {
+                            androidx.compose.ui.unit.IntOffset(
+                                (wPx * xRatio).roundToInt(),
+                                yPx.roundToInt(),
+                            )
+                        },
+                )
+            }
+        }
+    }
+
+    if (style.showSuperChat) {
+        val sampleUser = tr("示例观众")
+        val sampleText = tr("拖动即可调整醒目留言 SC 显示位置")
+        val sampleItems = remember(sampleUser, sampleText) {
+            com.liverec.desktop.ui.player.samplePreviewSuperChats(sampleUser, sampleText)
+        }
+        val scMetrics = remember(stageWidthPx, stageHeightPx, style) {
+            DanmakuLayout.superChatMetricsFor(wPx, hPx, style)
+        }
+        val cardWidthPx = scMetrics.cardWidth.roundToInt().coerceAtLeast(1)
+        val maxOffsetX = (stageWidthPx - cardWidthPx).coerceAtLeast(0)
+        val offsetX = scMetrics.xLeft.roundToInt().coerceIn(0, maxOffsetX)
+        var stackHeightPx by remember { mutableIntStateOf(0) }
+        Box(modifier = Modifier.fillMaxSize()) {
+            val maxStackOffsetY = (stageHeightPx - stackHeightPx).coerceAtLeast(0)
+            val stackModifier = if (scMetrics.stackDownwards) {
+                val offsetY = scMetrics.topMargin.roundToInt().coerceIn(0, maxStackOffsetY)
+                Modifier
+                    .align(Alignment.TopStart)
+                    .onSizeChanged { stackHeightPx = it.height }
+                    .offset { androidx.compose.ui.unit.IntOffset(offsetX, offsetY) }
+            } else {
+                val bottomOffset = scMetrics.bottomMargin.roundToInt().coerceIn(0, maxStackOffsetY)
+                Modifier
+                    .align(Alignment.BottomStart)
+                    .onSizeChanged { stackHeightPx = it.height }
+                    .offset { androidx.compose.ui.unit.IntOffset(offsetX, -bottomOffset) }
+            }
+            com.liverec.desktop.ui.player.WebSuperChatStack(
+                activeSCs = sampleItems,
+                metrics = scMetrics,
+                opacity = style.opacity,
+                modifier = stackModifier,
+            )
+        }
+    }
+
+    if (adjustingSuperChat && style.showSuperChat) {
+        com.liverec.desktop.ui.components.SuperChatAdjustOverlay(
+            viewportRect = stageRect,
+            style = style,
+            onStylePreview = onStylePreview,
+            onStyleCommit = onStyleCommit,
+            onReset = onResetSuperChat,
+            showToolbar = false,
+            compact = true,
+        )
+    } else if (isChatMode) {
+        com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay(
+            viewportRect = stageRect,
+            style = style,
+            onStylePreview = onStylePreview,
+            onStyleCommit = onStyleCommit,
+            onReset = onResetChat,
+            showToolbar = false,
+            compact = true,
+        )
+    }
 }
 
 @Composable

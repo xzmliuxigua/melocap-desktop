@@ -208,6 +208,8 @@ fun PlayerAdjustSidebar(
     onDanmakuFilterChange: (DanmakuFilterConfig) -> Unit = {},
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
+    chatAdjusting: Boolean = false,
+    superChatAdjusting: Boolean = false,
     giftBannersOn: Boolean = true,
     onGiftBannersOn: (Boolean) -> Unit = {},
     hasGiftBanners: Boolean = false,
@@ -415,6 +417,8 @@ fun PlayerAdjustSidebar(
                                 onStyleChange = { onDanmakuStyleChange(it.sanitized()) },
                                 onStartChatAdjust = onStartChatAdjust,
                                 onStartSuperChatAdjust = onStartSuperChatAdjust,
+                                chatAdjusting = chatAdjusting,
+                                superChatAdjusting = superChatAdjusting,
                             )
                         }
 
@@ -743,6 +747,8 @@ private fun PlayerDanmakuStyleBody(
     onStyleChange: (DanmakuStyleConfig) -> Unit,
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
+    chatAdjusting: Boolean = false,
+    superChatAdjusting: Boolean = false,
 ) {
     val language = LocalAppLanguage.current
     val cleanStyle = style.sanitized()
@@ -1008,14 +1014,13 @@ private fun PlayerDanmakuStyleBody(
         }
     }
 
-    // ==================== 卡片 2：显示内容（统一开关，零重复）====================
+    // ==================== 卡片 2：显示内容（仅普通弹幕元素；SC 独立成卡）====================
+    val scActive = cleanStyle.showSuperChat && (!hasSuperChat || superChatOn)
+    val toggleSc: (Boolean) -> Unit = { next ->
+        onSuperChatOn(next)
+        onStyleChange(cleanStyle.copy(showSuperChat = next))
+    }
     SidebarSectionCard(title = tr("显示内容")) {
-        val scActive = cleanStyle.showSuperChat && (!hasSuperChat || superChatOn)
-        val toggleSc: () -> Unit = {
-            val next = !scActive
-            onSuperChatOn(next)
-            onStyleChange(cleanStyle.copy(showSuperChat = next))
-        }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1057,12 +1062,6 @@ private fun PlayerDanmakuStyleBody(
                     modifier = Modifier.testTag("player-danmaku-chat-show-gifts"),
                 )
                 SheetChip(
-                    label = tr("醒目留言 SC"),
-                    selected = scActive,
-                    onClick = toggleSc,
-                    modifier = Modifier.testTag("player-danmaku-show-sc"),
-                )
-                SheetChip(
                     label = tr("顶渐隐"),
                     selected = cleanStyle.chatFadeTop,
                     onClick = { onStyleChange(cleanStyle.copy(chatFadeTop = !cleanStyle.chatFadeTop)) },
@@ -1075,17 +1074,11 @@ private fun PlayerDanmakuStyleBody(
                     onClick = { onGiftBannersOn(!giftBannersOn) },
                     modifier = Modifier.testTag("player-danmaku-show-gifts"),
                 )
-                SheetChip(
-                    label = tr("醒目留言 SC"),
-                    selected = scActive,
-                    onClick = toggleSc,
-                    modifier = Modifier.testTag("player-danmaku-show-sc"),
-                )
             }
         }
     }
 
-    // ==================== 卡片 3：位置与区域 ====================
+    // ==================== 卡片 3：位置与区域（仅管理弹幕自身布局）====================
     SidebarSectionCard(title = tr("位置与区域")) {
         if (isChatMode) {
             if (onStartChatAdjust != null) {
@@ -1095,8 +1088,8 @@ private fun PlayerDanmakuStyleBody(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     SheetChip(
-                        label = tr("拖拽画面调位置与大小"),
-                        selected = true,
+                        label = if (chatAdjusting) tr("完成聊天流调整") else tr("拖拽画面调位置与大小"),
+                        selected = chatAdjusting,
                         onClick = onStartChatAdjust,
                         modifier = Modifier.weight(1f).testTag("player-danmaku-chat-adjust-btn"),
                     )
@@ -1128,51 +1121,6 @@ private fun PlayerDanmakuStyleBody(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            val activeScCorner = cleanStyle.matchedSuperChatCorner()
-            SheetSliderHeader(
-                title = tr("醒目留言 SC 位置"),
-                readout = activeScCorner?.let { I18nCatalog.tr(language, it.label) } ?: tr("自定义"),
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                SuperChatCornerPreset.entries.forEach { corner ->
-                    SheetChip(
-                        label = I18nCatalog.tr(language, corner.label),
-                        selected = activeScCorner == corner,
-                        onClick = { onStyleChange(cleanStyle.withSuperChatCorner(corner)) },
-                        modifier = Modifier.testTag("player-sc-corner-${corner.id}"),
-                    )
-                }
-            }
-            if (onStartSuperChatAdjust != null || cleanStyle.hasCustomSuperChatPosition) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (onStartSuperChatAdjust != null) {
-                        SheetChip(
-                            label = tr("拖拽画面调 SC 位置"),
-                            selected = true,
-                            onClick = onStartSuperChatAdjust,
-                            modifier = Modifier.weight(1f).testTag("player-sc-adjust-btn"),
-                        )
-                    }
-                    if (cleanStyle.hasCustomSuperChatPosition) {
-                        SheetChip(
-                            label = tr("复位"),
-                            selected = false,
-                            onClick = { onStyleChange(cleanStyle.resetSuperChatPosition()) },
-                            modifier = Modifier.testTag("player-sc-reset-pos"),
-                        )
-                    }
-                }
-            }
-        }
-
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             SheetSliderHeader(
                 title = if (isChatMode) tr("区域高度") else tr("显示区域"),
@@ -1188,6 +1136,141 @@ private fun PlayerDanmakuStyleBody(
                         selected = abs(cleanStyle.areaRatio - ratio) < 0.025f,
                         onClick = { onStyleChange(cleanStyle.copy(areaRatio = ratio)) },
                         modifier = Modifier.testTag("player-danmaku-area-$label"),
+                    )
+                }
+            }
+        }
+    }
+
+    // ==================== 卡片 4：醒目留言 (SC) 独立可折叠卡片 ====================
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.cardBg)
+            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = tr("醒目留言 (SC)"),
+                    fontFamily = DesktopFontFamily,
+                    color = palette.sectionTitle,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (!scActive) {
+                    Text(
+                        text = tr("已关闭，开启后可调大小与贴边位置"),
+                        fontFamily = DesktopFontFamily,
+                        color = palette.textSecondary,
+                        fontSize = 11.5.sp,
+                        lineHeight = 15.sp,
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (scActive && cleanStyle.hasCustomSuperChatLayout) {
+                    Text(
+                        text = tr("复位 SC"),
+                        fontFamily = DesktopFontFamily,
+                        color = palette.accent,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onStyleChange(cleanStyle.resetSuperChatLayout()) }
+                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .testTag("player-sc-reset-pos"),
+                    )
+                }
+                SheetSwitch(
+                    checked = scActive,
+                    onCheckedChange = toggleSc,
+                    modifier = Modifier.testTag("player-danmaku-show-sc"),
+                )
+            }
+        }
+
+        if (scActive) {
+            val scScale = cleanStyle.effectiveSuperChatScale
+            val scScalePct = (scScale * 100f).roundToInt()
+            val scScaleReadout = if (cleanStyle.hasCustomSuperChatScale) {
+                tr("{0}% · 独立", scScalePct)
+            } else {
+                tr("{0}% · 跟随弹幕", scScalePct)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                SheetSliderHeader(title = tr("SC 大小"), readout = scScaleReadout)
+                SheetSlider(
+                    value = scScale,
+                    valueRange = DanmakuStyleConfig.MIN_SC_SCALE..DanmakuStyleConfig.MAX_SC_SCALE,
+                    onValueChange = { raw ->
+                        val stepped = ((raw * 20f).roundToInt() / 20f)
+                            .coerceIn(DanmakuStyleConfig.MIN_SC_SCALE, DanmakuStyleConfig.MAX_SC_SCALE)
+                        onStyleChange(cleanStyle.copy(superChatScale = stepped))
+                    },
+                    modifier = Modifier.testTag("player-sc-scale-slider"),
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%").forEach { (preset, label) ->
+                        SheetChip(
+                            label = label,
+                            selected = cleanStyle.hasCustomSuperChatScale && abs(scScale - preset) < 0.025f,
+                            onClick = { onStyleChange(cleanStyle.copy(superChatScale = preset)) },
+                            modifier = Modifier.testTag("player-sc-scale-preset-$label"),
+                        )
+                    }
+                    if (cleanStyle.hasCustomSuperChatScale) {
+                        SheetChip(
+                            label = tr("跟随弹幕"),
+                            selected = false,
+                            onClick = { onStyleChange(cleanStyle.copy(superChatScale = null)) },
+                            modifier = Modifier.testTag("player-sc-scale-follow"),
+                        )
+                    }
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val activeScCorner = cleanStyle.matchedSuperChatCorner()
+                val scPosReadout = activeScCorner?.let { I18nCatalog.tr(language, it.label) }
+                    ?: if (cleanStyle.hasCustomSuperChatPosition) tr("自定义") else tr("默认左下")
+                SheetSliderHeader(title = tr("SC 位置"), readout = scPosReadout)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    SuperChatCornerPreset.entries.forEach { corner ->
+                        SheetChip(
+                            label = I18nCatalog.tr(language, corner.label),
+                            selected = activeScCorner == corner,
+                            onClick = { onStyleChange(cleanStyle.withSuperChatCorner(corner)) },
+                            modifier = Modifier.testTag("player-sc-corner-${corner.id}"),
+                        )
+                    }
+                }
+                if (onStartSuperChatAdjust != null) {
+                    SheetChip(
+                        label = if (superChatAdjusting) tr("完成 SC 调整") else tr("拖拽画面调大小与位置"),
+                        selected = superChatAdjusting,
+                        onClick = onStartSuperChatAdjust,
+                        modifier = Modifier.fillMaxWidth().testTag("player-sc-adjust-btn"),
                     )
                 }
             }
