@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.PlaybackAbRepeat
 import com.liverec.desktop.player.PlaybackMirrorMode
@@ -663,13 +664,14 @@ private fun SnifferPreviewClock(state: State<PlayerState>) {
 /** 隔离 30fps 视频帧刷新，避免逐帧重组弹窗控制栏与按钮。 */
 @Composable
 private fun SnifferPreviewVideoLayer(
-    frameFlow: StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ManagedSkiaFrame?>,
     media: MediaInfo,
     modifier: Modifier = Modifier,
 ) {
-    val frame by frameFlow.collectAsState()
+    val frameState = frameFlow.collectAsState()
+    val skiaFrameProvider = remember(frameState) { { frameState.value } }
     PlayerSurface(
-        frame = frame,
+        frame = null,
         media = media,
         positionMillis = 0L,
         danmaku = emptyList(),
@@ -680,6 +682,7 @@ private fun SnifferPreviewVideoLayer(
         nightFilter = PlaybackNightFilter.OFF,
         warmFilter = PlaybackWarmFilter.OFF,
         resizeMode = PlaybackResizeMode.FIT,
+        skiaFrameProvider = skiaFrameProvider,
         modifier = modifier,
     )
 }

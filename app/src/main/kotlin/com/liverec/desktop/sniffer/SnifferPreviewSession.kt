@@ -1,7 +1,7 @@
 package com.liverec.desktop.sniffer
 
-import androidx.compose.ui.graphics.ImageBitmap
 import com.liverec.desktop.monitor.MonitorHost
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.PlaybackController
 import com.liverec.desktop.player.PlaybackPhase
@@ -38,7 +38,7 @@ class SnifferPreviewSession private constructor(
 
     val isUsingLocalFile: Boolean get() = localFile != null
     val state: StateFlow<PlayerState> get() = controller.state
-    val frame: StateFlow<ImageBitmap?> get() = controller.frame
+    val frame: StateFlow<ManagedSkiaFrame?> get() = controller.frame
 
     fun start(autoPlay: Boolean = true) {
         synchronized(lock) {

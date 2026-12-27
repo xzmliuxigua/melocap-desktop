@@ -89,7 +89,10 @@ internal fun MediaInput.decoderInputOptions(location: String, startMillis: Long)
                         addAll(listOf("-headers", headerLines))
                     }
                 }
-                addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"))
+                val isLoopback = lowerLoc.startsWith("http://127.0.0.1:") || lowerLoc.startsWith("http://localhost:")
+                if (!isLoopback) {
+                    addAll(listOf("-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "2"))
+                }
             }
         }
     }

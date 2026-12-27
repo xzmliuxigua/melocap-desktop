@@ -48,7 +48,9 @@ import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.DanmakuArea
 import com.liverec.desktop.player.DanmakuOpacity
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInfo
+import com.liverec.desktop.player.drawManagedSkiaFrame
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.player.PlaybackNightFilter
 import com.liverec.desktop.player.PlaybackResizeMode
@@ -110,6 +112,8 @@ fun PlayerSurface(
     sessionPlatform: PlatformId? = null,
     /** 可选高频视频帧提供器：提供时仅视频 Canvas 在绘制期读取，避免每帧重组 PlayerSurface/DanmakuLayer。 */
     frameProvider: (() -> ImageBitmap?)? = null,
+    /** 可选零双拷贝 Skia 视频帧提供器：优先级高于 [frameProvider]，直绘 nativeCanvas 彻底消除 SkBitmap 拷贝与泄漏。 */
+    skiaFrameProvider: (() -> ManagedSkiaFrame?)? = null,
     /** 可选高频播放进度提供器：提供时仅弹幕 Canvas 在绘制期读取，避免逐帧重组。 */
     positionMillisProvider: (() -> Long)? = null,
     /** 聊天流模式下是否将礼物/大航海直接内联显示（避免与独立右下横幅重影）。 */
@@ -133,11 +137,16 @@ fun PlayerSurface(
         val heightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
 
         // 仅在视频帧真实宽高变化时触发重组；同分辨率逐帧换图不触发 PlayerSurface / DanmakuLayer 重组。
-        val sourceDimensions by remember(effectiveFrameProvider, media.width, media.height) {
+        val sourceDimensions by remember(skiaFrameProvider, effectiveFrameProvider, media.width, media.height) {
             derivedStateOf {
-                val activeFrame = effectiveFrameProvider()
-                val w = activeFrame?.width?.takeIf { it > 0 } ?: media.width
-                val h = activeFrame?.height?.takeIf { it > 0 } ?: media.height
+                val activeSkia = skiaFrameProvider?.invoke()
+                val activeFrame = if (activeSkia == null) effectiveFrameProvider() else null
+                val w = activeSkia?.width?.takeIf { it > 0 }
+                    ?: activeFrame?.width?.takeIf { it > 0 }
+                    ?: media.width
+                val h = activeSkia?.height?.takeIf { it > 0 }
+                    ?: activeFrame?.height?.takeIf { it > 0 }
+                    ?: media.height
                 IntSize(w, h)
             }
         }
@@ -162,6 +171,7 @@ fun PlayerSurface(
         // ---- 视频层（独立叶子 Canvas，仅绘制期读取帧，零重组）----
         VideoFrameCanvas(
             frameProvider = effectiveFrameProvider,
+            skiaFrameProvider = skiaFrameProvider,
             mirror = mirror,
             rotation = rotation,
             zoom = zoom,
@@ -221,6 +231,7 @@ fun PlayerSurface(
 @Composable
 private fun VideoFrameCanvas(
     frameProvider: () -> ImageBitmap?,
+    skiaFrameProvider: (() -> ManagedSkiaFrame?)? = null,
     mirror: PlaybackMirrorMode,
     rotation: PlaybackRotation,
     zoom: PlaybackZoomLevel,
@@ -235,6 +246,23 @@ private fun VideoFrameCanvas(
                 rotationZ = rotation.degrees
             },
     ) {
+        val skiaFrame = skiaFrameProvider?.invoke()
+        if (skiaFrame != null) {
+            if (skiaFrame.width <= 0 || skiaFrame.height <= 0) return@Canvas
+            val dest = videoFrameDestination(size.width, size.height, skiaFrame.width, skiaFrame.height, resizeMode)
+            if (dest.isEmpty) return@Canvas
+            clipRect(0f, 0f, size.width, size.height) {
+                drawManagedSkiaFrame(
+                    frame = skiaFrame,
+                    dstLeft = dest.topLeft.x.toFloat(),
+                    dstTop = dest.topLeft.y.toFloat(),
+                    dstWidth = dest.size.width.toFloat(),
+                    dstHeight = dest.size.height.toFloat(),
+                )
+            }
+            return@Canvas
+        }
+
         val bmp = frameProvider() ?: return@Canvas
         if (bmp.width <= 0 || bmp.height <= 0) return@Canvas
 

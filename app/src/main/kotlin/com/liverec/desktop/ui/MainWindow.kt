@@ -368,7 +368,9 @@ fun MainWindow(
                 modifier = frameModifier,
             ) {
                 WindowResizeFreezeHost(modifier = Modifier.fillMaxSize()) {
-                WindowAmbientPhaseHost {
+                WindowAmbientPhaseHost(
+                    active = selectedNav != NavItem.MULTIVIEW && playback == null && !isEditorActive,
+                ) {
                 val shellFocusRequester = remember { FocusRequester() }
                 LaunchedEffect(onboardingVisible) {
                     if (!onboardingVisible) runCatching { shellFocusRequester.requestFocus() }
@@ -628,6 +630,12 @@ fun MainWindow(
                                         NavItem.MULTIVIEW -> MultiViewScreen(
                                             isPopoutWindow = false,
                                             hostVisible = windowVisible && playback == null && !usageOpen,
+                                            onRequestPlay = { playback = it },
+                                            onOpenEditor = { projectId ->
+                                                editingProjectId = projectId
+                                                navChangedByKeyboard = false
+                                                selectedNav = NavItem.EDITING
+                                            },
                                         )
                                         NavItem.SETTINGS -> SettingsScreen(
                                             onOpenUsage = {
@@ -813,12 +821,14 @@ fun MainWindow(
  */
 @Composable
 internal fun WindowAmbientPhaseHost(
+    active: Boolean = true,
     systemAnimationAllowed: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val windowAmbientPhase = remember { mutableFloatStateOf(0f) }
     WindowAmbientPhaseDriver(
         phaseState = windowAmbientPhase,
+        active = active,
         systemAnimationAllowed = systemAnimationAllowed,
     )
     CompositionLocalProvider(
@@ -830,13 +840,15 @@ internal fun WindowAmbientPhaseHost(
 @Composable
 private fun WindowAmbientPhaseDriver(
     phaseState: MutableFloatState,
+    active: Boolean = true,
     systemAnimationAllowed: Boolean? = null,
 ) {
     val windowAmbientResizing = LocalIsWindowResizing.current
     val windowAmbientDragging = LocalIsWindowDragging.current
     val windowAmbientFocused = LocalWindowInfo.current.isWindowFocused
     val windowAmbientSystemOk = systemAnimationAllowed ?: rememberRecordingPulseAllowed()
-    val shouldAnimateAmbient = !windowAmbientResizing &&
+    val shouldAnimateAmbient = active &&
+        !windowAmbientResizing &&
         !windowAmbientDragging &&
         windowAmbientFocused &&
         windowAmbientSystemOk

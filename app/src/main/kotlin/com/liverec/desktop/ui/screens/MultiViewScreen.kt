@@ -48,9 +48,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -82,6 +79,12 @@ import com.liverec.desktop.data.MultiViewQualityPreset
 import com.liverec.desktop.data.MultiViewScaleMode
 import com.liverec.desktop.data.MultiViewScenePreset
 import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipRange
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.editing.EditingStorage
+import com.liverec.desktop.editing.importExternalMedia
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
@@ -90,9 +93,13 @@ import com.liverec.desktop.multiview.MultiViewController
 import com.liverec.desktop.multiview.MultiViewSnapshot
 import com.liverec.desktop.multiview.MultiViewTilePhase
 import com.liverec.desktop.multiview.MultiViewTileSnapshot
+import com.liverec.desktop.platform.webUrlOf
+import com.liverec.desktop.player.ManagedSkiaFrame
+import com.liverec.desktop.player.drawManagedSkiaFrame
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingSession
+import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.RoomOverrides
 import com.liverec.desktop.recorder.SplitSegmentOutcome
 import com.liverec.desktop.recorder.SplitSegmentRequestStatus
@@ -101,6 +108,7 @@ import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.i18n.I18nCatalog
@@ -129,6 +137,8 @@ fun MultiViewScreen(
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
     onDockToMain: () -> Unit = { MultiViewController.setPoppedOut(false) },
+    onRequestPlay: ((PlaybackRequest) -> Unit)? = null,
+    onOpenEditor: ((String) -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val mvState by MultiViewController.state.collectAsState()
@@ -140,21 +150,38 @@ fun MultiViewScreen(
     }
     val streamers by streamersFlow.collectAsState()
     val statuses by statusesFlow.collectAsState()
-    val recSessions by RecordingController.sessions.collectAsState()
-    val replaySessions by ReplayController.sessions.collectAsState()
-    // 抽屉与选人弹窗迷你卡只订阅轻量化状态映射，彻底切断录制期 4Hz 码率刷新引起的卡片全量重组
-    val recPhaseByKey by remember {
+    // 根部彻底脱离 4Hz 码率刷新：仅订阅相变/重连/切段标志的去重摘要，常规录制期间监控室零全树重组
+    val recSummaryByKey by remember {
         RecordingController.sessions
-            .map { list -> list.associate { it.key to (it.phase to it.stats.reconnecting) } }
+            .map { list ->
+                list.associate {
+                    it.key to TileRecSummary(
+                        sessionKey = it.key,
+                        phase = it.phase,
+                        reconnecting = it.stats.reconnecting,
+                        splitPending = it.splitPending,
+                    )
+                }
+            }
             .distinctUntilChanged()
     }.collectAsState(initial = emptyMap())
-    val replayPhaseByKey by remember {
+    val replaySummaryByKey by remember {
         ReplayController.sessions
-            .map { list -> list.associate { it.key to (it.phase to it.manualCapturing) } }
+            .map { list ->
+                list.associate {
+                    it.key to TileReplaySummary(
+                        sessionKey = it.key,
+                        phase = it.phase,
+                        manualCapturing = it.manualCapturing,
+                        surgeCapturing = it.surgeCapturing,
+                    )
+                }
+            }
             .distinctUntilChanged()
     }.collectAsState(initial = emptyMap())
     val directory by RoomDirectory.entries.collectAsState()
-    val allowMotion = hostVisible && rememberRecordingPulseAllowed()
+    // 监控室播放期间保持抽屉/选人迷你卡片为轻量静止态，避免 180Hz 离屏 saveLayer 与视频上传争抢渲染线程
+    val allowMotion = false
     val scope = rememberCoroutineScope()
 
     val modalBlurTracker = LocalModalBlurTracker.current
@@ -165,6 +192,7 @@ fun MultiViewScreen(
     var scenesMenuOpen by remember { mutableStateOf(false) }
     var autoMenuOpen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    var pendingClipBanner by remember { mutableStateOf<MultiViewClipBanner?>(null) }
     var snapshotFlashSlot by remember { mutableStateOf<Int?>(null) }
     var fullscreenBarRevealed by remember { mutableStateOf(false) }
     var pointerInTopTrigger by remember { mutableStateOf(false) }
@@ -175,6 +203,13 @@ fun MultiViewScreen(
         if (snapshotFlashSlot != null) {
             delay(150L)
             snapshotFlashSlot = null
+        }
+    }
+
+    LaunchedEffect(pendingClipBanner) {
+        if (pendingClipBanner != null) {
+            delay(10_000L)
+            pendingClipBanner = null
         }
     }
 
@@ -261,17 +296,15 @@ fun MultiViewScreen(
     }
 
     val streamerById = remember(streamers) { streamers.associateBy { it.id } }
-    val recByKey = remember(recSessions) { recSessions.associateBy { it.key } }
-    val replayByKey = remember(replaySessions) { replaySessions.associateBy { it.key } }
-    val liveStateByStreamerId = remember(streamers, recPhaseByKey, replayPhaseByKey) {
+    val liveStateByStreamerId = remember(streamers, recSummaryByKey, replaySummaryByKey) {
         streamers.associate { s ->
-            val rec = recPhaseByKey[s.sessionKey] ?: recPhaseByKey[s.legacyMonitorSessionKey]
-            val rep = replayPhaseByKey[s.sessionKey] ?: replayPhaseByKey[s.legacyMonitorSessionKey]
+            val rec = recSummaryByKey[s.sessionKey] ?: recSummaryByKey[s.legacyMonitorSessionKey]
+            val rep = replaySummaryByKey[s.sessionKey] ?: replaySummaryByKey[s.legacyMonitorSessionKey]
             s.id to MiniPassLiveState(
-                recPhase = rec?.first,
-                recReconnecting = rec?.second == true,
-                replayPhase = rep?.first,
-                replayManualCapturing = rep?.second == true,
+                recPhase = rec?.phase,
+                recReconnecting = rec?.reconnecting == true,
+                replayPhase = rep?.phase,
+                replayManualCapturing = rep?.manualCapturing == true,
             )
         }
     }
@@ -282,11 +315,21 @@ fun MultiViewScreen(
         }
     }
 
+    fun findRecSummary(s: Streamer): TileRecSummary? =
+        recSummaryByKey[s.sessionKey] ?: recSummaryByKey[s.legacyMonitorSessionKey]
+
+    fun findReplaySummary(s: Streamer): TileReplaySummary? =
+        replaySummaryByKey[s.sessionKey] ?: replaySummaryByKey[s.legacyMonitorSessionKey]
+
     fun findRecSession(s: Streamer): RecordingSession? =
-        recByKey[s.sessionKey] ?: recByKey[s.legacyMonitorSessionKey]
+        RecordingController.sessions.value.firstOrNull {
+            it.key == s.sessionKey || it.key == s.legacyMonitorSessionKey
+        }
 
     fun findReplaySession(s: Streamer): ReplaySession? =
-        replayByKey[s.sessionKey] ?: replayByKey[s.legacyMonitorSessionKey]
+        ReplayController.sessions.value.firstOrNull {
+            it.key == s.sessionKey || it.key == s.legacyMonitorSessionKey
+        }
 
     fun displayNameOf(s: Streamer): String =
         roomLabelsOf(s.platform.key, s.roomId, s.recordName, directory).main
@@ -361,6 +404,175 @@ fun MultiViewScreen(
         }
     }
 
+    fun openClipInPlayer(banner: MultiViewClipBanner) {
+        val play = onRequestPlay
+        if (play != null) {
+            play(
+                PlaybackRequest(
+                    files = listOf(banner.file),
+                    sessionDir = banner.sessionDir,
+                    title = banner.title,
+                ),
+            )
+            pendingClipBanner = null
+        } else {
+            scope.launch(Dispatchers.IO) {
+                val cfg = MonitorHost.currentConfigOrNull()
+                DesktopUtils.playVideoWithDanmaku(
+                    videoFile = banner.file,
+                    assFile = banner.assFile?.takeIf { it.isFile && it.length() > 0L },
+                    customPlayerPath = cfg?.customPlayerPath,
+                    autoLoadDanmaku = cfg?.autoLoadDanmaku ?: true,
+                )
+            }
+            pendingClipBanner = null
+        }
+    }
+
+    fun openClipInExternalPlayer(banner: MultiViewClipBanner) {
+        scope.launch(Dispatchers.IO) {
+            val cfg = MonitorHost.currentConfigOrNull()
+            DesktopUtils.playVideoWithDanmaku(
+                videoFile = banner.file,
+                assFile = banner.assFile?.takeIf { it.isFile && it.length() > 0L },
+                customPlayerPath = cfg?.customPlayerPath,
+                autoLoadDanmaku = cfg?.autoLoadDanmaku ?: true,
+            )
+        }
+        pendingClipBanner = null
+    }
+
+    fun openClipInEditor(banner: MultiViewClipBanner) {
+        val openEditor = onOpenEditor ?: return
+        pendingClipBanner = null
+        scope.launch {
+            val projectId = withContext(Dispatchers.IO) {
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    val store = EditingStorage.projects()
+                    val createdId = store.create(banner.title, now) ?: return@runCatching null
+                    val existing = store.read(createdId) ?: ClipProject(name = banner.title, createdAtMillis = now, updatedAtMillis = now)
+                    val durationMs = banner.durationMillis.coerceAtLeast(1_000L)
+                    val clipSource = if (banner.preferSessionSource && banner.sessionDir != null) {
+                        RecordingStorage.relativePathOf(RecordingStorage.root(), banner.sessionDir)
+                            ?.let(ClipSource::session)
+                    } else {
+                        null
+                    } ?: run {
+                        val projectDir = store.dirOf(createdId)
+                        val imported = importExternalMedia(projectDir, banner.file.name, now) {
+                            runCatching { banner.file.inputStream() }.getOrNull()
+                        } ?: return@runCatching null
+                        ClipSource.file("media/${imported.name}")
+                    }
+                    val seg = ClipSegment.Video(
+                        source = clipSource,
+                        range = ClipRange(0L, durationMs),
+                    )
+                    val ok = store.write(
+                        createdId,
+                        existing.copy(segments = listOf(seg), updatedAtMillis = System.currentTimeMillis()),
+                    )
+                    if (ok) createdId else null
+                }.getOrNull()
+            }
+            if (projectId != null) {
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Success,
+                    I18nCatalog.format(language, "已创建剪辑草稿：{0}", banner.title),
+                )
+                openEditor(projectId)
+            } else {
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Error,
+                    I18nCatalog.tr(language, "创建剪辑草稿失败，请稍后重试"),
+                )
+            }
+        }
+    }
+
+    val latestStreamerById by rememberUpdatedState(streamerById)
+    val latestLanguage by rememberUpdatedState(language)
+    LaunchedEffect(hostVisible) {
+        if (!hostVisible) return@LaunchedEffect
+        ReplayController.saveEvents.collect { ev ->
+            if (ev is ReplaySaveEvent.Saved) {
+                val map = latestStreamerById
+                val onWall = MultiViewController.state.value.tiles.any { t ->
+                    val sid = t.streamerId ?: return@any false
+                    if (ev.streamerId != null && sid == ev.streamerId) return@any true
+                    val st = map[sid] ?: return@any false
+                    st.sessionKey == ev.sessionKey || st.legacyMonitorSessionKey == ev.sessionKey
+                }
+                if (onWall) {
+                    pendingClipBanner = MultiViewClipBanner(
+                        message = I18nCatalog.format(latestLanguage, "已保存回放：{0}", ev.file.name),
+                        title = ev.label,
+                        file = ev.file,
+                        sessionDir = ev.sessionDir,
+                        assFile = ev.assFile,
+                        durationMillis = ev.durationMillis,
+                        preferSessionSource = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun toggleReplayBuffer(s: Streamer) {
+        val label = displayNameOf(s)
+        val activeReplay = findReplaySession(s)
+        if (activeReplay != null) {
+            ReplayController.stop(activeReplay.key)
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止即时回放：{0}", label))
+            return
+        }
+        val activeRec = findRecSession(s)
+        if (activeRec != null && activeRec.phase != Phase.IDLE) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Warning,
+                I18nCatalog.tr(language, "该主播正在完整录制中，请先停止录制再开启即时回放"),
+            )
+            return
+        }
+        val started = ReplayController.start(
+            platform = s.platform,
+            roomInput = s.roomId,
+            key = s.sessionKey,
+            streamerId = s.id,
+            displayName = s.recordName,
+            quality = s.quality,
+            perRoomReplayDurationSeconds = s.replayDurationSeconds,
+            perRoomRecordDanmaku = s.recordDanmaku,
+            overrides = RoomOverrides.of(s),
+        )
+        if (started) {
+            ReplayController.setSelectedTarget(s.sessionKey)
+            feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已开启即时回放：{0}", label))
+        }
+    }
+
+    fun startForwardCapture(s: Streamer) {
+        val replay = findReplaySession(s)
+        if (replay == null || replay.phase != ReplayPhase.BUFFERING) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "该主播未开启即时回放缓冲"))
+            return
+        }
+        if (ReplayController.startManualForwardCapture(replay.key, viaHotkey = false)) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Success,
+                I18nCatalog.format(language, "已开始前瞻抓拍：{0}", displayNameOf(s)),
+            )
+        }
+    }
+
+    fun openStreamerInBrowser(s: Streamer) {
+        val url = webUrlOf(s.platform, s.roomId)
+        if (url.isNotBlank()) {
+            DesktopUtils.openUrl(url)
+        }
+    }
+
     fun splitSegmentNow(s: Streamer) {
         val session = findRecSession(s)
         if (session == null || session.phase != Phase.RECORDING) {
@@ -374,10 +586,17 @@ fun MultiViewScreen(
                 scope.launch {
                     val outcome = sub.completion?.await()
                     when (outcome) {
-                        is SplitSegmentOutcome.Completed -> feedback = FeedbackMessage(
-                            DesktopFeedbackTone.Success,
-                            I18nCatalog.format(language, "已切出新分段，可到媒体库立即剪辑：{0}", outcome.file.name),
-                        )
+                        is SplitSegmentOutcome.Completed -> {
+                            pendingClipBanner = MultiViewClipBanner(
+                                message = I18nCatalog.format(language, "已切出新分段，可到媒体库立即剪辑：{0}", outcome.file.name),
+                                title = displayNameOf(s),
+                                file = outcome.file,
+                                sessionDir = session.sessionDir,
+                                assFile = null,
+                                durationMillis = outcome.durationMillis,
+                                preferSessionSource = false,
+                            )
+                        }
                         SplitSegmentOutcome.TimedOut -> feedback = FeedbackMessage(
                             DesktopFeedbackTone.Warning,
                             I18nCatalog.tr(language, "等待关键帧超时，已自动取消本次切段请求"),
@@ -416,16 +635,16 @@ fun MultiViewScreen(
         val tile = mvState.tiles.getOrNull(slotIndex)
         val sid = tile?.streamerId
         val streamer = sid?.let { streamerById[it] }
-        val bmp = MultiViewController.frameStateFor(slotIndex).value
-        if (tile == null || streamer == null || tile.phase != MultiViewTilePhase.PLAYING || bmp == null) {
+        val frame = MultiViewController.frameStateFor(slotIndex).value
+        if (tile == null || streamer == null || tile.phase != MultiViewTilePhase.PLAYING || frame == null) {
             feedback = FeedbackMessage(
                 DesktopFeedbackTone.Warning,
                 I18nCatalog.tr(language, "当前格位暂无可抓拍的播放画面"),
             )
             return
         }
-        // 在 UI 线程瞬间拷贝像素到 BufferedImage，避免后台 Skia 帧回收产生竞态
-        val awtImage = runCatching { bmp.toAwtImage() }.getOrNull()
+        // 在 UI 线程通过引用计数安全读取该单帧像素，常规播放全程零 SkBitmap 额外拷贝
+        val awtImage = frame.toAwtImageOrNull()
         if (awtImage == null) {
             feedback = FeedbackMessage(
                 DesktopFeedbackTone.Error,
@@ -678,6 +897,7 @@ fun MultiViewScreen(
                     },
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
                     onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
+                    onToggleAutoFocusOnSurge = { MultiViewController.setAutoFocusOnSurge(!mvState.autoFocusOnSurge) },
                     onOpenShortcuts = { showShortcutsDialog = true },
                     onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
@@ -716,8 +936,8 @@ fun MultiViewScreen(
                             tile = tile,
                             streamer = s,
                             displayName = s?.let(::displayNameOf).orEmpty(),
-                            recSession = s?.let(::findRecSession),
-                            replaySession = s?.let(::findReplaySession),
+                            recSummary = s?.let(::findRecSummary),
+                            replaySummary = s?.let(::findReplaySummary),
                             avatarUrl = s?.let {
                                 directory[it.sessionKey]
                                     ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
@@ -756,7 +976,10 @@ fun MultiViewScreen(
                             onToggleRecord = { s?.let(::toggleRecord) },
                             onAddMarker = { s?.let(::addLiveMarker) },
                             onSplitSegment = { s?.let(::splitSegmentNow) },
+                            onToggleReplay = { s?.let(::toggleReplayBuffer) },
                             onSaveReplay = { s?.let(::saveReplayNow) },
+                            onForwardCapture = { s?.let(::startForwardCapture) },
+                            onOpenInBrowser = { s?.let(::openStreamerInBrowser) },
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {
@@ -770,8 +993,8 @@ fun MultiViewScreen(
                                 tile = tile,
                                 streamer = s,
                                 displayName = s?.let(::displayNameOf).orEmpty(),
-                                recSession = s?.let(::findRecSession),
-                                replaySession = s?.let(::findReplaySession),
+                                recSummary = s?.let(::findRecSummary),
+                                replaySummary = s?.let(::findReplaySummary),
                                 avatarUrl = s?.let {
                                 directory[it.sessionKey]
                                     ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
@@ -831,7 +1054,10 @@ fun MultiViewScreen(
                                 onToggleRecord = { s?.let(::toggleRecord) },
                                 onAddMarker = { s?.let(::addLiveMarker) },
                                 onSplitSegment = { s?.let(::splitSegmentNow) },
+                                onToggleReplay = { s?.let(::toggleReplayBuffer) },
                                 onSaveReplay = { s?.let(::saveReplayNow) },
+                                onForwardCapture = { s?.let(::startForwardCapture) },
+                                onOpenInBrowser = { s?.let(::openStreamerInBrowser) },
                                 modifier = modifier,
                             )
                         }
@@ -920,6 +1146,7 @@ fun MultiViewScreen(
                     },
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
                     onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
+                    onToggleAutoFocusOnSurge = { MultiViewController.setAutoFocusOnSurge(!mvState.autoFocusOnSurge) },
                     onOpenShortcuts = { showShortcutsDialog = true },
                     onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
@@ -941,6 +1168,22 @@ fun MultiViewScreen(
                     onExitFocus = MultiViewController::clearFocusSlot,
                 )
             }
+        }
+
+        pendingClipBanner?.let { banner ->
+            MultiViewClipActionBar(
+                banner = banner,
+                canPlayInApp = onRequestPlay != null,
+                canOpenEditor = onOpenEditor != null,
+                onPlay = { openClipInPlayer(banner) },
+                onOpenEditor = { openClipInEditor(banner) },
+                onOpenExternal = { openClipInExternalPlayer(banner) },
+                onDismiss = { pendingClipBanner = null },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = if (feedback != null) 66.dp else 16.dp),
+            )
         }
 
         AppFeedbackToastHost(
@@ -1008,6 +1251,7 @@ private fun BroadcastToolbar(
     onFillLive: () -> Unit,
     onToggleAutoFill: () -> Unit,
     onToggleAutoReplaceOffline: () -> Unit,
+    onToggleAutoFocusOnSurge: () -> Unit,
     onOpenShortcuts: () -> Unit,
     onOpenSnapshots: () -> Unit,
     onSetSoloMode: (Boolean) -> Unit,
@@ -1281,8 +1525,8 @@ private fun BroadcastToolbar(
                         }
                     }
 
-                    // 自动上墙策略菜单（合并「空位自动补入」与「下播 25 秒自动替换」，不额外占用顶栏宽度）
-                    val autoActive = mvState.autoFillLive || mvState.autoReplaceOffline
+                    // 自动上墙策略菜单（合并「空位自动补入」「下播 25 秒自动替换」与「高能自动切声/切主屏」，不额外占用顶栏宽度）
+                    val autoActive = mvState.autoFillLive || mvState.autoReplaceOffline || mvState.autoFocusOnSurge
                     val autoTip = tr("自动补入与下播替换设置")
                     Box {
                         if (compactLeft) {
@@ -1332,6 +1576,20 @@ private fun BroadcastToolbar(
                                 },
                                 onClick = {
                                     onToggleAutoReplaceOffline()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("高能爆发自动切声 / 切主屏"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.autoFocusOnSurge) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.autoFocusOnSurge) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = {
+                                    onToggleAutoFocusOnSurge()
                                 },
                             )
                             HorizontalDivider(color = AppleColors.HairlineBorder)
@@ -1682,8 +1940,8 @@ private fun MultiViewTileCell(
     tile: MultiViewTileSnapshot,
     streamer: Streamer?,
     displayName: String,
-    recSession: RecordingSession?,
-    replaySession: ReplaySession?,
+    recSummary: TileRecSummary?,
+    replaySummary: TileReplaySummary?,
     avatarUrl: String?,
     slotCount: Int,
     isFocused: Boolean,
@@ -1714,27 +1972,32 @@ private fun MultiViewTileCell(
     onToggleRecord: () -> Unit,
     onAddMarker: () -> Unit,
     onSplitSegment: () -> Unit,
+    onToggleReplay: () -> Unit,
     onSaveReplay: () -> Unit,
+    onForwardCapture: () -> Unit,
+    onOpenInBrowser: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val language = LocalAppLanguage.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val isRecording = recSession != null && recSession.phase == Phase.RECORDING
-    val isRecordingActive = recSession != null && recSession.phase != Phase.IDLE
-    val isReplaying = replaySession != null && replaySession.phase == ReplayPhase.BUFFERING
+    val isRecording = recSummary != null && recSummary.phase == Phase.RECORDING
+    val isRecordingActive = recSummary != null && recSummary.phase != Phase.IDLE
+    val isReplaying = replaySummary != null && replaySummary.phase == ReplayPhase.BUFFERING
+    val isSurgeHot = tile.danmakuSurgeActive || replaySummary?.surgeCapturing == true
     val danmakuSupported = streamer != null && DanmakuClients.supports(streamer.platform)
     var myBounds by remember { mutableStateOf(Rect.Zero) }
 
     val borderColor = when {
         isDragTarget -> AppleColors.Accent
+        isSurgeHot -> StatusColors.Queued
         isRecording -> StatusColors.Recording
         tile.audioEnabled -> AppleColors.Accent.copy(alpha = 0.92f)
         hovered -> Color.White.copy(alpha = 0.32f)
         else -> Color.White.copy(alpha = 0.10f)
     }
     val borderWidth = when {
-        isDragTarget -> 2.2.dp
+        isDragTarget || isSurgeHot -> 2.2.dp
         isRecording || tile.audioEnabled -> 1.8.dp
         else -> 0.8.dp
     }
@@ -1786,6 +2049,18 @@ private fun MultiViewTileCell(
                                 ) { onToggleDanmaku() },
                             )
                         }
+                        if (!isRecordingActive) {
+                            add(
+                                ContextMenuItem(
+                                    if (isReplaying) I18nCatalog.tr(language, "停止即时回放缓冲") else I18nCatalog.tr(language, "开启即时回放缓冲"),
+                                ) { onToggleReplay() },
+                            )
+                        }
+                        if (isReplaying) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "立即保存即时回放")) { onSaveReplay() })
+                            add(ContextMenuItem(I18nCatalog.tr(language, "前瞻抓拍（保前+续录）")) { onForwardCapture() })
+                        }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "在浏览器中打开直播间")) { onOpenInBrowser() })
                         add(ContextMenuItem(I18nCatalog.tr(language, "刷新直播流")) { onRefresh() })
                         add(ContextMenuItem(I18nCatalog.tr(language, "移出格位")) { onRemove() })
                     }
@@ -1973,6 +2248,40 @@ private fun MultiViewTileCell(
                             )
                         }
                     }
+                    if (tile.isLocalRelay) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AppleColors.Accent.copy(alpha = 0.24f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = tr("同源"),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppleColors.Accent,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (tile.danmakuSurgeActive && tile.danmakuSurgeRatio >= 1.5f) {
+                        val ratioText = String.format(java.util.Locale.ROOT, "%.1f", tile.danmakuSurgeRatio)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(StatusColors.Queued.copy(alpha = 0.92f))
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "🔥 ${ratioText}×",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TabularNumberStyle,
+                                color = Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (tile.paused) {
                         Box(
                             modifier = Modifier
@@ -1989,26 +2298,12 @@ private fun MultiViewTileCell(
                             )
                         }
                     }
-                    if (isRecording) {
-                        val clock = Format.formatClock(recSession!!.stats.outputDurationMillis)
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Recording.copy(alpha = 0.92f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text("REC $clock", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, style = TabularNumberStyle, color = Color.White)
-                        }
-                    } else if (isReplaying) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Info.copy(alpha = 0.88f))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        ) {
-                            Text(tr("回放中"), fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
-                        }
+                    val activeRecSummary = recSummary?.takeIf { it.phase == Phase.RECORDING }
+                    val activeReplaySummary = replaySummary?.takeIf { it.phase == ReplayPhase.BUFFERING }
+                    if (activeRecSummary != null) {
+                        TileRecordingClockBadge(sessionKey = activeRecSummary.sessionKey)
+                    } else if (activeReplaySummary != null) {
+                        TileReplayBadge(sessionKey = activeReplaySummary.sessionKey)
                     }
                     if (tile.audioEnabled) {
                         Icon(
@@ -2192,8 +2487,8 @@ private fun MultiViewTileCell(
                             )
                             TileHudIconButton(
                                 icon = Icons.Default.ContentCut,
-                                tooltip = if (recSession?.splitPending == true) tr("正在等待关键帧切段…") else tr("不断流切分段"),
-                                tint = if (recSession?.splitPending == true) AppleColors.Accent else Color.White,
+                                tooltip = if (recSummary?.splitPending == true) tr("正在等待关键帧切段…") else tr("不断流切分段"),
+                                tint = if (recSummary?.splitPending == true) AppleColors.Accent else Color.White,
                                 onClick = onSplitSegment,
                             )
                         }
@@ -2203,6 +2498,12 @@ private fun MultiViewTileCell(
                                 tooltip = tr("立即保存即时回放"),
                                 tint = StatusColors.Info,
                                 onClick = onSaveReplay,
+                            )
+                            TileHudIconButton(
+                                icon = Icons.Default.FastForward,
+                                tooltip = tr("前瞻抓拍（保前+续录）"),
+                                tint = StatusColors.Queued,
+                                onClick = onForwardCapture,
                             )
                         }
                         if (tile.phase == MultiViewTilePhase.PLAYING) {
@@ -2442,28 +2743,213 @@ private fun TileHudIconButton(
 }
 
 /**
- * 零重组视频帧绘制画布：仅在 Canvas 绘制期读取 `frameState.value`，启用 Medium 滤波提升画面锐度。
+ * 叶子级录制时长与码率健康微标：仅按整秒与 0.1Mbps 粒度订阅单条录制会话，彻底避免 4Hz 码率更新波及整个监控室重组。
+ */
+@Composable
+private fun TileRecordingClockBadge(sessionKey: String) {
+    val initialState = remember(sessionKey) {
+        val s = RecordingController.sessions.value.firstOrNull { it.key == sessionKey }
+        if (s != null) {
+            Triple(
+                s.stats.outputDurationMillis / 1000L,
+                (s.stats.kbps / 100.0).roundToInt(),
+                s.stats.reconnecting,
+            )
+        } else {
+            Triple(-1L, 0, false)
+        }
+    }
+    val badgeState by remember(sessionKey) {
+        RecordingController.sessions
+            .map { list ->
+                val s = list.firstOrNull { it.key == sessionKey }
+                if (s != null) {
+                    Triple(
+                        s.stats.outputDurationMillis / 1000L,
+                        (s.stats.kbps / 100.0).roundToInt(), // 0.1 Mbps 粒度
+                        s.stats.reconnecting,
+                    )
+                } else {
+                    Triple(-1L, 0, false)
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = initialState)
+    val (elapsedSec, tenthsMbps, reconnecting) = badgeState
+    if (elapsedSec < 0L) return
+    val clock = Format.formatClock(elapsedSec * 1000L)
+    val label = when {
+        reconnecting -> tr("重连中")
+        tenthsMbps >= 10 -> "REC $clock · ${tenthsMbps / 10}.${tenthsMbps % 10}M"
+        else -> "REC $clock"
+    }
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background((if (reconnecting) StatusColors.Queued else StatusColors.Recording).copy(alpha = 0.92f))
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, style = TabularNumberStyle, color = Color.White, maxLines = 1)
+    }
+}
+
+/**
+ * 叶子级即时回放缓冲与自动/前瞻抓拍微标（1Hz 局部刷新，零全页重组）。
+ */
+@Composable
+private fun TileReplayBadge(sessionKey: String) {
+    val initialBadge = remember(sessionKey) {
+        val s = ReplayController.sessions.value.firstOrNull { it.key == sessionKey }
+        if (s != null) {
+            ReplayBadgeSnapshot(
+                bufferedSeconds = s.bufferedMillis / 1000L,
+                surgeCapturing = s.surgeCapturing,
+                surgeElapsedSeconds = s.surgeCaptureElapsedSeconds,
+                manualCapturing = s.manualCapturing,
+                manualElapsedSeconds = s.manualCaptureElapsedSeconds,
+                manualTargetSeconds = s.manualCaptureTargetSeconds,
+            )
+        } else {
+            ReplayBadgeSnapshot()
+        }
+    }
+    val replayBadge by remember(sessionKey) {
+        ReplayController.sessions
+            .map { list ->
+                val s = list.firstOrNull { it.key == sessionKey }
+                if (s != null) {
+                    ReplayBadgeSnapshot(
+                        bufferedSeconds = s.bufferedMillis / 1000L,
+                        surgeCapturing = s.surgeCapturing,
+                        surgeElapsedSeconds = s.surgeCaptureElapsedSeconds,
+                        manualCapturing = s.manualCapturing,
+                        manualElapsedSeconds = s.manualCaptureElapsedSeconds,
+                        manualTargetSeconds = s.manualCaptureTargetSeconds,
+                    )
+                } else {
+                    ReplayBadgeSnapshot()
+                }
+            }
+            .distinctUntilChanged()
+    }.collectAsState(initial = initialBadge)
+
+    val text = when {
+        replayBadge.surgeCapturing -> "🔥 " + tr("抓拍 +{0}s", replayBadge.surgeElapsedSeconds)
+        replayBadge.manualCapturing -> tr("抓拍 {0}/{1}s", replayBadge.manualElapsedSeconds, replayBadge.manualTargetSeconds.coerceAtLeast(1))
+        replayBadge.bufferedSeconds > 0L -> tr("回放 {0}", Format.formatClock(replayBadge.bufferedSeconds * 1000L))
+        else -> tr("回放中")
+    }
+    val bgColor = when {
+        replayBadge.surgeCapturing || replayBadge.manualCapturing -> StatusColors.Queued.copy(alpha = 0.92f)
+        else -> StatusColors.Info.copy(alpha = 0.88f)
+    }
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(bgColor)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+    ) {
+        Text(text, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold, style = TabularNumberStyle, color = Color.White, maxLines = 1)
+    }
+}
+
+@Composable
+private fun MultiViewClipActionBar(
+    banner: MultiViewClipBanner,
+    canPlayInApp: Boolean,
+    canOpenEditor: Boolean,
+    onPlay: () -> Unit,
+    onOpenEditor: () -> Unit,
+    onOpenExternal: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(AppleColors.CardBackground.copy(alpha = 0.96f))
+            .border(0.8.dp, AppleColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Default.CheckCircle,
+            contentDescription = null,
+            tint = AppleColors.Accent,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = banner.message,
+            fontSize = 12.sp,
+            color = AppleColors.LabelPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false).widthIn(max = 320.dp),
+        )
+        if (canPlayInApp) {
+            ToolbarCompactChip(
+                text = tr("立即播放"),
+                icon = Icons.Default.PlayArrow,
+                active = true,
+                onClick = onPlay,
+            )
+        }
+        if (canOpenEditor) {
+            ToolbarCompactChip(
+                text = tr("进剪辑专区"),
+                icon = Icons.Default.ContentCut,
+                active = false,
+                onClick = onOpenEditor,
+            )
+        }
+        ToolbarCompactChip(
+            text = tr("外部播放器"),
+            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+            active = !canPlayInApp,
+            onClick = onOpenExternal,
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(22.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = tr("关闭"),
+                tint = AppleColors.LabelSecondary,
+                modifier = Modifier.size(14.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 零双拷贝、零重组、无 Mipmap 重建的视频帧直绘画布：
+ * 仅在 Canvas 绘制期通过 [ManagedSkiaFrame] 引用计数安全直绘 `nativeCanvas`（`SamplingMode.LINEAR`）。
  */
 @Composable
 private fun LiveVideoCanvas(
-    frameState: State<ImageBitmap?>,
+    frameState: State<ManagedSkiaFrame?>,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        val bmp = frameState.value ?: return@Canvas
+        val frame = frameState.value ?: return@Canvas
         val cw = size.width
         val ch = size.height
-        if (cw <= 1f || ch <= 1f || bmp.width <= 0 || bmp.height <= 0) return@Canvas
-        val scale = min(cw / bmp.width.toFloat(), ch / bmp.height.toFloat())
-        val dw = (bmp.width * scale).roundToInt().coerceAtLeast(1)
-        val dh = (bmp.height * scale).roundToInt().coerceAtLeast(1)
-        val ox = ((cw - dw) / 2f).roundToInt()
-        val oy = ((ch - dh) / 2f).roundToInt()
-        drawImage(
-            image = bmp,
-            dstOffset = IntOffset(ox, oy),
-            dstSize = IntSize(dw, dh),
-            filterQuality = FilterQuality.Medium,
+        if (cw <= 1f || ch <= 1f || frame.width <= 0 || frame.height <= 0) return@Canvas
+        val scale = min(cw / frame.width.toFloat(), ch / frame.height.toFloat())
+        val dw = (frame.width * scale).coerceAtLeast(1f)
+        val dh = (frame.height * scale).coerceAtLeast(1f)
+        val ox = (cw - dw) / 2f
+        val oy = (ch - dh) / 2f
+        drawManagedSkiaFrame(
+            frame = frame,
+            dstLeft = ox,
+            dstTop = oy,
+            dstWidth = dw,
+            dstHeight = dh,
         )
     }
 }
@@ -2733,6 +3219,39 @@ private fun MultiViewStreamerPickerDialog(
         }
     }
 }
+
+private data class ReplayBadgeSnapshot(
+    val bufferedSeconds: Long = 0L,
+    val surgeCapturing: Boolean = false,
+    val surgeElapsedSeconds: Int = 0,
+    val manualCapturing: Boolean = false,
+    val manualElapsedSeconds: Int = 0,
+    val manualTargetSeconds: Int = 0,
+)
+
+private data class MultiViewClipBanner(
+    val message: String,
+    val title: String,
+    val file: java.io.File,
+    val sessionDir: java.io.File?,
+    val assFile: java.io.File?,
+    val durationMillis: Long,
+    val preferSessionSource: Boolean,
+)
+
+private data class TileRecSummary(
+    val sessionKey: String,
+    val phase: Phase,
+    val reconnecting: Boolean,
+    val splitPending: Boolean,
+)
+
+private data class TileReplaySummary(
+    val sessionKey: String,
+    val phase: ReplayPhase,
+    val manualCapturing: Boolean,
+    val surgeCapturing: Boolean,
+)
 
 private val EmptyStreamersFlow: kotlinx.coroutines.flow.StateFlow<List<Streamer>> =
     kotlinx.coroutines.flow.MutableStateFlow<List<Streamer>>(emptyList())

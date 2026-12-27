@@ -176,6 +176,8 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     }
     runCatching { com.liverec.desktop.multiview.MultiViewController.shutdownAndAwait(2_000L) }
         .onFailure { AppLog.w(TAG, "等待监控室解码进程清理超时或失败：${it.message}", it) }
+    runCatching { com.liverec.desktop.recorder.LiveFlvRelayHub.shutdown() }
+    runCatching { com.liverec.desktop.danmaku.LiveDanmakuHub.shutdown() }
     runCatching { com.liverec.desktop.player.PlaybackController.awaitPendingCleanups(2_000L) }
         .onFailure { AppLog.w(TAG, "等待播放器子进程清理超时或失败：${it.message}", it) }
     runCatching { com.liverec.desktop.core.SleepGuard.release() }

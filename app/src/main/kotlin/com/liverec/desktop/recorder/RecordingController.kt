@@ -487,6 +487,7 @@ object RecordingController {
         var sessionDir: File? = null
         var cleanEnd = false
         var recorderRef: FlvRecorder? = null
+        var relayChannelRef: LiveFlvRelayHub.RelayChannel? = null
         var mirror: Job? = null
         var danmaku: Job? = null
         val lastInfo = AtomicReference<StreamInfo?>(null)
@@ -577,11 +578,16 @@ object RecordingController {
             SessionMetaStore.write(dir, meta)
 
             val effectiveSegMin = effectiveSegmentMinutes(perRoomSegmentMinutes, segmentMinutesProvider())
+            val relayChannel = LiveFlvRelayHub.openChannel(key, qualityLabelForDir)
+            relayChannelRef = relayChannel
             val recorder = FlvRecorder(
                 sessionDir = dir,
                 resolve = {
                     live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
-                        .also(lastInfo::set)
+                        .also { info ->
+                            lastInfo.set(info)
+                            relayChannel.updateQualityLabel(info.qualityLabel)
+                        }
                 },
                 segmentMillis = resolveSegmentMillis(effectiveSegMin),
                 maxSegmentBytes = resolveMaxSegmentBytes(effectiveSegMin),
@@ -593,6 +599,8 @@ object RecordingController {
                     live.reportStreamSuccess(roomId, healthy.url)
                 },
             )
+            recorder.onRelayTag = relayChannel::onTag
+            recorder.onRelayReset = relayChannel::onStreamReset
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
             val subtitleOptions = if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
                 com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
@@ -743,6 +751,9 @@ object RecordingController {
             AppLog.e(TAG, "录制失败：${e.message}", e)
             mutate(key, recordingId) { it.copy(message = e.message ?: e.javaClass.simpleName) }
         } finally {
+            runCatching { recorderRef?.onRelayTag = null }
+            runCatching { recorderRef?.onRelayReset = null }
+            runCatching { relayChannelRef?.close() }
             sealLiveMarkers(key, recordingId)
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try {

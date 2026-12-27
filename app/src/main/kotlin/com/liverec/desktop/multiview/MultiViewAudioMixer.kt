@@ -56,8 +56,8 @@ internal class MultiViewAudioMixer(
         if (!enabled) {
             ch.queue.clear()
         } else if (!prev && outputAllowed) {
-            // 刚切入发声时丢弃积压旧包，只保留最新 1 块实现零延迟贴合画面
-            while (ch.queue.size > 1) ch.queue.poll()
+            // 刚切入发声时保留最近 3 块（60ms）抗抖缓冲，切声零延迟且不欠载爆音
+            while (ch.queue.size > 3) ch.queue.poll()
             ensureMixerRunning()
         }
     }
@@ -130,7 +130,7 @@ internal class MultiViewAudioMixer(
             null
         } else {
             (AudioSystem.getLine(info) as SourceDataLine).apply {
-                open(format, CHUNK_BYTES * 4) // ~80ms 低延迟缓冲
+                open(format, CHUNK_BYTES * 10) // ~200ms 抗抖动低延迟缓冲（平滑消化 HTTP-FLV 分片突发）
                 start()
             }
         }
@@ -156,8 +156,8 @@ internal class MultiViewAudioMixer(
                 if (!globalMuted) {
                     for (ch in channels) {
                         if (!ch.enabled || ch.volume <= 0.001f) continue
-                        // 若突发积压 > 2 块，快速丢旧追齐直播低延迟
-                        while (ch.queue.size > 2) ch.queue.poll()
+                        // 维持 160ms（8 块）抗抖动水位：仅在积压超过 8 块时丢旧追齐，避免 CDN 突发后声卡欠载断字
+                        while (ch.queue.size > CATCHUP_THRESHOLD_CHUNKS) ch.queue.poll()
                         val chunk = ch.queue.poll() ?: continue
                         activeSources += chunk to ch.volume
                     }
@@ -227,7 +227,8 @@ internal class MultiViewAudioMixer(
         const val CHUNK_MILLIS = 20L
         const val CHUNK_FRAMES = (SAMPLE_RATE * CHUNK_MILLIS / 1000L).toInt() // 960 frames
         const val CHUNK_BYTES = CHUNK_FRAMES * FRAME_BYTES // 3840 bytes
-        private const val MAX_BUFFERED_CHUNKS = 4
+        private const val MAX_BUFFERED_CHUNKS = 16
+        private const val CATCHUP_THRESHOLD_CHUNKS = 8
         private const val IDLE_POLL_MILLIS = 10L
         private const val IDLE_SLEEP_EXIT_TICKS = 300 // ~3s 无任何发声源时自动休眠释放声卡
         private const val LINE_REOPEN_BACKOFF_NANOS = 2_000_000_000L

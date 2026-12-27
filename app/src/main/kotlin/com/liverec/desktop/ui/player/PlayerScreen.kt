@@ -112,6 +112,7 @@ import com.liverec.desktop.player.DanmakuOpacity
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.player.PLAYBACK_SPEED_PRESETS
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.PlaybackBoostSpeed
 import com.liverec.desktop.player.PlaybackController
 import com.liverec.desktop.player.PlaybackMarkerTarget
@@ -279,7 +280,7 @@ fun PlayerScreen(
         PlayerState(phase = PlaybackPhase.PREPARING)
     }
     val fallbackPositionFlow = remember(startAtMillis) { MutableStateFlow(startAtMillis.coerceAtLeast(0L)) }
-    val fallbackFrameFlow = remember { MutableStateFlow<ImageBitmap?>(null) }
+    val fallbackFrameFlow = remember { MutableStateFlow<ManagedSkiaFrame?>(null) }
     val positionMillisFlow = controller?.positionMillisFlow ?: fallbackPositionFlow
     val frameFlow = controller?.frame ?: fallbackFrameFlow
 
@@ -2079,7 +2080,7 @@ internal fun PlayerViewportLayout(
 
 @Composable
 private fun PlayerVideoLayer(
-    frameFlow: StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ManagedSkiaFrame?>,
     positionMillisFlow: StateFlow<Long>,
     media: MediaInfo,
     danmaku: List<DanmakuItem>,
@@ -2123,7 +2124,7 @@ private fun PlayerVideoLayer(
         nightFilter = nightFilter,
         warmFilter = warmFilter,
         resizeMode = resizeMode,
-        frameProvider = frameProvider,
+        skiaFrameProvider = frameProvider,
         positionMillisProvider = positionProvider,
         giftBannersEnabled = giftBannersEnabled,
         chatShowSampleWhenEmpty = chatShowSampleWhenEmpty,
@@ -2151,7 +2152,7 @@ private fun PlayerVideoLayer(
 
 @Composable
 private fun PlayerSuperChatAdjustLayer(
-    frameFlow: StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ManagedSkiaFrame?>,
     media: MediaInfo,
     style: DanmakuStyleConfig,
     resizeMode: PlaybackResizeMode,
@@ -2200,7 +2201,7 @@ private fun PlayerSuperChatAdjustLayer(
 
 @Composable
 private fun PlayerChatAdjustLayer(
-    frameFlow: StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ManagedSkiaFrame?>,
     media: MediaInfo,
     style: DanmakuStyleConfig,
     resizeMode: PlaybackResizeMode,
@@ -2250,7 +2251,7 @@ private fun PlayerChatAdjustLayer(
 @Composable
 private fun PlayerSuperChatLayer(
     items: List<DanmakuItem>,
-    frameProvider: () -> ImageBitmap?,
+    frameProvider: () -> ManagedSkiaFrame?,
     media: MediaInfo,
     positionMillisFlow: StateFlow<Long>,
     resizeMode: PlaybackResizeMode,

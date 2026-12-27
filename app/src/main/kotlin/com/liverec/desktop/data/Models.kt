@@ -1014,6 +1014,7 @@ data class MultiViewPrefs(
     val autoFillLive: Boolean = false,
     val autoReplaceOffline: Boolean = false,
     val directorCutMode: Boolean = false,
+    val autoFocusOnSurge: Boolean = false,
     val soloMode: Boolean = true,
     val muted: Boolean = false,
     val tileVolumes: Map<String, Float> = emptyMap(),

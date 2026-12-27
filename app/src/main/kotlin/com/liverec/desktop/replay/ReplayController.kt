@@ -39,6 +39,7 @@ import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.recorder.FlvRecorder
 import com.liverec.desktop.recorder.FlvTag
 import com.liverec.desktop.recorder.FlvTagSink
+import com.liverec.desktop.recorder.LiveFlvRelayHub
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.recorder.RoomOverrides
@@ -2144,6 +2145,7 @@ object ReplayController {
         var buffer: ReplayChunkBuffer? = null
         var danmakuBuffer: ReplayDanmakuBuffer? = null
         var handle: Handle? = null
+        var relayChannelRef: LiveFlvRelayHub.RelayChannel? = null
         var danmakuJob: Job? = null
         var statsJob: Job? = null
         var cleanEnd = false
@@ -2257,11 +2259,16 @@ object ReplayController {
             }
             // tagSink != null 时 FlvRecorder 绝不读写 sessionDir；纯内存模式不预先创建目录。
             val recorderSessionDir = materializedBufferDir.get() ?: File(ReplayStorage.root(), ".ram-placeholder")
+            val relayChannel = LiveFlvRelayHub.openChannel(key)
+            relayChannelRef = relayChannel
             val recorder = FlvRecorder(
                 sessionDir = recorderSessionDir,
                 resolve = {
                     live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
-                        .also(lastInfo::set)
+                        .also { info ->
+                            lastInfo.set(info)
+                            relayChannel.updateQualityLabel(info.qualityLabel)
+                        }
                 },
                 ffmpegBinProvider = { ffmpegPathProvider() },
                 tagSink = replayTagSink,
@@ -2272,6 +2279,8 @@ object ReplayController {
                     live.reportStreamSuccess(roomId, healthy.url)
                 },
             )
+            recorder.onRelayTag = relayChannel::onTag
+            recorder.onRelayReset = relayChannel::onStreamReset
             val replayHandle = Handle(
                 key = key,
                 materializedBufferDir = materializedBufferDir,
@@ -2378,7 +2387,13 @@ object ReplayController {
             }
 
             mutate(key) { it.copy(phase = ReplayPhase.BUFFERING, message = null) }
-            recorder.run()
+            try {
+                recorder.run()
+            } finally {
+                recorder.onRelayTag = null
+                recorder.onRelayReset = null
+                relayChannel.close()
+            }
             finalOutTs = recorder.stats.value.outputDurationMillis
             cleanEnd = true
         } catch (error: CancellationException) {
@@ -2387,6 +2402,9 @@ object ReplayController {
             AppLog.e(TAG, "即时回放缓冲失败：${error.message}", error)
             mutate(key) { it.copy(message = error.message ?: error.javaClass.simpleName) }
         } finally {
+            runCatching { handle?.recorder?.onRelayTag = null }
+            runCatching { handle?.recorder?.onRelayReset = null }
+            runCatching { relayChannelRef?.close() }
             withContext(NonCancellable) {
                 synchronized(lock) {
                     handle?.stopped = true

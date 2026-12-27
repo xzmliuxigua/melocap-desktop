@@ -1,5 +1,9 @@
 package com.liverec.desktop.multiview
 
+import com.liverec.desktop.danmaku.DanmakuClient
+import com.liverec.desktop.danmaku.DanmakuItem
+import com.liverec.desktop.danmaku.DanmakuKind
+import com.liverec.desktop.danmaku.LiveDanmakuHub
 import com.liverec.desktop.data.ConfigCodec
 import com.liverec.desktop.data.ConfigTransfer
 import com.liverec.desktop.data.MonitorConfig
@@ -12,8 +16,27 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.QUALITY_AUTO
+import com.liverec.desktop.platform.StreamFallback
+import com.liverec.desktop.platform.StreamFormat
+import com.liverec.desktop.platform.StreamInfo
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.decoderInputOptions
+import com.liverec.desktop.recorder.Flv
+import com.liverec.desktop.recorder.FlvTag
+import com.liverec.desktop.recorder.LiveFlvRelayHub
+import kotlinx.coroutines.delay
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -92,10 +115,18 @@ class MultiViewTest {
             height = 540,
             fps = 25,
             scaleMode = MultiViewScaleMode.COVER,
+            hwaccel = "d3d11va",
         )
+        assertFalse("Must never pass -flags low_delay (disables FF_THREAD_FRAME)", dualArgs.contains("low_delay"))
+        assertTrue(dualArgs.contains("-hwaccel"))
+        assertTrue(dualArgs.contains("d3d11va"))
+        assertTrue(dualArgs.contains("-fps_mode"))
+        assertTrue(dualArgs.contains("passthrough"))
         assertTrue(dualArgs.contains("tcp://127.0.0.1:12345"))
         assertTrue(dualArgs.contains("pipe:1"))
         val vfArg = dualArgs.first { it.contains("force_original_aspect_ratio=increase") }
+        assertTrue(vfArg.startsWith("setpts=PTS-STARTPTS,"))
+        assertTrue(vfArg.contains("flags=fast_bilinear"))
         assertTrue(vfArg.contains("crop=960:540"))
         assertTrue(vfArg.contains("setsar=1"))
         assertTrue("fps filter should precede scale to save CPU", vfArg.indexOf("fps=25") < vfArg.indexOf("scale="))
@@ -108,9 +139,27 @@ class MultiViewTest {
             width = 640,
             height = 360,
             fps = 24,
+            hwaccel = "d3d11va",
         )
+        assertFalse(audioOnlyArgs.contains("-hwaccel"))
         assertFalse(audioOnlyArgs.contains("rawvideo"))
         assertEquals("pipe:1", audioOnlyArgs.last())
+
+        // Same-round CDN fallback candidates deduplicate while inheriting headers
+        val withFallbacks = StreamInfo(
+            url = "https://cdn1.example.com/a.flv",
+            format = StreamFormat.FLV,
+            headers = mapOf("Referer" to "https://live.example.com/"),
+            fallbacks = listOf(
+                StreamFallback(url = "https://cdn1.example.com/a.flv", format = StreamFormat.FLV),
+                StreamFallback(url = "https://cdn2.example.com/b.flv", format = StreamFormat.FLV),
+            ),
+        )
+        val candidates = MultiViewTilePlayer.buildCandidateInputs(withFallbacks, "test")
+        assertEquals(2, candidates.size)
+        assertEquals("https://cdn2.example.com/b.flv", candidates[1].url)
+        assertEquals("https://live.example.com/", candidates[1].headers["Referer"])
+        assertTrue(MultiViewTilePlayer.detectHwaccelFailureFromStderr("Device creation failed: -12. d3d11va"))
 
         val hlsInput = MediaInput.RemoteSingle(url = "https://live.example.com/index.m3u8?k=1", isLive = true)
         val hlsArgs = MultiViewTilePlayer.buildLiveArgs(
@@ -189,6 +238,7 @@ class MultiViewTest {
             autoFillLive = true,
             autoReplaceOffline = true,
             directorCutMode = true,
+            autoFocusOnSurge = true,
             soloMode = false,
             muted = true,
             tileVolumes = mapOf("a" to 0.75f, "b" to 1.5f),
@@ -445,5 +495,182 @@ class MultiViewTest {
         } finally {
             tempParent.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `ManagedSkiaFrame refcounting prevents premature native close and releases cleanly on zero refs`() {
+        val pixels = ByteArray(16 * 16 * 4) { 0x40 }
+        val info = ImageInfo(16, 16, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+        val raw = SkiaImage.makeRaster(info, pixels, 16 * 4)
+        val frame = ManagedSkiaFrame(raw)
+
+        assertFalse(frame.isReleased)
+        assertTrue(frame.tryAcquire())
+        // Owner releases while render thread still holds 1 ref -> native image must stay alive!
+        frame.release()
+        assertFalse(frame.isReleased)
+        assertFalse(raw.isClosed)
+        assertNotNull(frame.toAwtImageOrNull())
+        // Render thread finishes -> native image closes immediately
+        frame.release()
+        assertTrue(frame.isReleased)
+        assertTrue(raw.isClosed)
+        assertFalse(frame.tryAcquire())
+        assertNull(frame.toAwtImageOrNull())
+    }
+
+    @Test
+    fun `MultiViewFramePacer paces burst arrivals smoothly without violent min-interval frame dropping`() {
+        val pacer = MultiViewFramePacer(frameBytes = 16, targetFps = 30, capacity = 6)
+        val presented = mutableListOf<Byte>()
+        val presenter = Thread {
+            pacer.runPresentationLoop { bytes ->
+                presented += bytes[0]
+            }
+        }
+        presenter.start()
+        try {
+            // Simulate a 6-frame HTTP-FLV burst arriving within 1ms
+            for (i in 1..6) {
+                val buf = pacer.borrowWriteBuffer()
+                buf[0] = i.toByte()
+                assertTrue(pacer.enqueue(buf))
+            }
+            val deadline = System.currentTimeMillis() + 1_500L
+            while (presented.size < 6 && System.currentTimeMillis() < deadline) {
+                Thread.sleep(15L)
+            }
+            assertEquals("All 6 burst frames must be smoothly presented instead of dropped", listOf<Byte>(1, 2, 3, 4, 5, 6), presented)
+            assertEquals(0L, pacer.droppedCount())
+        } finally {
+            pacer.close()
+            presenter.join(500L)
+        }
+
+        // BALANCED side tiles downshift quality while hero/focused and HIGH stay QUALITY_AUTO
+        assertEquals(QUALITY_AUTO, pickPreviewQualityCode(PlatformId.BILIBILI, isHeroOrFocused = true, qualityPreset = MultiViewQualityPreset.BALANCED))
+        assertEquals(QUALITY_AUTO, pickPreviewQualityCode(PlatformId.BILIBILI, isHeroOrFocused = false, qualityPreset = MultiViewQualityPreset.HIGH))
+        assertNotEquals(QUALITY_AUTO, pickPreviewQualityCode(PlatformId.BILIBILI, isHeroOrFocused = false, qualityPreset = MultiViewQualityPreset.BALANCED))
+    }
+
+    @Test
+    fun `LiveFlvRelayHub fans out normalized FLV over loopback HTTP without blocking publisher`() {
+        val key = "bilibili:relay_test_${System.nanoTime()}"
+        val channel = LiveFlvRelayHub.openChannel(key, "原画")
+        try {
+            // Before any media tag arrives, preview is not yet advertised
+            assertNull(LiveFlvRelayHub.resolveLocalStream(key))
+
+            val videoCfg = FlvTag(Flv.TAG_VIDEO, 0L, byteArrayOf(0x17, 0x00, 0x00, 0x00, 0x00, 0x01, 0x64))
+            val interFrame = FlvTag(Flv.TAG_VIDEO, 4500L, byteArrayOf(0x27, 0x01, 0x00, 0x00, 0x00, 0x09, 0x08))
+            val keyframe = FlvTag(Flv.TAG_VIDEO, 5000L, byteArrayOf(0x17, 0x01, 0x00, 0x00, 0x00, 0x11, 0x22))
+            channel.onTag(videoCfg, 0L)
+            // Inter-frame before first keyframe must NOT mark relay ready
+            channel.onTag(interFrame, 4500L)
+            assertNull(LiveFlvRelayHub.resolveLocalStream(key))
+            channel.onTag(keyframe, 5000L)
+
+            val localStream = LiveFlvRelayHub.resolveLocalStream(key)
+            assertNotNull("Local FLV relay URL should be available after first keyframe", localStream)
+            assertTrue(localStream!!.url.startsWith("http://127.0.0.1:"))
+            assertEquals("原画", localStream.qualityLabel)
+
+            // Loopback local relay must disable FFmpeg HTTP -reconnect for instant EOF fallback
+            val relayInput = MediaInput.RemoteSingle(url = localStream.url, isLive = true)
+            val relayOpts = relayInput.decoderInputOptions(localStream.url, 0L)
+            assertFalse("Loopback relay URL must not pass -reconnect", relayOpts.contains("-reconnect"))
+
+            val conn = (URL(localStream.url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 2_000
+                readTimeout = 2_000
+            }
+            try {
+                assertEquals(200, conn.responseCode)
+                val header = ByteArray(13)
+                var read = 0
+                val inp = conn.inputStream
+                while (read < header.size) {
+                    val n = inp.read(header, read, header.size - read)
+                    assertTrue("Expected valid 13-byte FLV header", n > 0)
+                    read += n
+                }
+                assertEquals('F'.code.toByte(), header[0])
+                assertEquals('L'.code.toByte(), header[1])
+                assertEquals('V'.code.toByte(), header[2])
+            } finally {
+                conn.disconnect()
+            }
+        } finally {
+            channel.close()
+        }
+        assertNull(LiveFlvRelayHub.resolveLocalStream(key))
+    }
+
+    @Test
+    fun `LiveDanmakuHub shares one underlying client per room and cleans up when last subscriber leaves`() {
+        val clientsCreated = AtomicInteger(0)
+        val deliveredA = CopyOnWriteArrayList<String>()
+        val deliveredB = CopyOnWriteArrayList<String>()
+        val gotBoth = CountDownLatch(2)
+
+        LiveDanmakuHub.clientFactoryOverride = { _, _ ->
+            clientsCreated.incrementAndGet()
+            object : DanmakuClient {
+                override val id: PlatformId = PlatformId.BILIBILI
+                override suspend fun run(roomId: String, onItem: (DanmakuItem) -> Unit) {
+                    delay(40L)
+                    onItem(DanmakuItem(atMillis = 100L, user = "u1", uid = 1L, text = "666", kind = DanmakuKind.CHAT))
+                    delay(10_000L)
+                }
+            }
+        }
+        try {
+            val subA = LiveDanmakuHub.subscribe(PlatformId.BILIBILI, "998877") {
+                deliveredA += it.text
+                gotBoth.countDown()
+            }
+            val subB = LiveDanmakuHub.subscribe(PlatformId.BILIBILI, "998877") {
+                deliveredB += it.text
+                gotBoth.countDown()
+            }
+            assertTrue("Both subscribers should receive danmaku", gotBoth.await(3, TimeUnit.SECONDS))
+            assertEquals("Two subscribers on the same room must share 1 connection", 1, clientsCreated.get())
+            assertEquals(listOf("666"), deliveredA)
+            assertEquals(listOf("666"), deliveredB)
+            assertEquals(2, LiveDanmakuHub.subscriberCount(PlatformId.BILIBILI, "998877"))
+
+            subA.close()
+            assertEquals(1, LiveDanmakuHub.subscriberCount(PlatformId.BILIBILI, "998877"))
+            subB.close()
+            assertEquals(0, LiveDanmakuHub.subscriberCount(PlatformId.BILIBILI, "998877"))
+            assertEquals(0, LiveDanmakuHub.activeRoomCount())
+        } finally {
+            LiveDanmakuHub.clientFactoryOverride = null
+            LiveDanmakuHub.shutdown()
+        }
+    }
+
+    @Test
+    fun `autoFocusOnSurge promotes exploding sub-tile to hero with 15s cooldown anti-thrash`() {
+        MultiViewController.setScreenVisible(true)
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "s0")
+        MultiViewController.assignSlot(1, "s1")
+        MultiViewController.assignSlot(2, "s2")
+        MultiViewController.setAutoFocusOnSurge(true)
+
+        val t0 = 1_700_000_000_000L
+        MultiViewController.notifySurgeForTest(slotIndex = 2, ratio = 3.6f, nowMillis = t0)
+        val afterFirst = MultiViewController.state.value
+        assertEquals("s2", afterFirst.tiles[0].streamerId)
+        assertEquals(0, afterFirst.soloSlotIndex)
+
+        // Second surge 5s later (< 15s cooldown) must NOT thrash slot 0 away
+        MultiViewController.notifySurgeForTest(slotIndex = 1, ratio = 4.2f, nowMillis = t0 + 5_000L)
+        assertEquals("s2", MultiViewController.state.value.tiles[0].streamerId)
+
+        // Third surge 16s later (>= 15s cooldown) promotes slot 1 cleanly
+        MultiViewController.notifySurgeForTest(slotIndex = 1, ratio = 4.5f, nowMillis = t0 + 16_000L)
+        assertEquals("s1", MultiViewController.state.value.tiles[0].streamerId)
     }
 }

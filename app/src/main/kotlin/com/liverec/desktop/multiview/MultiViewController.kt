@@ -4,7 +4,6 @@ import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.graphics.ImageBitmap
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MultiViewLayout
@@ -16,6 +15,7 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomStatus
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.replay.ReplayController
 import kotlinx.coroutines.CoroutineScope
@@ -36,6 +36,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * 专业导播级多画面监控室控制器：
@@ -48,6 +49,7 @@ object MultiViewController {
     private const val TAG = "MultiView"
     internal const val OFFLINE_REPLACE_GRACE_MS = 25_000L
     private const val OFFLINE_SWEEP_INTERVAL_MS = 5_000L
+    internal const val AUTO_SURGE_FOCUS_COOLDOWN_MS = 15_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cleanupThreadSeq = AtomicInteger(0)
@@ -63,9 +65,11 @@ object MultiViewController {
     private val _state = MutableStateFlow(MultiViewUiState())
     val state: StateFlow<MultiViewUiState> = _state.asStateFlow()
 
-    // 每格独立帧 State 与音频电平 FloatState：仅 Canvas 绘制期读取，25~30fps 刷新零重组
-    private val slotFrameStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<ImageBitmap?>(null) }
+    // 每格独立帧 State 与音频电平 FloatState：仅 Canvas 绘制期读取，25~30fps 刷新零重组且无锁投递
+    private val slotFrameStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<ManagedSkiaFrame?>(null) }
     private val slotAudioLevelStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableFloatStateOf(0f) }
+    private val slotActivePlayerRefs = Array(MultiViewPrefs.MAX_SLOTS) { AtomicReference<MultiViewTilePlayer?>(null) }
+    private val slotCallbackLocks = Array(MultiViewPrefs.MAX_SLOTS) { Any() }
 
     private data class ActiveTileEntry(
         val streamerId: String,
@@ -97,6 +101,8 @@ object MultiViewController {
     private var autoFillLive: Boolean = false
     private var autoReplaceOffline: Boolean = false
     private var directorCutMode: Boolean = false
+    private var autoFocusOnSurge: Boolean = false
+    private var lastAutoSurgeFocusMillis: Long = 0L
     private var soloMode: Boolean = true
     private var globalMuted: Boolean = false
     private var soloSlotIndex: Int = 0
@@ -112,7 +118,7 @@ object MultiViewController {
     private var latestStatuses: Map<String, RoomStatus> = emptyMap()
     private var latestFfmpegPath: String = MonitorConfig.defaultFfmpegPath()
 
-    fun frameStateFor(slotIndex: Int): State<ImageBitmap?> =
+    fun frameStateFor(slotIndex: Int): State<ManagedSkiaFrame?> =
         slotFrameStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
 
     fun audioLevelStateFor(slotIndex: Int): FloatState =
@@ -358,40 +364,103 @@ object MultiViewController {
         }
     }
 
+    fun setAutoFocusOnSurge(enabled: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (autoFocusOnSurge == enabled) return
+            autoFocusOnSurge = enabled
+            persistPrefsLocked()
+            publishUiStateLocked()
+        }
+    }
+
     /**
      * 导播切台：将指定副格与第 1 格主画面互换，并瞬时切声到第 1 格（同时唤醒若处于休眠态的主画面）。
      */
     fun promoteSlotToHeroAndListen(slotIndex: Int) {
         ensureStarted()
         synchronized(lock) {
-            if (slotIndex !in 0 until layout.slotCount) return
-            val targetSid = slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() } ?: return
-            if (slotIndex > 0) {
-                swapSlotMetadataLocked(slotIndex, 0)
-            }
-            pausedSlots.remove(0)
-            var prefsDirty = slotIndex > 0
-            if (soloMode) {
-                soloSlotIndex = 0
-                if (globalMuted) {
-                    globalMuted = false
-                    audioMixer.setGlobalMuted(false)
-                    prefsDirty = true
-                }
-            } else {
-                multiListenSlots.add(0)
-                if (globalMuted) {
-                    globalMuted = false
-                    audioMixer.setGlobalMuted(false)
-                    prefsDirty = true
-                }
-            }
-            latestStreamers.firstOrNull { it.id == targetSid }?.let { streamer ->
-                ReplayController.setSelectedTarget(streamer.sessionKey)
-            }
-            if (prefsDirty) persistPrefsLocked()
-            reconcileLocked()
+            promoteSlotToHeroAndListenLocked(slotIndex)
         }
+    }
+
+    private fun promoteSlotToHeroAndListenLocked(slotIndex: Int) {
+        if (slotIndex !in 0 until layout.slotCount) return
+        val targetSid = slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() } ?: return
+        if (slotIndex > 0) {
+            swapSlotMetadataLocked(slotIndex, 0)
+        }
+        pausedSlots.remove(0)
+        var prefsDirty = slotIndex > 0
+        if (soloMode) {
+            soloSlotIndex = 0
+            if (globalMuted) {
+                globalMuted = false
+                audioMixer.setGlobalMuted(false)
+                prefsDirty = true
+            }
+        } else {
+            multiListenSlots.add(0)
+            if (globalMuted) {
+                globalMuted = false
+                audioMixer.setGlobalMuted(false)
+                prefsDirty = true
+            }
+        }
+        latestStreamers.firstOrNull { it.id == targetSid }?.let { streamer ->
+            ReplayController.setSelectedTarget(streamer.sessionKey)
+        }
+        if (prefsDirty) persistPrefsLocked()
+        reconcileLocked()
+    }
+
+    private fun handleSlotSurge(slotIndex: Int, playerRef: MultiViewTilePlayer?, nowMillis: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            if (playerRef != null && activeTiles[slotIndex]?.player !== playerRef) return
+            if (!autoFocusOnSurge || !isActiveLocked()) return
+            if (focusedSlotIndex != null) return
+            if (slotIndex !in 0 until layout.slotCount) return
+            if (slotIndex in pausedSlots || slotStreamerIds[slotIndex].isEmpty()) return
+            if (nowMillis - lastAutoSurgeFocusMillis < AUTO_SURGE_FOCUS_COOLDOWN_MS) return
+            lastAutoSurgeFocusMillis = nowMillis
+            if (layout.supportsDirectorCut && slotIndex > 0) {
+                promoteSlotToHeroAndListenLocked(slotIndex)
+            } else {
+                var muteChanged = false
+                if (soloMode) {
+                    soloSlotIndex = slotIndex
+                } else {
+                    multiListenSlots.add(slotIndex)
+                }
+                if (globalMuted) {
+                    globalMuted = false
+                    audioMixer.setGlobalMuted(false)
+                    muteChanged = true
+                }
+                if (muteChanged) persistPrefsLocked()
+                val sid = slotStreamerIds[slotIndex]
+                latestStreamers.firstOrNull { it.id == sid }?.let { streamer ->
+                    ReplayController.setSelectedTarget(streamer.sessionKey)
+                }
+                syncAllAudioLocked()
+                publishUiStateLocked()
+            }
+        }
+    }
+
+    internal fun notifySurgeForTest(slotIndex: Int, ratio: Float, nowMillis: Long = System.currentTimeMillis()) {
+        synchronized(lock) {
+            if (slotIndex in 0 until layout.slotCount) {
+                val cur = runtimeBySlot[slotIndex] ?: MultiViewTilePlayer.TileRuntimeState(MultiViewTilePhase.PLAYING)
+                runtimeBySlot[slotIndex] = cur.copy(
+                    phase = MultiViewTilePhase.PLAYING,
+                    danmakuSurgeRatio = ratio,
+                    danmakuSurgeActive = true,
+                )
+            }
+        }
+        handleSlotSurge(slotIndex, playerRef = null, nowMillis = nowMillis)
+        synchronized(lock) { publishUiStateLocked() }
     }
 
     /**
@@ -985,6 +1054,7 @@ object MultiViewController {
         }
 
         val focus = focusedSlotIndex?.takeIf { it in visibleSlots }
+        var startedCountInRound = 0
         for (slotIdx in visibleSlots) {
             if (focus != null && slotIdx != focus) {
                 stopTileLocked(slotIdx)
@@ -1043,19 +1113,22 @@ object MultiViewController {
                 audioMixer = audioMixer,
                 scope = scope,
                 submitCleanup = ::submitCleanup,
-                onFrame = { bmp ->
-                    synchronized(lock) {
-                        if (activeTiles[slotIdx]?.player === playerRef) {
-                            slotFrameStates[slotIdx].value = bmp
+                onFrame = { frame ->
+                    synchronized(slotCallbackLocks[slotIdx]) {
+                        if (slotActivePlayerRefs[slotIdx].get() === playerRef) {
+                            slotFrameStates[slotIdx].value = frame
                         }
                     }
                 },
                 onAudioLevel = { lvl ->
-                    synchronized(lock) {
-                        if (activeTiles[slotIdx]?.player === playerRef) {
+                    synchronized(slotCallbackLocks[slotIdx]) {
+                        if (slotActivePlayerRefs[slotIdx].get() === playerRef) {
                             slotAudioLevelStates[slotIdx].floatValue = lvl
                         }
                     }
+                },
+                onSurgeTriggered = { _ ->
+                    handleSlotSurge(slotIdx, playerRef)
                 },
                 onStateChanged = { runtime ->
                     synchronized(lock) {
@@ -1067,6 +1140,7 @@ object MultiViewController {
                 },
             )
             playerRef = player
+            slotActivePlayerRefs[slotIdx].set(player)
             activeTiles[slotIdx] = ActiveTileEntry(
                 streamerId = sid,
                 renderSpec = spec,
@@ -1077,7 +1151,10 @@ object MultiViewController {
             val audioOn = shouldSlotEmitAudioLocked(slotIdx)
             val vol = tileVolumes[sid] ?: 1f
             val dmOn = slotIdx in danmakuEnabledSlots
-            player.start(audioEnabled = audioOn, volume = vol, danmaku = dmOn)
+            // 多路同时起播按 150ms 阶梯错峰（上限 900ms），避免瞬间并发打穿快手/B站/抖音/小红书限流
+            val staggerMs = (startedCountInRound * 150L).coerceAtMost(900L)
+            startedCountInRound++
+            player.start(audioEnabled = audioOn, volume = vol, danmaku = dmOn, initialDelayMs = staggerMs)
         }
 
         updateOfflineTimersLocked(System.currentTimeMillis())
@@ -1109,9 +1186,12 @@ object MultiViewController {
 
     private fun stopTileLocked(slotIndex: Int) {
         val removed = activeTiles.remove(slotIndex)
+        synchronized(slotCallbackLocks[slotIndex]) {
+            slotActivePlayerRefs[slotIndex].set(null)
+            slotFrameStates[slotIndex].value = null
+            slotAudioLevelStates[slotIndex].floatValue = 0f
+        }
         removed?.player?.stopAsync()
-        slotFrameStates[slotIndex].value = null
-        slotAudioLevelStates[slotIndex].floatValue = 0f
         runtimeBySlot.remove(slotIndex)
     }
 
@@ -1146,6 +1226,9 @@ object MultiViewController {
                 danmakuEnabled = idx in danmakuEnabledSlots,
                 recentDanmaku = if (activeNow && !isPaused) runtime?.recentDanmaku.orEmpty() else emptyList(),
                 qualityLabel = runtime?.qualityLabel,
+                isLocalRelay = activeNow && !isPaused && runtime?.isLocalRelay == true && phase == MultiViewTilePhase.PLAYING,
+                danmakuSurgeRatio = if (activeNow && !isPaused) runtime?.danmakuSurgeRatio ?: 0f else 0f,
+                danmakuSurgeActive = activeNow && !isPaused && runtime?.danmakuSurgeActive == true && phase == MultiViewTilePhase.PLAYING,
                 renderSpec = computeTileRenderSpec(layout, idx, qualityPreset, isFocused = focus == idx),
                 reconnectAttempt = runtime?.reconnectAttempt ?: 0,
             )
@@ -1157,6 +1240,7 @@ object MultiViewController {
             autoFillLive = autoFillLive,
             autoReplaceOffline = autoReplaceOffline,
             directorCutMode = directorCutMode,
+            autoFocusOnSurge = autoFocusOnSurge,
             soloMode = soloMode,
             globalMuted = globalMuted,
             soloSlotIndex = soloSlotIndex.coerceIn(0, count - 1),
@@ -1181,6 +1265,7 @@ object MultiViewController {
         autoFillLive = clean.autoFillLive
         autoReplaceOffline = clean.autoReplaceOffline
         directorCutMode = clean.directorCutMode
+        autoFocusOnSurge = clean.autoFocusOnSurge
         soloMode = clean.soloMode
         globalMuted = clean.muted
         popoutAlwaysOnTop = clean.popoutAlwaysOnTop
@@ -1208,6 +1293,7 @@ object MultiViewController {
             autoFillLive = autoFillLive,
             autoReplaceOffline = autoReplaceOffline,
             directorCutMode = directorCutMode,
+            autoFocusOnSurge = autoFocusOnSurge,
             soloMode = soloMode,
             muted = globalMuted,
             tileVolumes = tileVolumes.toMap(),
@@ -1251,6 +1337,8 @@ object MultiViewController {
             autoFillLive = false
             autoReplaceOffline = false
             directorCutMode = false
+            autoFocusOnSurge = false
+            lastAutoSurgeFocusMillis = 0L
             soloMode = true
             globalMuted = false
             soloSlotIndex = 0

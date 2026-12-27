@@ -1,7 +1,5 @@
 package com.liverec.desktop.player
 
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.SessionMarker
@@ -111,8 +109,8 @@ class PlaybackController private constructor(
     private val _positionMillisFlow = MutableStateFlow(0L)
     val positionMillisFlow: StateFlow<Long> = _positionMillisFlow.asStateFlow()
 
-    private val _frame = MutableStateFlow<ImageBitmap?>(null)
-    val frame: StateFlow<ImageBitmap?> = _frame.asStateFlow()
+    private val _frame = MutableStateFlow<ManagedSkiaFrame?>(null)
+    val frame: StateFlow<ManagedSkiaFrame?> = _frame.asStateFlow()
 
     private var source: FfmpegVideoSource? = null
     @Volatile private var audio: AudioOutput? = null
@@ -793,11 +791,6 @@ class PlaybackController private constructor(
         val isEmpty: Boolean get() = source == null && audio == null
     }
 
-    private data class BuiltFrame(
-        val image: Image,
-        val bitmap: ImageBitmap,
-    )
-
     override fun close() {
         // 在 Swing EDT（UI 线程）调用时立即返回并由后台守护线程并行回收进程与声卡，杜绝关闭播放器卡死 UI；
         // 在非 UI 线程（如单测或后台收尾）调用时并行终止并等待退出，保证返回瞬间零残留子进程。
@@ -822,7 +815,7 @@ class PlaybackController private constructor(
                 val detached = detachPlaybackLocked()
                 val detachedProbe = probeProcess.detachActiveAndClose()
                 _frame.value = null
-                val imagesToClose = if (pendingClose.isEmpty()) {
+                val framesToRelease = if (pendingClose.isEmpty()) {
                     emptyList()
                 } else {
                     pendingClose.toList().also { pendingClose.clear() }
@@ -835,9 +828,9 @@ class PlaybackController private constructor(
                     }
                 }
                 submitted += enqueueDetachedCleanup(detached)
-                if (imagesToClose.isNotEmpty()) {
+                if (framesToRelease.isNotEmpty()) {
                     submitted += submitCleanupTask {
-                        imagesToClose.forEach { img -> runCatching { img.close() } }
+                        framesToRelease.forEach { f -> f.release() }
                     }
                 }
             }
@@ -1140,29 +1133,29 @@ class PlaybackController private constructor(
                 }
 
                 frameIndex++
-                // Skia 像素拷贝（数 MB 到数十 MB）在 pendingLock 外完成，不阻塞 UI 线程调用 pause/seek/close。
+                // Skia 像素拷贝（仅 1 次原生拷贝，零 SkBitmap 二次分配）在 pendingLock 外完成，不阻塞 UI 线程调用 pause/seek/close。
                 val builtFrame = runCatching { buildSkiaFrame(bytes, frameImageInfo, rowBytes) }
                     .onFailure {
                         if (frameIndex == 1L) AppLog.w(TAG, "生成播放画面失败：${it.message}")
                     }
                     .getOrNull()
 
-                var staleImage: Image? = null
-                var evictedImage: Image? = null
+                var staleFrame: ManagedSkiaFrame? = null
+                var evictedFrame: ManagedSkiaFrame? = null
                 synchronized(pendingLock) {
                     if (closed || myGeneration != generation) {
-                        staleImage = builtFrame?.image
+                        staleFrame = builtFrame
                     } else if (paused && frameIndex > 1L) {
                         // 在无锁拷帧期间触发了 pause()：保留 pause() 记录的精确位置，丢弃过时帧避免位置/画面回跳。
                         decodedFrames = frameIndex
-                        evictedImage = builtFrame?.image
+                        evictedFrame = builtFrame
                     } else {
                         if (builtFrame != null) {
-                            if (pendingClose.size >= 5) {
-                                evictedImage = pendingClose.removeFirst()
+                            if (pendingClose.size >= 3) {
+                                evictedFrame = pendingClose.removeFirst()
                             }
-                            pendingClose.addLast(builtFrame.image)
-                            _frame.value = builtFrame.bitmap
+                            pendingClose.addLast(builtFrame)
+                            _frame.value = builtFrame
                         }
                         decodedFrames = frameIndex
                         val nextRaw = computeFrameGlobalMillis(loopStreamStart, frameIndex, frameDurationMs)
@@ -1184,11 +1177,11 @@ class PlaybackController private constructor(
                         }
                     }
                 }
-                if (staleImage != null) {
-                    runCatching { staleImage.close() }
+                if (staleFrame != null) {
+                    staleFrame.release()
                     return@launch
                 }
-                evictedImage?.let { runCatching { it.close() } }
+                evictedFrame?.release()
 
                 applyAbRepeatIfNeeded(myGeneration)
                 if (frameIndex == 1L && paused) {
@@ -1485,33 +1478,13 @@ class PlaybackController private constructor(
     }
 
     /**
-     * 最近几帧的 Skia Image，用于延迟释放。
-     *
-     * ## 为什么必须手动关
-     *
-     * Skia 的像素内存是 native 内存，JVM 的 GC 看不见它。每帧 1280×720×4 = 2.7MB，
-     * 30fps 就是 83MB/s —— 不手动 close，播 90 秒就能把进程吃到 1GB 以上，
-     * 播一场 30 分钟的直播必然崩。
-     *
-     * ## 为什么留 5 帧再关
-     *
-     * Compose Desktop 在独立的渲染线程上取帧绘制。刚换上去的帧如果立刻把上一帧关掉，
-     * 渲染线程可能正在画它，会踩到已释放内存（表现为花屏或进程直接挂）。
-     * 留 5 帧（约 160ms）的缓冲，足够渲染线程把旧帧用完。
+     * 最近几帧的 [ManagedSkiaFrame]，配合原子引用计数做延迟释放（保留当前帧 + 2 帧缓冲，淘汰即精准释放原生内存）。
      */
-    private val pendingClose = ArrayDeque<Image>()
+    private val pendingClose = ArrayDeque<ManagedSkiaFrame>()
 
-    /** 在 [pendingLock] 之外将原始 BGRA 像素拷贝为 Skia Image 与 Compose ImageBitmap。 */
-    private fun buildSkiaFrame(bytes: ByteArray, imageInfo: ImageInfo, rowBytes: Int): BuiltFrame {
-        val image = Image.makeRaster(imageInfo, bytes, rowBytes)
-        val bitmap = try {
-            image.toComposeImageBitmap()
-        } catch (e: Throwable) {
-            image.close()
-            throw e
-        }
-        return BuiltFrame(image, bitmap)
-    }
+    /** 在 [pendingLock] 之外将原始 BGRA 像素单次拷贝为 [ManagedSkiaFrame]，零 `SkBitmap` 二次重绘。 */
+    private fun buildSkiaFrame(bytes: ByteArray, imageInfo: ImageInfo, rowBytes: Int): ManagedSkiaFrame =
+        ManagedSkiaFrame(Image.makeRaster(imageInfo, bytes, rowBytes))
 
     companion object {
         /** 与本地构造方式一致：由调用方调用 open() 探测，play() 开始播放。 */

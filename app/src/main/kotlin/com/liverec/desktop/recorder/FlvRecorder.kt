@@ -134,6 +134,15 @@ class FlvRecorder(
     @Volatile
     var onSegmentClosed: ((File, Long) -> Unit)? = null
 
+    /**
+     * 可选本地录看同源扇出钩子：每次归一化 FLV Tag 与流边界重置时做非阻塞内存推送，绝不影响写盘速度。
+     */
+    @Volatile
+    var onRelayTag: ((FlvTag, Long) -> Unit)? = null
+
+    @Volatile
+    var onRelayReset: (() -> Unit)? = null
+
     /** 拷一份已完成分段的「文件名 → 时长」，按完成顺序。 */
     fun segmentDurations(): List<Pair<String, Long>> = synchronized(finishedSpans) { finishedSpans.toList() }
 
@@ -728,6 +737,9 @@ class FlvRecorder(
                             hasConnectedBefore -> tagSink.onStreamReset("reconnect")
                         }
                     }
+                    if (jumped || hasConnectedBefore) {
+                        onRelayReset?.invoke()
+                    }
                     hasConnectedBefore = true
                     firstTagOfConnection = false
                 } else if (!skipJumpCheck && tag.timestamp > lastRawTs) {
@@ -751,6 +763,7 @@ class FlvRecorder(
                     val normalizedTag = if (tag.isScript) Flv.sanitizeScriptTag(tag) else tag
                     val outTs = (normalizedTag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
                     maxOutputTs = outTs
+                    onRelayTag?.invoke(normalizedTag, outTs)
                     val written = tagSink.onTag(normalizedTag, outTs, now)
                     pulled += written
                     bytesTotal += written
@@ -790,6 +803,7 @@ class FlvRecorder(
         if (normalizedTag.isVideo) seenVideo = true
         if (normalizedTag.isScript) {
             scriptTag = normalizedTag
+            onRelayTag?.invoke(normalizedTag, maxOutputTs)
             // 已有活跃分段时，避免把新连接/中途下发的 scriptTag 写进旧段中间
             if (segment != null && segmentMediaFrames > 0) return 0L
         }
@@ -798,6 +812,8 @@ class FlvRecorder(
             val prev = videoConfig
             val changed = prev != null && !prev.data.contentEquals(normalizedTag.data)
             videoConfig = normalizedTag
+            if (changed) onRelayReset?.invoke()
+            onRelayTag?.invoke(normalizedTag, maxOutputTs)
             if (segment != null && segmentMediaFrames > 0) {
                 if (changed) {
                     AppLog.w(TAG, "检测到视频编码序列头（SPS/PPS）变化，等待下一关键帧无损切新分段")
@@ -815,6 +831,8 @@ class FlvRecorder(
             val prev = audioConfig
             val changed = prev != null && !prev.data.contentEquals(normalizedTag.data)
             audioConfig = normalizedTag
+            if (changed) onRelayReset?.invoke()
+            onRelayTag?.invoke(normalizedTag, maxOutputTs)
             if (segment != null && segmentMediaFrames > 0) {
                 if (changed) {
                     AppLog.w(TAG, "检测到音频编码序列头变化，等待下一关键帧无损切新分段")
@@ -889,6 +907,9 @@ class FlvRecorder(
             segmentStartOutTs = outTs
         }
         seg.writeTag(tag, outTs - segmentStartOutTs)
+        if (!tag.isScript && !tag.isVideoConfig && !tag.isAudioConfig) {
+            onRelayTag?.invoke(tag, outTs)
+        }
         if (tag.isVideoConfig) segmentHasVideoConfig = true
         if (tag.isAudioConfig) segmentHasAudioConfig = true
 

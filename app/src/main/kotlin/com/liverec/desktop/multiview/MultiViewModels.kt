@@ -50,6 +50,9 @@ data class MultiViewTileSnapshot(
     val danmakuEnabled: Boolean = false,
     val recentDanmaku: List<MultiViewLiveDanmaku> = emptyList(),
     val qualityLabel: String? = null,
+    val isLocalRelay: Boolean = false,
+    val danmakuSurgeRatio: Float = 0f,
+    val danmakuSurgeActive: Boolean = false,
     val renderSpec: MultiViewRenderSpec = MultiViewRenderSpec(960, 540, 25),
     val reconnectAttempt: Int = 0,
 )
@@ -61,6 +64,7 @@ data class MultiViewUiState(
     val autoFillLive: Boolean = false,
     val autoReplaceOffline: Boolean = false,
     val directorCutMode: Boolean = false,
+    val autoFocusOnSurge: Boolean = false,
     val soloMode: Boolean = true,
     val globalMuted: Boolean = false,
     val soloSlotIndex: Int = 0,
@@ -117,17 +121,25 @@ fun computeTileRenderSpec(
 
 /**
  * 为监控室挑选上游画质档位：
- * 均衡与高清档（及聚焦主画面）均优先拉原画/最高画质保证清晰锐利，仅省资源档向下选档省带宽。
+ * - 高清档、单画面、单格聚焦及 1+2/1+5 主画面（PGM）保持原画/最高画质；
+ * - 均衡档小副格优先向中档清晰度降档（避免小格硬拉 2K60 20Mbps 原画浪费带宽与解码算力）；
+ * - 省资源档全格进一步选低码档位。
  */
 fun pickPreviewQualityCode(
     platform: PlatformId,
     isHeroOrFocused: Boolean,
     qualityPreset: MultiViewQualityPreset,
 ): Int {
-    if (isHeroOrFocused || qualityPreset != MultiViewQualityPreset.ECO) return QUALITY_AUTO
+    if (qualityPreset == MultiViewQualityPreset.HIGH) return QUALITY_AUTO
+    if (isHeroOrFocused && qualityPreset == MultiViewQualityPreset.BALANCED) return QUALITY_AUTO
     val options = Platforms.get(platform).qualityOptions.filter { it.code != QUALITY_AUTO }
     if (options.size < 2) return QUALITY_AUTO
-    return options[(options.size / 2).coerceIn(0, options.lastIndex)].code
+    val targetIdx = if (qualityPreset == MultiViewQualityPreset.ECO) {
+        (options.size * 3 / 4).coerceIn(1, options.lastIndex)
+    } else {
+        (options.size * 2 / 3).coerceIn(1, options.lastIndex)
+    }
+    return options[targetIdx].code
 }
 
 /**

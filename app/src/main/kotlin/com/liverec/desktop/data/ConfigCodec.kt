@@ -888,6 +888,7 @@ internal object ConfigCodec {
                 put("autoFillLive", clean.autoFillLive)
                 put("autoReplaceOffline", clean.autoReplaceOffline)
                 put("directorCutMode", clean.directorCutMode)
+                put("autoFocusOnSurge", clean.autoFocusOnSurge)
                 put("soloMode", clean.soloMode)
                 put("muted", clean.muted)
                 put("popoutAlwaysOnTop", clean.popoutAlwaysOnTop)
@@ -978,6 +979,7 @@ internal object ConfigCodec {
             autoFillLive = json.optBoolean("autoFillLive", false),
             autoReplaceOffline = json.optBoolean("autoReplaceOffline", false),
             directorCutMode = json.optBoolean("directorCutMode", false),
+            autoFocusOnSurge = json.optBoolean("autoFocusOnSurge", false),
             soloMode = json.optBoolean("soloMode", true),
             muted = json.optBoolean("muted", false),
             tileVolumes = volumes,
