@@ -254,6 +254,7 @@ class MultiViewLayoutUiTest {
                 val qualityNode = scene.nodeByDescription("画质档位")
                 val scaleNode = scene.nodeByDescription("完整适应")
                 val fillNode = scene.nodeByDescription("填充在播")
+                val directorCutNode = scene.nodeByDescription("导播切台")
                 val autoFillNode = scene.nodeByDescription("自动补入")
                 val soloNode = scene.nodeByText("单路发声")
 
@@ -269,6 +270,7 @@ class MultiViewLayoutUiTest {
                 assertNotNull("Compact quality button must be visible at 784dp", qualityNode)
                 assertNotNull("Compact scale button must be visible at 784dp", scaleNode)
                 assertNotNull("Compact fill-live button must be visible at 784dp", fillNode)
+                assertNotNull("Compact director-cut button must be visible in 1+2 at 784dp", directorCutNode)
                 assertNotNull("Compact auto-fill button must be visible at 784dp", autoFillNode)
                 assertNotNull("Solo mode chip must be visible at 784dp", soloNode)
 
@@ -286,6 +288,7 @@ class MultiViewLayoutUiTest {
                     "quality" to qualityNode!!,
                     "scale" to scaleNode!!,
                     "fillLive" to fillNode!!,
+                    "directorCut" to directorCutNode!!,
                     "autoFill" to autoFillNode!!,
                 )) {
                     val r = node.boundsInRoot
@@ -330,6 +333,24 @@ class MultiViewLayoutUiTest {
         assertEquals(1, minimized)
         assertEquals(1, toggledMax)
         assertEquals(1, closed)
+
+        // 1c) 单画面布局（SINGLE）无副格，即使开启导播切台也不应显示「切台」按钮与 PGM 角标
+        MultiViewController.resetForTest()
+        MultiViewController.setLayout(MultiViewLayout.SINGLE)
+        MultiViewController.setDirectorCutMode(true)
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(1024, 640), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                        MultiViewScreen(isPopoutWindow = false, hostVisible = false)
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                assertNull("SINGLE layout must not show director-cut chip", scene.nodeByText("切台"))
+                assertNull("SINGLE layout must not show PGM badge", scene.nodeByText("PGM"))
+            }
+        }
 
         // 1b) 宽屏 1440dp 内容宽：验证右侧窗控栏贴右无裁切
         SwingUtilities.invokeAndWait {
@@ -623,7 +644,10 @@ class MultiViewLayoutUiTest {
 
         MultiViewController.resetForTest()
         MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.setDirectorCutMode(true)
         MultiViewController.assignSlot(0, "s-bili-1")
+        MultiViewController.assignSlot(1, "s-bili-2")
+        MultiViewController.setSlotPaused(1, true)
 
         val chrome = WindowChromeActions(
             isMaximized = false,
@@ -678,6 +702,9 @@ class MultiViewLayoutUiTest {
                     assertTrue("Drawer must show real anchor name 无能的名（三角洲行动）", "无能的名（三角洲行动）" in allTexts)
                     assertTrue("Drawer must show live room title 崩坏星穹铁道", "崩坏星穹铁道" in allTexts)
                     assertTrue("Assigned streamer card must show 第 1 格 badge", "第 1 格" in allTexts)
+                    assertTrue("Hero tile must show PGM badge in director cut mode", "PGM" in allTexts)
+                    assertTrue("Paused tile must show 已休眠 badge", "已休眠" in allTexts)
+                    assertTrue("Paused tile must show 恢复画面 button", "恢复画面" in allTexts)
 
                     val cardNode = scene.semanticsNodes().firstOrNull {
                         it.config.getOrNull(SemanticsProperties.TestTag) == "multiview-drawer-card:s-bili-1"

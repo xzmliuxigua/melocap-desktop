@@ -22,6 +22,7 @@ data class MultiViewRenderSpec(
 enum class MultiViewTilePhase {
     EMPTY,
     OFFLINE,
+    PAUSED,
     CONNECTING,
     PLAYING,
     AUDIO_ONLY,
@@ -45,6 +46,7 @@ data class MultiViewTileSnapshot(
     val audioEnabled: Boolean = false,
     val volume: Float = 1f,
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
+    val paused: Boolean = false,
     val danmakuEnabled: Boolean = false,
     val recentDanmaku: List<MultiViewLiveDanmaku> = emptyList(),
     val qualityLabel: String? = null,
@@ -57,6 +59,8 @@ data class MultiViewUiState(
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val autoFillLive: Boolean = false,
+    val autoReplaceOffline: Boolean = false,
+    val directorCutMode: Boolean = false,
     val soloMode: Boolean = true,
     val globalMuted: Boolean = false,
     val soloSlotIndex: Int = 0,
@@ -142,6 +146,30 @@ internal fun fillEmptySlotsWithLive(
     var cursor = 0
     for (i in result.indices) {
         if (result[i].isEmpty() && cursor < candidates.size) {
+            result[i] = candidates[cursor++]
+        }
+    }
+    return result
+}
+
+/**
+ * 纯函数下播替换：将满足持续下播宽限期、未聚焦且未手动休眠的格位替换为其他未上墙的在播主播。
+ */
+internal fun replaceOfflineSlotsWithLive(
+    currentSlots: List<String>,
+    slotCount: Int,
+    eligibleOfflineSlots: Set<Int>,
+    liveStreamerIds: List<String>,
+): List<String> {
+    val result = MutableList(slotCount.coerceAtLeast(1)) { idx ->
+        currentSlots.getOrNull(idx).orEmpty().trim()
+    }
+    if (eligibleOfflineSlots.isEmpty()) return result
+    val assigned = result.filterTo(HashSet()) { it.isNotEmpty() }
+    val candidates = liveStreamerIds.filter { it.isNotBlank() && it !in assigned }
+    var cursor = 0
+    for (i in result.indices) {
+        if (i in eligibleOfflineSlots && cursor < candidates.size) {
             result[i] = candidates[cursor++]
         }
     }

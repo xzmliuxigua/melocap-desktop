@@ -8,16 +8,26 @@ import com.liverec.desktop.data.MultiViewPrefs
 import com.liverec.desktop.data.MultiViewQualityPreset
 import com.liverec.desktop.data.MultiViewScaleMode
 import com.liverec.desktop.data.MultiViewScenePreset
+import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.monitor.RoomStatus
+import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.decoderInputOptions
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.awt.Color
+import java.awt.image.BufferedImage
+import java.io.File
+import java.nio.file.Files
+import javax.imageio.ImageIO
 
 class MultiViewTest {
 
@@ -177,6 +187,8 @@ class MultiViewTest {
             scaleMode = MultiViewScaleMode.COVER,
             tileScaleOverrides = mapOf("b" to MultiViewScaleMode.FIT),
             autoFillLive = true,
+            autoReplaceOffline = true,
+            directorCutMode = true,
             soloMode = false,
             muted = true,
             tileVolumes = mapOf("a" to 0.75f, "b" to 1.5f),
@@ -287,5 +299,151 @@ class MultiViewTest {
 
         // Wheel volume boundary clamps cleanly
         assertEquals(1f, MultiViewController.adjustSlotVolumeBy(0, 0.05f)!!, 0.001f)
+    }
+
+    @Test
+    fun `director cut mode promotes sub-tile to hero with audio, pause frees tile and follows swap`() {
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "hero-old")
+        MultiViewController.assignSlot(1, "sub-1")
+        MultiViewController.assignSlot(2, "sub-2")
+
+        MultiViewController.setDirectorCutMode(true)
+        assertTrue(MultiViewController.state.value.directorCutMode)
+
+        // Pause slot 2 (eco mode): phase becomes PAUSED and audio disabled
+        assertEquals(true, MultiViewController.toggleSlotPaused(2))
+        assertTrue(MultiViewController.state.value.tiles[2].paused)
+        assertEquals(MultiViewTilePhase.PAUSED, MultiViewController.state.value.tiles[2].phase)
+        assertFalse(MultiViewController.state.value.tiles[2].audioEnabled)
+
+        // Swapping slot 2 with slot 1 moves pause state cleanly to slot 1
+        MultiViewController.swapSlots(2, 1)
+        assertTrue(MultiViewController.state.value.tiles[1].paused)
+        assertFalse(MultiViewController.state.value.tiles[2].paused)
+
+        // Director cut promoting paused slot 1 to slot 0 wakes it up, swaps to hero, and switches audio to slot 0
+        MultiViewController.toggleGlobalMute()
+        assertTrue(MultiViewController.state.value.globalMuted)
+        MultiViewController.promoteSlotToHeroAndListen(1)
+        val afterCut = MultiViewController.state.value
+        assertEquals("sub-2", afterCut.tiles[0].streamerId)
+        assertEquals("hero-old", afterCut.tiles[1].streamerId)
+        assertFalse(afterCut.tiles[0].paused)
+        assertFalse(afterCut.globalMuted)
+        assertEquals(0, afterCut.soloSlotIndex)
+        assertTrue(afterCut.tiles[0].audioEnabled)
+    }
+
+    @Test
+    fun `autoReplaceOffline respects 25s grace period and skips focused or paused slots`() {
+        val s1 = Streamer(id = "s1", platform = PlatformId.BILIBILI, roomInput = "101", roomId = "101")
+        val s2 = Streamer(id = "s2", platform = PlatformId.BILIBILI, roomInput = "102", roomId = "102")
+        val s3 = Streamer(id = "s3", platform = PlatformId.BILIBILI, roomInput = "103", roomId = "103")
+        val s4 = Streamer(id = "s4", platform = PlatformId.BILIBILI, roomInput = "104", roomId = "104")
+        val all = listOf(s1, s2, s3, s4)
+
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "s1")
+        MultiViewController.assignSlot(1, "s2")
+        MultiViewController.assignSlot(2, "s3")
+        MultiViewController.setAutoReplaceOffline(true)
+        // Manually pause slot 2 -> must never be auto-replaced even if offline > 25s
+        MultiViewController.setSlotPaused(2, true)
+
+        val t0 = 1_700_000_000_000L
+        val statuses = mapOf(
+            "s1" to RoomStatus("s1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+            "s2" to RoomStatus("s2", phase = MonitorPhase.WAITING, lastCheckAtMillis = t0),
+            "s3" to RoomStatus("s3", phase = MonitorPhase.WAITING, lastCheckAtMillis = t0),
+            "s4" to RoomStatus("s4", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+        )
+
+        // First observation at t0 starts timer -> no replacement yet
+        assertFalse(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, statuses, nowMillis = t0))
+        assertEquals("s2", MultiViewController.state.value.tiles[1].streamerId)
+
+        // Transient CHECKING polling tick at t0 + 15s must preserve the timer instead of resetting it
+        val checkingStatuses = statuses + ("s2" to RoomStatus("s2", phase = MonitorPhase.CHECKING, lastCheckAtMillis = t0))
+        assertFalse(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, checkingStatuses, nowMillis = t0 + 15_000L))
+        assertEquals("s2", MultiViewController.state.value.tiles[1].streamerId)
+
+        // Even past 25s while mid-CHECKING, wait until WAITING confirms offline
+        assertFalse(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, checkingStatuses, nowMillis = t0 + 26_000L))
+        assertEquals("s2", MultiViewController.state.value.tiles[1].streamerId)
+
+        // Once WAITING confirms offline at t0 + 26.5s (timer kept from t0) -> slot 1 replaced by live s4; paused slot 2 stays s3
+        assertTrue(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, statuses, nowMillis = t0 + 26_500L))
+        assertEquals("s4", MultiViewController.state.value.tiles[1].streamerId)
+        assertEquals("s3", MultiViewController.state.value.tiles[2].streamerId)
+        assertTrue(MultiViewController.state.value.tiles[2].paused)
+
+        // Hidden duplicate slot must be cleared when auto-replace pulls a streamer from a hidden slot (>= slotCount)
+        MultiViewController.setLayout(MultiViewLayout.GRID_3X3)
+        MultiViewController.assignSlot(5, "s1")
+        MultiViewController.assignSlot(0, "s2")
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        // Disabling clears timers; snapshots while disabled must NOT pre-age timers for instant 0s replacement
+        MultiViewController.setAutoReplaceOffline(false)
+        assertFalse(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, statuses, nowMillis = t0 + 50_000L))
+        MultiViewController.setAutoReplaceOffline(true)
+        assertFalse(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, statuses, nowMillis = t0 + 100_000L))
+        assertTrue(MultiViewController.setSnapshotAndEvaluateOfflineForTest(all, statuses, nowMillis = t0 + 126_000L))
+        assertEquals("s1", MultiViewController.state.value.tiles[0].streamerId)
+        MultiViewController.setLayout(MultiViewLayout.GRID_3X3)
+        // Hidden slot 5 was cleared so s1 never duplicates on layout expansion
+        assertNull(MultiViewController.state.value.tiles[5].streamerId)
+    }
+
+    @Test
+    fun `MultiViewSnapshot writes PNG to sibling LiveRecScreenshots directory outside recording root`() {
+        assertFalse(MultiViewLayout.SINGLE.supportsDirectorCut)
+        assertTrue(MultiViewLayout.ONE_PLUS_TWO.supportsDirectorCut)
+        assertTrue(MultiViewLayout.ONE_PLUS_FIVE.supportsDirectorCut)
+        assertFalse(MultiViewLayout.GRID_2X2.supportsDirectorCut)
+
+        // Drive root (e.g. D:\) must never write LiveRecScreenshots inside the drive root itself
+        val driveRoot = File.listRoots().firstOrNull()
+        if (driveRoot != null) {
+            val resolved = MultiViewSnapshot.resolveScreenshotsDirectory(driveRoot.absolutePath)
+            assertNotEquals(
+                File(driveRoot, "LiveRecScreenshots").canonicalPath,
+                resolved.canonicalPath,
+            )
+            assertEquals("LiveRecScreenshots", resolved.name)
+        }
+
+        val tempParent = Files.createTempDirectory("melocap-mv-snap").toFile()
+        try {
+            val recRoot = File(tempParent, "Recordings").apply { mkdirs() }
+            // Trailing "." segment must normalize to sibling, not Recordings\LiveRecScreenshots
+            val normalizedSibling = MultiViewSnapshot.resolveScreenshotsDirectory(File(recRoot, ".").path)
+            assertEquals(File(tempParent, "LiveRecScreenshots").canonicalPath, normalizedSibling.canonicalPath)
+
+            val img = BufferedImage(64, 36, BufferedImage.TYPE_INT_ARGB).apply {
+                val g = createGraphics()
+                g.color = Color(0x1E, 0x88, 0xE5)
+                g.fillRect(0, 0, 64, 36)
+                g.dispose()
+            }
+            val result = MultiViewSnapshot.captureAndCopy(
+                image = img,
+                streamerName = "测试:主播/名字*",
+                recordingRootPath = recRoot.absolutePath,
+                copyToClipboard = false,
+                nowMillis = 1_700_000_000_000L,
+            )
+            assertTrue("PNG file must exist", result.file.isFile)
+            assertEquals("LiveRecScreenshots", result.file.parentFile.name)
+            assertEquals(tempParent.canonicalPath, result.file.parentFile.parentFile.canonicalPath)
+            assertFalse("Snapshot must NOT be written inside recording root", result.file.canonicalPath.startsWith(recRoot.canonicalPath))
+            assertTrue(result.file.name.startsWith("测试_主播_名字_"))
+            val decoded = ImageIO.read(result.file)
+            assertNotNull(decoded)
+            assertEquals(64, decoded.width)
+            assertEquals(36, decoded.height)
+        } finally {
+            tempParent.deleteRecursively()
+        }
     }
 }

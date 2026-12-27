@@ -939,6 +939,10 @@ enum class MultiViewLayout(val id: String, val slotCount: Int, val hasHeroSlot: 
     ONE_PLUS_FIVE("one_plus_five", 6, hasHeroSlot = true),
     GRID_3X3("grid_3x3", 9, hasHeroSlot = false);
 
+    /** 仅 1+2 / 1+5 这类带副屏的主画面布局支持「导播切台」；单画面（1 格）无副格可切。 */
+    val supportsDirectorCut: Boolean
+        get() = hasHeroSlot && slotCount > 1
+
     companion object {
         fun fromId(id: String?): MultiViewLayout =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: GRID_2X2
@@ -1008,6 +1012,8 @@ data class MultiViewPrefs(
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val tileScaleOverrides: Map<String, MultiViewScaleMode> = emptyMap(),
     val autoFillLive: Boolean = false,
+    val autoReplaceOffline: Boolean = false,
+    val directorCutMode: Boolean = false,
     val soloMode: Boolean = true,
     val muted: Boolean = false,
     val tileVolumes: Map<String, Float> = emptyMap(),

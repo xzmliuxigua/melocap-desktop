@@ -886,6 +886,8 @@ internal object ConfigCodec {
                 put("qualityPreset", clean.qualityPreset.id)
                 put("scaleMode", clean.scaleMode.id)
                 put("autoFillLive", clean.autoFillLive)
+                put("autoReplaceOffline", clean.autoReplaceOffline)
+                put("directorCutMode", clean.directorCutMode)
                 put("soloMode", clean.soloMode)
                 put("muted", clean.muted)
                 put("popoutAlwaysOnTop", clean.popoutAlwaysOnTop)
@@ -974,6 +976,8 @@ internal object ConfigCodec {
             scaleMode = MultiViewScaleMode.fromId(json.optString("scaleMode")),
             tileScaleOverrides = scaleOverrides,
             autoFillLive = json.optBoolean("autoFillLive", false),
+            autoReplaceOffline = json.optBoolean("autoReplaceOffline", false),
+            directorCutMode = json.optBoolean("directorCutMode", false),
             soloMode = json.optBoolean("soloMode", true),
             muted = json.optBoolean("muted", false),
             tileVolumes = volumes,

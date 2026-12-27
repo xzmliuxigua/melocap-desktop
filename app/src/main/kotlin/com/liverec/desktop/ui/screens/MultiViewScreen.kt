@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -65,6 +66,7 @@ import androidx.compose.ui.input.pointer.onPointerEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +74,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MultiViewLayout
@@ -84,6 +87,7 @@ import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.multiview.MultiViewController
+import com.liverec.desktop.multiview.MultiViewSnapshot
 import com.liverec.desktop.multiview.MultiViewTilePhase
 import com.liverec.desktop.multiview.MultiViewTileSnapshot
 import com.liverec.desktop.recorder.Phase
@@ -108,10 +112,12 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -155,12 +161,22 @@ fun MultiViewScreen(
     var drawerOpen by remember { mutableStateOf(false) }
     var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
     var showSaveSceneDialog by remember { mutableStateOf(false) }
+    var showShortcutsDialog by remember { mutableStateOf(false) }
     var scenesMenuOpen by remember { mutableStateOf(false) }
+    var autoMenuOpen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    var snapshotFlashSlot by remember { mutableStateOf<Int?>(null) }
     var fullscreenBarRevealed by remember { mutableStateOf(false) }
     var pointerInTopTrigger by remember { mutableStateOf(false) }
     var pointerInTopBar by remember { mutableStateOf(false) }
     val rootFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(snapshotFlashSlot) {
+        if (snapshotFlashSlot != null) {
+            delay(150L)
+            snapshotFlashSlot = null
+        }
+    }
 
     // 鼠标拖拽换格状态
     val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
@@ -178,8 +194,9 @@ fun MultiViewScreen(
         pointerInTopTrigger = false
         pointerInTopBar = false
         scenesMenuOpen = false
+        autoMenuOpen = false
     }
-    val holdTopBarOpen = scenesMenuOpen || showSaveSceneDialog || pickerSlotIndex != null
+    val holdTopBarOpen = scenesMenuOpen || autoMenuOpen || showSaveSceneDialog || showShortcutsDialog || pickerSlotIndex != null
     LaunchedEffect(isFullscreen, pointerInTopTrigger, pointerInTopBar, holdTopBarOpen) {
         if (!isFullscreen) {
             fullscreenBarRevealed = false
@@ -235,9 +252,10 @@ fun MultiViewScreen(
         drawerOpen,
         pickerSlotIndex,
         showSaveSceneDialog,
+        showShortcutsDialog,
         hostVisible,
     ) {
-        if (hostVisible && !drawerOpen && pickerSlotIndex == null && !showSaveSceneDialog) {
+        if (hostVisible && !drawerOpen && pickerSlotIndex == null && !showSaveSceneDialog && !showShortcutsDialog) {
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
@@ -394,6 +412,81 @@ fun MultiViewScreen(
         return streamerById[sid]
     }
 
+    fun captureSlotSnapshot(slotIndex: Int) {
+        val tile = mvState.tiles.getOrNull(slotIndex)
+        val sid = tile?.streamerId
+        val streamer = sid?.let { streamerById[it] }
+        val bmp = MultiViewController.frameStateFor(slotIndex).value
+        if (tile == null || streamer == null || tile.phase != MultiViewTilePhase.PLAYING || bmp == null) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Warning,
+                I18nCatalog.tr(language, "当前格位暂无可抓拍的播放画面"),
+            )
+            return
+        }
+        // 在 UI 线程瞬间拷贝像素到 BufferedImage，避免后台 Skia 帧回收产生竞态
+        val awtImage = runCatching { bmp.toAwtImage() }.getOrNull()
+        if (awtImage == null) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Error,
+                I18nCatalog.tr(language, "抓拍失败：无法读取当前画面"),
+            )
+            return
+        }
+        val shownName = displayNameOf(streamer)
+        val rootPath = MonitorHost.currentConfigOrNull()?.recordingRootPath
+        snapshotFlashSlot = slotIndex
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    MultiViewSnapshot.captureAndCopy(
+                        image = awtImage,
+                        streamerName = shownName,
+                        recordingRootPath = rootPath,
+                        copyToClipboard = true,
+                    )
+                }
+            }
+            result.onSuccess { res ->
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Success,
+                    if (res.copiedToClipboard) {
+                        I18nCatalog.format(language, "已截图并复制到剪贴板：{0}", res.file.name)
+                    } else {
+                        I18nCatalog.format(language, "已保存截图：{0}", res.file.name)
+                    },
+                )
+            }.onFailure { err ->
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Error,
+                    I18nCatalog.format(language, "截图保存失败：{0}", err.message ?: ""),
+                )
+            }
+        }
+    }
+
+    fun openSnapshotFolder() {
+        val rootPath = MonitorHost.currentConfigOrNull()?.recordingRootPath
+        scope.launch(Dispatchers.IO) {
+            val dir = MultiViewSnapshot.resolveScreenshotsDirectory(rootPath)
+            DesktopUtils.openDirectory(dir, createIfMissing = true)
+        }
+    }
+
+    fun toggleSlotPauseWithToast(slotIndex: Int) {
+        val pausedNow = MultiViewController.toggleSlotPaused(slotIndex) ?: return
+        val sid = mvState.tiles.getOrNull(slotIndex)?.streamerId
+        val name = sid?.let { streamerById[it] }?.let(::displayNameOf) ?: "${slotIndex + 1}"
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Info,
+            if (pausedNow) {
+                I18nCatalog.format(language, "已暂停省流：{0}", name)
+            } else {
+                I18nCatalog.format(language, "已恢复画面：{0}", name)
+            },
+        )
+    }
+
     if (!isPopoutWindow && mvState.poppedOut) {
         Column(
             modifier = Modifier
@@ -448,7 +541,9 @@ fun MultiViewScreen(
 
     val hasModalOpen = pickerSlotIndex != null ||
         showSaveSceneDialog ||
+        showShortcutsDialog ||
         scenesMenuOpen ||
+        autoMenuOpen ||
         modalBlurTracker.activeCount > 0
     val allowSingleKeyShortcuts = hostVisible && !drawerOpen && !hasModalOpen
 
@@ -516,6 +611,24 @@ fun MultiViewScreen(
                     Key.B -> {
                         activeControlStreamer()?.let { addLiveMarker(it); true } ?: false
                     }
+                    Key.S -> {
+                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        if (mvState.tiles.getOrNull(target)?.streamerId != null) {
+                            captureSlotSnapshot(target)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.P -> {
+                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        if (mvState.tiles.getOrNull(target)?.streamerId != null) {
+                            toggleSlotPauseWithToast(target)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     else -> false
                 }
             }
@@ -544,6 +657,8 @@ fun MultiViewScreen(
                     drawerOpen = drawerOpen,
                     scenesMenuOpen = scenesMenuOpen,
                     onScenesMenuOpenChange = { scenesMenuOpen = it },
+                    autoMenuOpen = autoMenuOpen,
+                    onAutoMenuOpenChange = { autoMenuOpen = it },
                     isPopoutWindow = isPopoutWindow,
                     isFullscreen = false,
                     onSelectLayout = MultiViewController::setLayout,
@@ -552,6 +667,7 @@ fun MultiViewScreen(
                         val next = if (mvState.scaleMode == MultiViewScaleMode.FIT) MultiViewScaleMode.COVER else MultiViewScaleMode.FIT
                         MultiViewController.setScaleMode(next)
                     },
+                    onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -561,6 +677,9 @@ fun MultiViewScreen(
                         }
                     },
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
+                    onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
+                    onOpenShortcuts = { showShortcutsDialog = true },
+                    onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
                     onToggleGlobalMute = MultiViewController::toggleGlobalMute,
                     onToggleDrawer = { drawerOpen = !drawerOpen },
@@ -606,6 +725,8 @@ fun MultiViewScreen(
                             },
                             slotCount = mvState.layout.slotCount,
                             isFocused = true,
+                            directorCutEnabled = false,
+                            snapshotFlash = snapshotFlashSlot == focusedIdx,
                             isDraggingSource = false,
                             isDragTarget = false,
                             wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == focusedIdx }?.second,
@@ -624,8 +745,11 @@ fun MultiViewScreen(
                             onVolumeChange = { MultiViewController.setSlotVolume(focusedIdx, it, persist = false) },
                             onVolumeCommit = { MultiViewController.commitSlotVolume() },
                             onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(focusedIdx) },
+                            onTogglePause = { toggleSlotPauseWithToast(focusedIdx) },
+                            onSnapshot = { captureSlotSnapshot(focusedIdx) },
+                            onOpenSnapshotFolder = ::openSnapshotFolder,
                             onToggleFocus = { MultiViewController.clearFocusSlot() },
-                            onPromoteToHero = { MultiViewController.swapSlots(focusedIdx, 0) },
+                            onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(focusedIdx) },
                             onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(focusedIdx) },
                             onRefresh = { MultiViewController.refreshSlot(focusedIdx) },
                             onRemove = { MultiViewController.assignSlot(focusedIdx, null) },
@@ -655,6 +779,8 @@ fun MultiViewScreen(
                             },
                                 slotCount = mvState.layout.slotCount,
                                 isFocused = false,
+                                directorCutEnabled = mvState.directorCutMode && mvState.layout.supportsDirectorCut,
+                                snapshotFlash = snapshotFlashSlot == slotIdx,
                                 isDraggingSource = draggingFromSlot == slotIdx,
                                 isDragTarget = draggingFromSlot != null && draggingFromSlot != slotIdx && dragHoverSlot == slotIdx,
                                 wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == slotIdx }?.second,
@@ -694,8 +820,11 @@ fun MultiViewScreen(
                                 onVolumeChange = { MultiViewController.setSlotVolume(slotIdx, it, persist = false) },
                                 onVolumeCommit = { MultiViewController.commitSlotVolume() },
                                 onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(slotIdx) },
+                                onTogglePause = { toggleSlotPauseWithToast(slotIdx) },
+                                onSnapshot = { captureSlotSnapshot(slotIdx) },
+                                onOpenSnapshotFolder = ::openSnapshotFolder,
                                 onToggleFocus = { MultiViewController.toggleFocusSlot(slotIdx) },
-                                onPromoteToHero = { MultiViewController.swapSlots(slotIdx, 0) },
+                                onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(slotIdx) },
                                 onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(slotIdx) },
                                 onRefresh = { MultiViewController.refreshSlot(slotIdx) },
                                 onRemove = { MultiViewController.assignSlot(slotIdx, null) },
@@ -770,6 +899,8 @@ fun MultiViewScreen(
                     drawerOpen = drawerOpen,
                     scenesMenuOpen = scenesMenuOpen,
                     onScenesMenuOpenChange = { scenesMenuOpen = it },
+                    autoMenuOpen = autoMenuOpen,
+                    onAutoMenuOpenChange = { autoMenuOpen = it },
                     isPopoutWindow = isPopoutWindow,
                     isFullscreen = true,
                     onSelectLayout = MultiViewController::setLayout,
@@ -778,6 +909,7 @@ fun MultiViewScreen(
                         val next = if (mvState.scaleMode == MultiViewScaleMode.FIT) MultiViewScaleMode.COVER else MultiViewScaleMode.FIT
                         MultiViewController.setScaleMode(next)
                     },
+                    onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -787,6 +919,9 @@ fun MultiViewScreen(
                         }
                     },
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
+                    onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
+                    onOpenShortcuts = { showShortcutsDialog = true },
+                    onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
                     onToggleGlobalMute = MultiViewController::toggleGlobalMute,
                     onToggleDrawer = { drawerOpen = !drawerOpen },
@@ -847,6 +982,12 @@ fun MultiViewScreen(
             onDismiss = { showSaveSceneDialog = false },
         )
     }
+
+    if (showShortcutsDialog) {
+        MultiViewShortcutsDialog(
+            onDismiss = { showShortcutsDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -856,13 +997,19 @@ private fun BroadcastToolbar(
     drawerOpen: Boolean,
     scenesMenuOpen: Boolean,
     onScenesMenuOpenChange: (Boolean) -> Unit,
+    autoMenuOpen: Boolean,
+    onAutoMenuOpenChange: (Boolean) -> Unit,
     isPopoutWindow: Boolean,
     isFullscreen: Boolean,
     onSelectLayout: (MultiViewLayout) -> Unit,
     onSelectQuality: (MultiViewQualityPreset) -> Unit,
     onToggleScaleMode: () -> Unit,
+    onToggleDirectorCut: () -> Unit,
     onFillLive: () -> Unit,
     onToggleAutoFill: () -> Unit,
+    onToggleAutoReplaceOffline: () -> Unit,
+    onOpenShortcuts: () -> Unit,
+    onOpenSnapshots: () -> Unit,
     onSetSoloMode: (Boolean) -> Unit,
     onToggleGlobalMute: () -> Unit,
     onToggleDrawer: () -> Unit,
@@ -896,6 +1043,7 @@ private fun BroadcastToolbar(
         ) {
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
                 val compactLeft = maxWidth < 920.dp
+                val showShortcutIcon = maxWidth >= 880.dp
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1111,20 +1259,99 @@ private fun BroadcastToolbar(
                         )
                     }
 
-                    if (compactLeft) {
-                        ToolbarCompactIconButton(
-                            icon = Icons.Default.Autorenew,
-                            tooltip = tr("自动补入"),
-                            active = mvState.autoFillLive,
-                            onClick = onToggleAutoFill,
-                        )
-                    } else {
-                        ToolbarCompactChip(
-                            text = tr("自动补入"),
-                            icon = null,
-                            active = mvState.autoFillLive,
-                            onClick = onToggleAutoFill,
-                        )
+                    // 1+2 / 1+5 导播切台模式：点小格直切主画面并切声（单画面 1 格无副屏不显示）
+                    if (mvState.layout.supportsDirectorCut) {
+                        val cutTip = tr("导播切台模式：点小格直接切上主画面并切声")
+                        if (compactLeft) {
+                            ToolbarCompactIconButton(
+                                icon = Icons.Default.SwapHorizontalCircle,
+                                tooltip = cutTip,
+                                active = mvState.directorCutMode,
+                                onClick = onToggleDirectorCut,
+                            )
+                        } else {
+                            AppTooltip(cutTip) {
+                                ToolbarCompactChip(
+                                    text = tr("切台"),
+                                    icon = Icons.Default.SwapHorizontalCircle,
+                                    active = mvState.directorCutMode,
+                                    onClick = onToggleDirectorCut,
+                                )
+                            }
+                        }
+                    }
+
+                    // 自动上墙策略菜单（合并「空位自动补入」与「下播 25 秒自动替换」，不额外占用顶栏宽度）
+                    val autoActive = mvState.autoFillLive || mvState.autoReplaceOffline
+                    val autoTip = tr("自动补入与下播替换设置")
+                    Box {
+                        if (compactLeft) {
+                            ToolbarCompactIconButton(
+                                icon = Icons.Default.Autorenew,
+                                tooltip = autoTip,
+                                active = autoActive,
+                                onClick = { onAutoMenuOpenChange(true) },
+                            )
+                        } else {
+                            AppTooltip(autoTip) {
+                                ToolbarCompactChip(
+                                    text = tr("自动"),
+                                    icon = Icons.Default.Autorenew,
+                                    active = autoActive,
+                                    onClick = { onAutoMenuOpenChange(true) },
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = autoMenuOpen,
+                            onDismissRequest = { onAutoMenuOpenChange(false) },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(tr("空位自动补入在播主播"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.autoFillLive) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.autoFillLive) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = {
+                                    onToggleAutoFill()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("下播 25 秒自动替换其他在播"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.autoReplaceOffline) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.autoReplaceOffline) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = {
+                                    onToggleAutoReplaceOffline()
+                                },
+                            )
+                            HorizontalDivider(color = AppleColors.HairlineBorder)
+                            DropdownMenuItem(
+                                text = { Text(tr("打开截图文件夹"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onOpenSnapshots()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("快捷键速查"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.Keyboard, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onOpenShortcuts()
+                                },
+                            )
+                        }
                     }
                     }
                 }
@@ -1159,6 +1386,14 @@ private fun BroadcastToolbar(
                         tint = if (drawerOpen) AppleColors.Accent else AppleColors.LabelPrimary,
                         onClick = onToggleDrawer,
                     )
+                    if (showShortcutIcon) {
+                        ToolbarIconAction(
+                            icon = Icons.Outlined.Keyboard,
+                            tooltip = tr("快捷键速查"),
+                            tint = AppleColors.LabelSecondary,
+                            onClick = onOpenShortcuts,
+                        )
+                    }
                     if (isPopoutWindow) {
                         ToolbarIconAction(
                             icon = Icons.Default.PushPin,
@@ -1244,7 +1479,7 @@ private fun ToolbarCompactChip(
                 RoundedCornerShape(6.dp),
             )
             .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
+            .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1452,6 +1687,8 @@ private fun MultiViewTileCell(
     avatarUrl: String?,
     slotCount: Int,
     isFocused: Boolean,
+    directorCutEnabled: Boolean,
+    snapshotFlash: Boolean,
     isDraggingSource: Boolean,
     isDragTarget: Boolean,
     wheelVolumePercent: Int?,
@@ -1466,6 +1703,9 @@ private fun MultiViewTileCell(
     onVolumeChange: (Float) -> Unit,
     onVolumeCommit: () -> Unit,
     onToggleScaleMode: () -> Unit,
+    onTogglePause: () -> Unit,
+    onSnapshot: () -> Unit,
+    onOpenSnapshotFolder: () -> Unit,
     onToggleFocus: () -> Unit,
     onPromoteToHero: () -> Unit,
     onToggleDanmaku: () -> Unit,
@@ -1526,6 +1766,15 @@ private fun MultiViewTileCell(
                                 },
                             ) { onToggleScaleMode() },
                         )
+                        if (tile.phase == MultiViewTilePhase.PLAYING) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "截图并复制剪贴板")) { onSnapshot() })
+                        }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "打开截图文件夹")) { onOpenSnapshotFolder() })
+                        add(
+                            ContextMenuItem(
+                                if (tile.paused) I18nCatalog.tr(language, "恢复画面") else I18nCatalog.tr(language, "暂停画面省流"),
+                            ) { onTogglePause() },
+                        )
                         if (tile.slotIndex > 0 && slotCount > 1) {
                             add(ContextMenuItem(I18nCatalog.tr(language, "移至主画面（第 1 格）")) { onPromoteToHero() })
                         }
@@ -1581,7 +1830,14 @@ private fun MultiViewTileCell(
                         }
                     }
                     .combinedClickable(
-                        onClick = { if (streamer == null) onPickStreamer() else onSelectAudio() },
+                        onClick = {
+                            when {
+                                streamer == null -> onPickStreamer()
+                                !isFocused && directorCutEnabled && tile.slotIndex > 0 -> onPromoteToHero()
+                                tile.paused -> onTogglePause()
+                                else -> onSelectAudio()
+                            }
+                        },
                         onDoubleClick = { if (streamer != null) onToggleFocus() },
                     ),
             ) {
@@ -1641,6 +1897,7 @@ private fun MultiViewTileCell(
                         displayName = displayName,
                         avatarUrl = avatarUrl,
                         onRefresh = onRefresh,
+                        onResume = onTogglePause,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
@@ -1669,6 +1926,22 @@ private fun MultiViewTileCell(
                         style = TabularNumberStyle,
                         color = Color.White.copy(alpha = 0.65f),
                     )
+                    if (directorCutEnabled && tile.slotIndex == 0 && !isFocused) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(AppleColors.Accent.copy(alpha = 0.90f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = "PGM",
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(6.dp)
@@ -1684,6 +1957,38 @@ private fun MultiViewTileCell(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    val shownQuality = tile.qualityLabel?.takeIf { it.isNotBlank() && tile.phase == MultiViewTilePhase.PLAYING }
+                    if (shownQuality != null) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(Color.White.copy(alpha = 0.14f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = shownQuality,
+                                fontSize = 9.5.sp,
+                                color = Color.White.copy(alpha = 0.85f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (tile.paused) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(StatusColors.Queued.copy(alpha = 0.88f))
+                                .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = tr("已休眠"),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White,
+                                maxLines = 1,
+                            )
+                        }
+                    }
                     if (isRecording) {
                         val clock = Format.formatClock(recSession!!.stats.outputDurationMillis)
                         Row(
@@ -1821,23 +2126,26 @@ private fun MultiViewTileCell(
                     }
                 }
 
-                // 底部悬停悬浮胶囊控制条
+                // 底部悬停悬浮胶囊控制条（窄格自动收起 58dp 音量滑条并允许横向微滚，避免按钮被圆角裁切；滚轮调音始终可用）
+                val tileWidthDp = with(LocalDensity.current) { myBounds.width.toDp() }
+                val compactHoverBar = myBounds.width > 0f && tileWidthDp < 320.dp
                 AnimatedVisibility(
                     visible = hovered,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                        .padding(horizontal = 6.dp, vertical = 6.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .background(Color.Black.copy(alpha = 0.78f))
                             .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = if (compactHoverBar) 6.dp else 8.dp, vertical = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactHoverBar) 2.dp else 4.dp),
                     ) {
                         TileHudIconButton(
                             icon = if (tile.audioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
@@ -1845,26 +2153,28 @@ private fun MultiViewTileCell(
                             tint = if (tile.audioEnabled) AppleColors.Accent else Color.White,
                             onClick = onSelectAudio,
                         )
-                        // 隔离音量滑条拖拽手势，避免斜向微调音量时穿透触发外层拖拽换格
-                        Box(
-                            modifier = Modifier
-                                .pointerInput(Unit) {
-                                    detectDragGestures(
-                                        onDrag = { change, _ -> change.consume() },
-                                    )
-                                },
-                        ) {
-                            Slider(
-                                value = tile.volume,
-                                onValueChange = onVolumeChange,
-                                onValueChangeFinished = onVolumeCommit,
-                                modifier = Modifier.width(58.dp).height(20.dp),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = AppleColors.Accent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                                ),
-                            )
+                        if (!compactHoverBar) {
+                            // 隔离音量滑条拖拽手势，避免斜向微调音量时穿透触发外层拖拽换格
+                            Box(
+                                modifier = Modifier
+                                    .pointerInput(Unit) {
+                                        detectDragGestures(
+                                            onDrag = { change, _ -> change.consume() },
+                                        )
+                                    },
+                            ) {
+                                Slider(
+                                    value = tile.volume,
+                                    onValueChange = onVolumeChange,
+                                    onValueChangeFinished = onVolumeCommit,
+                                    modifier = Modifier.width(58.dp).height(20.dp),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = AppleColors.Accent,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
+                                    ),
+                                )
+                            }
                         }
 
                         TileHudIconButton(
@@ -1895,6 +2205,20 @@ private fun MultiViewTileCell(
                                 onClick = onSaveReplay,
                             )
                         }
+                        if (tile.phase == MultiViewTilePhase.PLAYING) {
+                            TileHudIconButton(
+                                icon = Icons.Outlined.PhotoCamera,
+                                tooltip = tr("截图并复制剪贴板 (S)"),
+                                tint = Color.White,
+                                onClick = onSnapshot,
+                            )
+                        }
+                        TileHudIconButton(
+                            icon = if (tile.paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                            tooltip = if (tile.paused) tr("恢复画面 (P)") else tr("暂停画面省流 (P)"),
+                            tint = if (tile.paused) StatusColors.Queued else Color.White,
+                            onClick = onTogglePause,
+                        )
                         TileHudIconButton(
                             icon = if (tile.scaleMode == MultiViewScaleMode.COVER) Icons.Default.CropFree else Icons.Default.AspectRatio,
                             tooltip = if (tile.scaleMode == MultiViewScaleMode.COVER) tr("画面切换为完整适应") else tr("画面铺满裁切（去黑边）"),
@@ -1916,6 +2240,20 @@ private fun MultiViewTileCell(
                         )
                     }
                 }
+            }
+
+            // 快门截图柔和闪光反馈
+            AnimatedVisibility(
+                visible = snapshotFlash,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.White.copy(alpha = 0.28f)),
+                )
             }
 
             // 拖拽换格目标高亮提示
@@ -1982,6 +2320,7 @@ private fun TilePlaceholderContent(
     displayName: String,
     avatarUrl: String?,
     onRefresh: () -> Unit,
+    onResume: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val shownName = displayName.ifBlank { streamer.label }
@@ -1991,6 +2330,25 @@ private fun TilePlaceholderContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         when (tile.phase) {
+            MultiViewTilePhase.PAUSED -> {
+                StreamerAvatar(
+                    name = shownName,
+                    size = 44.dp,
+                    platformKey = streamer.platform.key,
+                    roomId = streamer.roomId,
+                    avatarUrl = avatarUrl,
+                )
+                Text(
+                    text = tr("已暂停省流（0 流量 / 0 CPU）"),
+                    fontSize = 11.5.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                )
+                DesktopGhostButton(onClick = onResume) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(tr("恢复画面"), fontSize = 11.5.sp, color = Color.White)
+                }
+            }
             MultiViewTilePhase.AUDIO_ONLY -> {
                 StreamerAvatar(
                     name = shownName,
@@ -2138,6 +2496,64 @@ private fun SaveSceneDialog(
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+@Composable
+private fun MultiViewShortcutsDialog(
+    onDismiss: () -> Unit,
+) {
+    val items = listOf(
+        "1 ~ 9" to tr("切换对应格位发声"),
+        "M" to tr("全局静音 / 取消静音"),
+        "F" to tr("单格放大聚焦 / 退出聚焦"),
+        "S" to tr("当前格高清截图并复制剪贴板"),
+        "P" to tr("当前格暂停省流 / 恢复画面"),
+        "R" to tr("当前格立即开录 / 停止录制"),
+        "B" to tr("当前在录格记录高能打点"),
+        "F11" to tr("副屏进入 / 退出真全屏"),
+        "Esc" to tr("退出聚焦、全屏或收起侧栏"),
+    )
+    DesktopModalDialog(
+        onDismissRequest = onDismiss,
+        title = tr("监控室快捷键速查"),
+        width = 400.dp,
+        confirmButton = {
+            DesktopPrimaryButton(onClick = onDismiss) { Text(tr("知道了")) }
+        },
+        dismissButton = null,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items.forEach { (keyText, desc) ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = desc,
+                        fontSize = 12.5.sp,
+                        color = AppleColors.LabelPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(AppleColors.SurfaceElevated)
+                            .border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(5.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.5.dp),
+                    ) {
+                        Text(
+                            text = keyText,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TabularNumberStyle,
+                            color = AppleColors.Accent,
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

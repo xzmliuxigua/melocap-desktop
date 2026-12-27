@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -45,6 +46,8 @@ import java.util.concurrent.atomic.AtomicInteger
 object MultiViewController {
 
     private const val TAG = "MultiView"
+    internal const val OFFLINE_REPLACE_GRACE_MS = 25_000L
+    private const val OFFLINE_SWEEP_INTERVAL_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val cleanupThreadSeq = AtomicInteger(0)
@@ -76,6 +79,8 @@ object MultiViewController {
     private val runtimeBySlot = mutableMapOf<Int, MultiViewTilePlayer.TileRuntimeState>()
     private val multiListenSlots = mutableSetOf<Int>()
     private val danmakuEnabledSlots = mutableSetOf<Int>()
+    private val pausedSlots = mutableSetOf<Int>()
+    private val offlineSinceBySlot = mutableMapOf<Int, Long>()
 
     private var screenVisible = false
     private var poppedOut = false
@@ -83,12 +88,15 @@ object MultiViewController {
     private var initialized = false
     private var observerJob: Job? = null
     private var pendingVolumePersistJob: Job? = null
+    private var offlineSweepJob: Job? = null
 
     private var layout: MultiViewLayout = MultiViewLayout.GRID_2X2
     private var qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED
     private var scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT
     private val tileScaleOverrides = mutableMapOf<String, MultiViewScaleMode>()
     private var autoFillLive: Boolean = false
+    private var autoReplaceOffline: Boolean = false
+    private var directorCutMode: Boolean = false
     private var soloMode: Boolean = true
     private var globalMuted: Boolean = false
     private var soloSlotIndex: Int = 0
@@ -202,6 +210,8 @@ object MultiViewController {
                 multiListenSlots += soloSlotIndex
             }
             danmakuEnabledSlots.retainAll { it in 0 until layout.slotCount }
+            pausedSlots.retainAll { it in 0 until layout.slotCount }
+            offlineSinceBySlot.keys.retainAll { it in 0 until layout.slotCount }
             persistPrefsLocked()
             reconcileLocked()
         }
@@ -289,6 +299,8 @@ object MultiViewController {
                 multiListenSlots += soloSlotIndex
             }
             danmakuEnabledSlots.retainAll { it in 0 until layout.slotCount }
+            pausedSlots.clear()
+            offlineSinceBySlot.clear()
             persistPrefsLocked()
             reconcileLocked()
             return true
@@ -314,6 +326,104 @@ object MultiViewController {
             persistPrefsLocked()
             reconcileLocked()
         }
+    }
+
+    fun setAutoReplaceOffline(enabled: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (autoReplaceOffline == enabled) return
+            autoReplaceOffline = enabled
+            if (!enabled) {
+                offlineSinceBySlot.clear()
+                offlineSweepJob?.cancel()
+                offlineSweepJob = null
+            } else if (isActiveLocked()) {
+                // 新开启时从当前时刻起重新累计 25 秒防抖，避免陈旧时间戳触发 0 秒误替
+                offlineSinceBySlot.clear()
+                val now = System.currentTimeMillis()
+                updateOfflineTimersLocked(now)
+            }
+            persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    fun setDirectorCutMode(enabled: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (directorCutMode == enabled) return
+            directorCutMode = enabled
+            persistPrefsLocked()
+            publishUiStateLocked()
+        }
+    }
+
+    /**
+     * 导播切台：将指定副格与第 1 格主画面互换，并瞬时切声到第 1 格（同时唤醒若处于休眠态的主画面）。
+     */
+    fun promoteSlotToHeroAndListen(slotIndex: Int) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            val targetSid = slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() } ?: return
+            if (slotIndex > 0) {
+                swapSlotMetadataLocked(slotIndex, 0)
+            }
+            pausedSlots.remove(0)
+            var prefsDirty = slotIndex > 0
+            if (soloMode) {
+                soloSlotIndex = 0
+                if (globalMuted) {
+                    globalMuted = false
+                    audioMixer.setGlobalMuted(false)
+                    prefsDirty = true
+                }
+            } else {
+                multiListenSlots.add(0)
+                if (globalMuted) {
+                    globalMuted = false
+                    audioMixer.setGlobalMuted(false)
+                    prefsDirty = true
+                }
+            }
+            latestStreamers.firstOrNull { it.id == targetSid }?.let { streamer ->
+                ReplayController.setSelectedTarget(streamer.sessionKey)
+            }
+            if (prefsDirty) persistPrefsLocked()
+            reconcileLocked()
+        }
+    }
+
+    /**
+     * 单格休眠省流切换：休眠时彻底停止该格 FFmpeg 解码与网络拉流（0 CPU / 0 带宽），保留格位绑定；恢复时即时重连。
+     */
+    fun toggleSlotPaused(slotIndex: Int): Boolean? {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return null
+            if (slotStreamerIds[slotIndex].isEmpty()) return null
+            val nextPaused = slotIndex !in pausedSlots
+            setSlotPausedLocked(slotIndex, nextPaused)
+            return nextPaused
+        }
+    }
+
+    fun setSlotPaused(slotIndex: Int, paused: Boolean) {
+        ensureStarted()
+        synchronized(lock) {
+            if (slotIndex !in 0 until layout.slotCount) return
+            if (slotStreamerIds[slotIndex].isEmpty()) return
+            setSlotPausedLocked(slotIndex, paused)
+        }
+    }
+
+    private fun setSlotPausedLocked(slotIndex: Int, paused: Boolean) {
+        val changed = if (paused) pausedSlots.add(slotIndex) else pausedSlots.remove(slotIndex)
+        if (!changed) return
+        if (paused) {
+            offlineSinceBySlot.remove(slotIndex)
+        }
+        reconcileLocked()
     }
 
     fun setSoloMode(solo: Boolean) {
@@ -455,15 +565,21 @@ object MultiViewController {
                     if (existingIdx >= 0 && existingIdx != slotIndex) {
                         slotStreamerIds[existingIdx] = ""
                         runtimeBySlot.remove(existingIdx)
+                        pausedSlots.remove(existingIdx)
+                        offlineSinceBySlot.remove(existingIdx)
                     }
                     slotStreamerIds[slotIndex] = clean
                     runtimeBySlot.remove(slotIndex)
+                    pausedSlots.remove(slotIndex)
+                    offlineSinceBySlot.remove(slotIndex)
                 }
             } else {
                 slotStreamerIds[slotIndex] = ""
                 runtimeBySlot.remove(slotIndex)
                 multiListenSlots.remove(slotIndex)
                 danmakuEnabledSlots.remove(slotIndex)
+                pausedSlots.remove(slotIndex)
+                offlineSinceBySlot.remove(slotIndex)
                 if (focusedSlotIndex == slotIndex) focusedSlotIndex = null
             }
             persistPrefsLocked()
@@ -478,14 +594,25 @@ object MultiViewController {
             if (clean.isEmpty()) return null
             val existing = slotStreamerIds.indexOf(clean)
             if (existing in 0 until layout.slotCount) {
+                val woke = pausedSlots.remove(existing)
                 soloSlotIndex = existing
-                syncAllAudioLocked()
-                publishUiStateLocked()
+                if (woke) {
+                    reconcileLocked()
+                } else {
+                    syncAllAudioLocked()
+                    publishUiStateLocked()
+                }
                 return existing
             }
             val emptyIdx = (0 until layout.slotCount).firstOrNull { slotStreamerIds[it].isEmpty() } ?: return null
             slotStreamerIds[emptyIdx] = clean
-            if (existing >= 0) slotStreamerIds[existing] = ""
+            pausedSlots.remove(emptyIdx)
+            offlineSinceBySlot.remove(emptyIdx)
+            if (existing >= 0) {
+                slotStreamerIds[existing] = ""
+                pausedSlots.remove(existing)
+                offlineSinceBySlot.remove(existing)
+            }
             persistPrefsLocked()
             reconcileLocked()
             return emptyIdx
@@ -527,6 +654,18 @@ object MultiViewController {
             if (aDm) danmakuEnabledSlots.add(b) else danmakuEnabledSlots.remove(b)
         }
 
+        val aPaused = a in pausedSlots
+        val bPaused = b in pausedSlots
+        if (aPaused != bPaused) {
+            if (bPaused) pausedSlots.add(a) else pausedSlots.remove(a)
+            if (aPaused) pausedSlots.add(b) else pausedSlots.remove(b)
+        }
+
+        val offA = offlineSinceBySlot.remove(a)
+        val offB = offlineSinceBySlot.remove(b)
+        if (offB != null) offlineSinceBySlot[a] = offB
+        if (offA != null) offlineSinceBySlot[b] = offA
+
         val rA = runtimeBySlot.remove(a)
         val rB = runtimeBySlot.remove(b)
         if (rB != null) runtimeBySlot[a] = rB
@@ -558,6 +697,8 @@ object MultiViewController {
             focusedSlotIndex = null
             multiListenSlots.clear()
             danmakuEnabledSlots.clear()
+            pausedSlots.clear()
+            offlineSinceBySlot.clear()
             runtimeBySlot.clear()
             persistPrefsLocked()
             reconcileLocked()
@@ -584,6 +725,8 @@ object MultiViewController {
         ensureStarted()
         val sid = synchronized(lock) {
             if (slotIndex !in 0 until layout.slotCount) return
+            pausedSlots.remove(slotIndex)
+            offlineSinceBySlot.remove(slotIndex)
             stopTileLocked(slotIndex)
             slotStreamerIds[slotIndex].takeIf { it.isNotEmpty() }
         }
@@ -598,6 +741,8 @@ object MultiViewController {
             val dirty = pendingVolumePersistJob?.isActive == true
             pendingVolumePersistJob?.cancel()
             pendingVolumePersistJob = null
+            offlineSweepJob?.cancel()
+            offlineSweepJob = null
             if (dirty) persistPrefsLocked()
             shuttingDown = true
             screenVisible = false
@@ -638,26 +783,164 @@ object MultiViewController {
                 if (slotStreamerIds[i].isNotEmpty() && slotStreamerIds[i] !in validIds) {
                     slotStreamerIds[i] = ""
                     runtimeBySlot.remove(i)
+                    pausedSlots.remove(i)
+                    offlineSinceBySlot.remove(i)
                     prefsMutated = true
                 }
             }
             if (tileVolumes.keys.retainAll(validIds)) prefsMutated = true
             if (tileScaleOverrides.keys.retainAll(validIds)) prefsMutated = true
-            if (autoFillLive && isActiveLocked()) {
-                if (applyAutoFillLocked()) prefsMutated = true
+            val now = System.currentTimeMillis()
+            if (isActiveLocked()) {
+                updateOfflineTimersLocked(now)
+                if (autoFillLive && applyAutoFillLocked()) prefsMutated = true
+                if (autoReplaceOffline && applyAutoReplaceOfflineLocked(now)) prefsMutated = true
             }
             if (prefsMutated) persistPrefsLocked()
             reconcileLocked()
         }
     }
 
+    private fun isKnownOfflineLocked(streamerId: String): Boolean {
+        val status = latestStatuses[streamerId] ?: return false
+        return (status.phase == MonitorPhase.WAITING && status.lastCheckAtMillis > 0L) ||
+            status.phase == MonitorPhase.DEAD
+    }
+
+    private fun isCheckingTransientLocked(streamerId: String): Boolean =
+        latestStatuses[streamerId]?.phase == MonitorPhase.CHECKING
+
+    private fun updateOfflineTimersLocked(nowMillis: Long) {
+        if (!autoReplaceOffline) {
+            offlineSinceBySlot.clear()
+            return
+        }
+        val visibleSlots = 0 until layout.slotCount
+        offlineSinceBySlot.keys.retainAll { it in visibleSlots }
+        val focus = focusedSlotIndex?.takeIf { it in visibleSlots }
+        for (i in visibleSlots) {
+            val sid = slotStreamerIds[i]
+            if (sid.isEmpty() || i == focus || i in pausedSlots) {
+                offlineSinceBySlot.remove(i)
+            } else if (isKnownOfflineLocked(sid)) {
+                offlineSinceBySlot.putIfAbsent(i, nowMillis)
+            } else if (isCheckingTransientLocked(sid)) {
+                // 轮询期间瞬态进入 CHECKING：保留已有下播计时不清零，避免轮询间隔 <= 25s 时计时反复归零
+            } else {
+                offlineSinceBySlot.remove(i)
+            }
+        }
+    }
+
+    private fun clearHiddenDuplicateLocked(streamerId: String) {
+        if (streamerId.isEmpty()) return
+        for (h in layout.slotCount until MultiViewPrefs.MAX_SLOTS) {
+            if (slotStreamerIds[h] == streamerId) {
+                slotStreamerIds[h] = ""
+                runtimeBySlot.remove(h)
+                pausedSlots.remove(h)
+                offlineSinceBySlot.remove(h)
+            }
+        }
+    }
+
+    private fun applyAutoReplaceOfflineLocked(
+        nowMillis: Long,
+        graceMillis: Long = OFFLINE_REPLACE_GRACE_MS,
+    ): Boolean {
+        val visibleSlots = 0 until layout.slotCount
+        val focus = focusedSlotIndex?.takeIf { it in visibleSlots }
+        val eligible = HashSet<Int>()
+        for (i in visibleSlots) {
+            if (i == focus || i in pausedSlots) continue
+            val sid = slotStreamerIds[i]
+            if (sid.isEmpty() || !isKnownOfflineLocked(sid)) continue
+            val since = offlineSinceBySlot[i] ?: continue
+            if (nowMillis - since >= graceMillis) {
+                eligible += i
+            }
+        }
+        if (eligible.isEmpty()) return false
+        val updated = replaceOfflineSlotsWithLive(slotStreamerIds, layout.slotCount, eligible, liveStreamerIdsLocked())
+        var changed = false
+        for (i in visibleSlots) {
+            val nextId = updated[i]
+            if (slotStreamerIds[i] != nextId) {
+                clearHiddenDuplicateLocked(nextId)
+                slotStreamerIds[i] = nextId
+                runtimeBySlot.remove(i)
+                offlineSinceBySlot.remove(i)
+                changed = true
+                if (i == soloSlotIndex) {
+                    latestStreamers.firstOrNull { it.id == nextId }?.let { streamer ->
+                        ReplayController.setSelectedTarget(streamer.sessionKey)
+                    }
+                }
+            }
+        }
+        return changed
+    }
+
+    private fun ensureOfflineSweepJobLocked() {
+        val shouldRun = isActiveLocked() && autoReplaceOffline && offlineSinceBySlot.isNotEmpty()
+        if (!shouldRun) {
+            offlineSweepJob?.cancel()
+            offlineSweepJob = null
+            return
+        }
+        if (offlineSweepJob?.isActive == true) return
+        offlineSweepJob = scope.launch {
+            val me = coroutineContext[Job]
+            while (isActive) {
+                kotlinx.coroutines.delay(OFFLINE_SWEEP_INTERVAL_MS)
+                synchronized(lock) {
+                    if (!isActive || offlineSweepJob !== me) return@launch
+                    if (!isActiveLocked() || !autoReplaceOffline) {
+                        offlineSweepJob = null
+                        return@launch
+                    }
+                    val now = System.currentTimeMillis()
+                    updateOfflineTimersLocked(now)
+                    if (applyAutoReplaceOfflineLocked(now)) {
+                        persistPrefsLocked()
+                        reconcileLocked()
+                    } else if (offlineSinceBySlot.isEmpty()) {
+                        offlineSweepJob = null
+                        return@launch
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun setSnapshotAndEvaluateOfflineForTest(
+        streamers: List<Streamer>,
+        statuses: Map<String, RoomStatus>,
+        nowMillis: Long,
+        graceMillis: Long = OFFLINE_REPLACE_GRACE_MS,
+    ): Boolean = synchronized(lock) {
+        latestStreamers = streamers
+        latestStatuses = statuses
+        updateOfflineTimersLocked(nowMillis)
+        val replaced = if (autoReplaceOffline) applyAutoReplaceOfflineLocked(nowMillis, graceMillis) else false
+        publishUiStateLocked()
+        replaced
+    }
+
     private fun applyAutoFillLocked(): Boolean {
         val updated = fillEmptySlotsWithLive(slotStreamerIds, layout.slotCount, liveStreamerIdsLocked())
         var changed = false
         for (i in 0 until layout.slotCount) {
-            if (slotStreamerIds[i] != updated[i]) {
-                slotStreamerIds[i] = updated[i]
+            val nextId = updated[i]
+            if (slotStreamerIds[i] != nextId) {
+                clearHiddenDuplicateLocked(nextId)
+                slotStreamerIds[i] = nextId
                 changed = true
+                if (i == soloSlotIndex) {
+                    latestStreamers.firstOrNull { it.id == nextId }?.let { streamer ->
+                        ReplayController.setSelectedTarget(streamer.sessionKey)
+                    }
+                }
             }
         }
         return changed
@@ -682,6 +965,9 @@ object MultiViewController {
     private fun reconcileLocked() {
         val active = isActiveLocked()
         if (!active) {
+            offlineSinceBySlot.clear()
+            offlineSweepJob?.cancel()
+            offlineSweepJob = null
             stopAllTilesLocked()
             audioMixer.setOutputActive(false)
             publishUiStateLocked()
@@ -712,10 +998,13 @@ object MultiViewController {
                 continue
             }
 
-            val status = latestStatuses[sid]
-            val knownOffline = status != null &&
-                ((status.phase == MonitorPhase.WAITING && status.lastCheckAtMillis > 0L) || status.phase == MonitorPhase.DEAD)
-            if (knownOffline) {
+            if (slotIdx in pausedSlots) {
+                stopTileLocked(slotIdx)
+                runtimeBySlot[slotIdx] = MultiViewTilePlayer.TileRuntimeState(MultiViewTilePhase.PAUSED)
+                continue
+            }
+
+            if (isKnownOfflineLocked(sid)) {
                 stopTileLocked(slotIdx)
                 runtimeBySlot[slotIdx] = MultiViewTilePlayer.TileRuntimeState(MultiViewTilePhase.OFFLINE)
                 continue
@@ -791,11 +1080,14 @@ object MultiViewController {
             player.start(audioEnabled = audioOn, volume = vol, danmaku = dmOn)
         }
 
+        updateOfflineTimersLocked(System.currentTimeMillis())
+        ensureOfflineSweepJobLocked()
         publishUiStateLocked()
     }
 
     private fun shouldSlotEmitAudioLocked(slotIndex: Int): Boolean {
         if (globalMuted) return false
+        if (slotIndex in pausedSlots) return false
         val visibleSlots = 0 until layout.slotCount
         val focus = focusedSlotIndex?.takeIf { it in visibleSlots }
         if (focus != null) return slotIndex == focus
@@ -834,8 +1126,10 @@ object MultiViewController {
         val tiles = List(count) { idx ->
             val sid = slotStreamerIds[idx].takeIf { it.isNotEmpty() }
             val runtime = runtimeBySlot[idx]
+            val isPaused = sid != null && idx in pausedSlots
             val phase = when {
                 sid == null -> MultiViewTilePhase.EMPTY
+                isPaused -> MultiViewTilePhase.PAUSED
                 !activeNow -> MultiViewTilePhase.OFFLINE
                 runtime != null -> runtime.phase
                 else -> MultiViewTilePhase.CONNECTING
@@ -848,8 +1142,9 @@ object MultiViewController {
                 audioEnabled = sid != null && shouldSlotEmitAudioLocked(idx),
                 volume = sid?.let { tileVolumes[it] } ?: 1f,
                 scaleMode = effectiveScaleModeLocked(sid),
+                paused = isPaused,
                 danmakuEnabled = idx in danmakuEnabledSlots,
-                recentDanmaku = if (activeNow) runtime?.recentDanmaku.orEmpty() else emptyList(),
+                recentDanmaku = if (activeNow && !isPaused) runtime?.recentDanmaku.orEmpty() else emptyList(),
                 qualityLabel = runtime?.qualityLabel,
                 renderSpec = computeTileRenderSpec(layout, idx, qualityPreset, isFocused = focus == idx),
                 reconnectAttempt = runtime?.reconnectAttempt ?: 0,
@@ -860,6 +1155,8 @@ object MultiViewController {
             qualityPreset = qualityPreset,
             scaleMode = scaleMode,
             autoFillLive = autoFillLive,
+            autoReplaceOffline = autoReplaceOffline,
+            directorCutMode = directorCutMode,
             soloMode = soloMode,
             globalMuted = globalMuted,
             soloSlotIndex = soloSlotIndex.coerceIn(0, count - 1),
@@ -882,6 +1179,8 @@ object MultiViewController {
         tileScaleOverrides.clear()
         tileScaleOverrides.putAll(clean.tileScaleOverrides)
         autoFillLive = clean.autoFillLive
+        autoReplaceOffline = clean.autoReplaceOffline
+        directorCutMode = clean.directorCutMode
         soloMode = clean.soloMode
         globalMuted = clean.muted
         popoutAlwaysOnTop = clean.popoutAlwaysOnTop
@@ -907,6 +1206,8 @@ object MultiViewController {
             scaleMode = scaleMode,
             tileScaleOverrides = tileScaleOverrides.toMap(),
             autoFillLive = autoFillLive,
+            autoReplaceOffline = autoReplaceOffline,
+            directorCutMode = directorCutMode,
             soloMode = soloMode,
             muted = globalMuted,
             tileVolumes = tileVolumes.toMap(),
@@ -928,11 +1229,15 @@ object MultiViewController {
         synchronized(lock) {
             pendingVolumePersistJob?.cancel()
             pendingVolumePersistJob = null
+            offlineSweepJob?.cancel()
+            offlineSweepJob = null
             stopAllTilesLocked()
             audioMixer.setOutputActive(false)
             runtimeBySlot.clear()
             multiListenSlots.clear()
             danmakuEnabledSlots.clear()
+            pausedSlots.clear()
+            offlineSinceBySlot.clear()
             screenVisible = false
             poppedOut = false
             shuttingDown = false
@@ -944,6 +1249,8 @@ object MultiViewController {
             scaleMode = MultiViewScaleMode.FIT
             tileScaleOverrides.clear()
             autoFillLive = false
+            autoReplaceOffline = false
+            directorCutMode = false
             soloMode = true
             globalMuted = false
             soloSlotIndex = 0
@@ -954,6 +1261,8 @@ object MultiViewController {
             scenes.clear()
             for (i in slotStreamerIds.indices) slotStreamerIds[i] = ""
             tileVolumes.clear()
+            latestStreamers = emptyList()
+            latestStatuses = emptyMap()
             publishUiStateLocked()
         }
     }
