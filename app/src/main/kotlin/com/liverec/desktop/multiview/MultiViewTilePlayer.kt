@@ -14,6 +14,8 @@ import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
 import com.liverec.desktop.platform.StreamNotAvailableException
+import com.liverec.desktop.player.LibMpvApi
+import com.liverec.desktop.player.LibMpvRuntime
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.VideoColorSpace
@@ -71,6 +73,7 @@ internal class MultiViewTilePlayer(
     private val onSurgeTriggered: (Float) -> Unit = {},
     private val onStateChanged: (TileRuntimeState) -> Unit,
     private val hwaccelPreference: String? = defaultHwaccel(),
+    private val mpvProvider: (String) -> LibMpvApi? = { ff -> LibMpvRuntime.loadOrNull(ff) },
     private val localRelayResolver: (Streamer) -> StreamInfo? = { s ->
         LiveFlvRelayHub.resolveLocalStream(s.sessionKey, "${s.platform.name}:${s.roomId}")
     },
@@ -121,6 +124,11 @@ internal class MultiViewTilePlayer(
     @Volatile private var currentServerSocket: ServerSocket? = null
     @Volatile private var currentClientSocket: Socket? = null
     @Volatile private var currentPacer: MultiViewFramePacer? = null
+    @Volatile private var currentMpvSession: LibMpvTileSession? = null
+    @Volatile private var currentAudioEnabled: Boolean = false
+    @Volatile private var currentVolume: Float = 1f
+    @Volatile private var currentScaleMode: MultiViewScaleMode = scaleMode
+    @Volatile private var usingLibMpv: Boolean = false
     @Volatile private var danmakuEnabled: Boolean = false
     @Volatile private var smoothedLevel: Float = 0f
     @Volatile private var lastEmittedLevel: Float = -1f
@@ -157,17 +165,27 @@ internal class MultiViewTilePlayer(
 
     fun start(audioEnabled: Boolean, volume: Float, danmaku: Boolean, initialDelayMs: Long = 0L) {
         if (disposed.get()) return
-        audioMixer.configureChannel(slotIndex, audioEnabled, volume)
+        currentAudioEnabled = audioEnabled
+        currentVolume = volume.coerceIn(0f, 1f)
         synchronized(stateLock) {
             danmakuEnabled = danmaku
         }
         publishState(MultiViewTilePhase.CONNECTING, message = null, reconnectAttempt = 0)
+        // libmpv 动态库定位与加载放进 Dispatchers.IO，绝不在 Swing EDT 同步映射 128MB DLL 卡顿界面
         videoJob = scope.launch(Dispatchers.IO) {
+            val mpvApi = runCatching { mpvProvider(ffmpegPath) }.getOrNull()
+            if (disposed.get()) return@launch
+            usingLibMpv = mpvApi != null
+            if (!usingLibMpv) {
+                audioMixer.configureChannel(slotIndex, currentAudioEnabled, currentVolume)
+            } else {
+                audioMixer.clearChannel(slotIndex)
+            }
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
                 if (disposed.get()) return@launch
             }
-            runStreamLoop()
+            runStreamLoop(mpvApi)
         }
         if (danmaku) {
             ensureDanmakuSubscribed()
@@ -176,7 +194,21 @@ internal class MultiViewTilePlayer(
 
     fun setAudio(enabled: Boolean, volume: Float) {
         if (disposed.get()) return
-        audioMixer.configureChannel(slotIndex, enabled, volume)
+        currentAudioEnabled = enabled
+        currentVolume = volume.coerceIn(0f, 1f)
+        if (usingLibMpv) {
+            currentMpvSession?.updateAudio(enabled, currentVolume)
+        } else {
+            audioMixer.configureChannel(slotIndex, enabled, currentVolume)
+        }
+    }
+
+    /** 若当前由进程内 `libmpv` 驱动，支持零重连瞬时切换 Fit / Cover。 */
+    fun tryUpdateScaleModeLive(mode: MultiViewScaleMode): Boolean {
+        if (disposed.get() || !usingLibMpv) return false
+        currentScaleMode = mode
+        currentMpvSession?.updateScaleMode(mode)
+        return true
     }
 
     fun setDanmaku(enabled: Boolean) {
@@ -215,6 +247,9 @@ internal class MultiViewTilePlayer(
         lastEmittedLevel = 0f
         onAudioLevel(0f)
         onDanmakuChanged(emptyList())
+        val mpvSession = currentMpvSession
+        currentMpvSession = null
+        mpvSession?.requestStop()
         val pacer = currentPacer
         currentPacer = null
         val proc = currentProcess
@@ -229,13 +264,15 @@ internal class MultiViewTilePlayer(
             runCatching { cli?.close() }
             runCatching { srv?.close() }
             runCatching { proc?.terminatePlayerProcess() }
+            runCatching { mpvSession?.awaitFinished(2_000L) }
             releaseAllSkiaFrames()
         }
     }
 
     private class LocalPlaybackStartException(message: String, cause: Throwable? = null) : IOException(message, cause)
 
-    private suspend fun runStreamLoop() {
+    private suspend fun runStreamLoop(initialMpvApi: LibMpvApi?) {
+        var mpvApi: LibMpvApi? = initialMpvApi
         var failures = 0
         var preferredMode = if (streamer.platform == PlatformId.MISSEVAN) PipeMode.AUDIO_ONLY else PipeMode.DUAL_AV
         var activeTier: VideoDecodeTier = resolveInitialDecodeTier(hwaccelPreference)
@@ -285,8 +322,27 @@ internal class MultiViewTilePlayer(
                         scheduleDanmakuRadarAttach()
                     }
 
-                    val outcome = pumpSingleConnection(candidate, preferredMode, activeTier, notifySuccess)
+                    val outcome = if (mpvApi != null) {
+                        pumpWithLibMpv(
+                            api = mpvApi,
+                            input = candidate,
+                            audioOnlyHint = preferredMode == PipeMode.AUDIO_ONLY,
+                            isLocalRelay = usingLocalRelay,
+                            onFirstMedia = notifySuccess,
+                        )
+                    } else {
+                        pumpSingleConnection(candidate, preferredMode, activeTier, notifySuccess)
+                    }
                     if (disposed.get()) return
+
+                    if (outcome.libmpvInitFailed && mpvApi != null) {
+                        AppLog.w(TAG, "监控室格 #$slotIndex（${streamer.label}）libmpv 运行期初始化失败，自动无缝回退 FFmpeg 管线")
+                        mpvApi = null
+                        usingLibMpv = false
+                        audioMixer.configureChannel(slotIndex, currentAudioEnabled, currentVolume)
+                        switchedModeOrHwaccel = true
+                        break@candidateLoop
+                    }
 
                     if (outcome.fallbackMode != null && outcome.fallbackMode != preferredMode) {
                         AppLog.i(TAG, "监控室格 #$slotIndex（${streamer.label}）自动切换为 ${outcome.fallbackMode}")
@@ -396,7 +452,84 @@ internal class MultiViewTilePlayer(
         val fallbackMode: PipeMode? = null,
         val hwaccelFailed: Boolean = false,
         val hwDownloadFormatMismatch: Boolean = false,
+        val libmpvInitFailed: Boolean = false,
     )
+
+    private fun pumpWithLibMpv(
+        api: LibMpvApi,
+        input: MediaInput.RemoteSingle,
+        audioOnlyHint: Boolean,
+        isLocalRelay: Boolean,
+        onFirstMedia: () -> Unit,
+    ): PumpOutcome {
+        val session = LibMpvTileSession(
+            api = api,
+            slotIndex = slotIndex,
+            label = streamer.label,
+            renderSpec = renderSpec,
+            initialScaleMode = currentScaleMode,
+            isLocalRelay = isLocalRelay,
+            initialAudioEnabled = currentAudioEnabled,
+            initialVolume = currentVolume,
+            onFrame = { frame ->
+                if (!trackSkiaFrame(frame) || disposed.get()) return@LibMpvTileSession
+                onFrame(frame)
+            },
+            onFirstVideo = {
+                if (disposed.get()) return@LibMpvTileSession
+                // 异步回传状态更新，绝不在 libmpv 渲染线程同步抢占 MultiViewController.lock
+                scope.launch(Dispatchers.Default) {
+                    if (disposed.get()) return@launch
+                    onFirstMedia()
+                    AppLog.i(
+                        TAG,
+                        "监控室格 #$slotIndex（${streamer.label}）起播成功：engine=libmpv " +
+                            "spec=${renderSpec.width}x${renderSpec.height}@${renderSpec.fps} " +
+                            "quality=${lastQualityLabel ?: "-"} relay=$lastLocalRelay",
+                    )
+                    publishState(
+                        MultiViewTilePhase.PLAYING,
+                        message = null,
+                        qualityLabel = lastQualityLabel,
+                        reconnectAttempt = 0,
+                    )
+                }
+            },
+            onAudioOnly = {
+                if (disposed.get()) return@LibMpvTileSession
+                scope.launch(Dispatchers.Default) {
+                    if (disposed.get()) return@launch
+                    onFirstMedia()
+                    onFrame(null)
+                    publishState(
+                        MultiViewTilePhase.AUDIO_ONLY,
+                        message = null,
+                        qualityLabel = lastQualityLabel,
+                        reconnectAttempt = 0,
+                    )
+                }
+            },
+        )
+        currentMpvSession = session
+        // 发布后立刻补发最新音频与缩放状态，消除构造到发布窗口的并发丢失
+        session.updateAudio(currentAudioEnabled, currentVolume)
+        session.updateScaleMode(currentScaleMode)
+        if (disposed.get()) {
+            session.requestStop()
+            if (currentMpvSession === session) currentMpvSession = null
+            return PumpOutcome(gotAnyMedia = false)
+        }
+        return try {
+            val result = session.runBlocking(
+                input = input,
+                audioOnlyHint = audioOnlyHint,
+                isDisposed = { disposed.get() },
+            )
+            PumpOutcome(gotAnyMedia = result.gotAnyMedia, libmpvInitFailed = result.initFailed)
+        } finally {
+            if (currentMpvSession === session) currentMpvSession = null
+        }
+    }
 
     private fun pumpSingleConnection(
         input: MediaInput.RemoteSingle,
@@ -1152,8 +1285,8 @@ internal class MultiViewTilePlayer(
                 else -> VideoDecodeTier.SOFTWARE_NV12
             }
             addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
-            // 绝不加 -flags low_delay（会禁用 FF_THREAD_FRAME 帧级多线程，2K60 软解慢 3.5 倍）
-            addAll(listOf("-fflags", "nobuffer", "-analyzeduration", "1500000", "-probesize", "2000000"))
+            // 绝不加 -flags low_delay（禁用多线程软解）与 -fflags nobuffer（实测破坏 CDN 初始突发缓存，起播反慢 2.4s 且掉帧）
+            addAll(listOf("-analyzeduration", "1500000", "-probesize", "2000000"))
             if (mode != PipeMode.AUDIO_ONLY) {
                 when (effectiveTier) {
                     VideoDecodeTier.D3D11_NV12, VideoDecodeTier.D3D11_P010 -> {

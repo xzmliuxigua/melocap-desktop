@@ -88,11 +88,15 @@ internal class MultiViewFramePacer(
     ) {
         presenterThread = Thread.currentThread()
         var nextDueNanos = 0L
+        var needsCushionAfterFirst = false
+        val cushionFrames = computePrebufferCushionFrames(safeCapacity, frameIntervalNanos)
         try {
             while (true) {
                 val emptyOrClosed = synchronized(lock) {
                     if (readyQueue.isEmpty()) {
-                        nextDueNanos = 0L
+                        if (!needsCushionAfterFirst) {
+                            nextDueNanos = 0L
+                        }
                         if (closed) -1 else 0
                     } else {
                         1
@@ -100,17 +104,45 @@ internal class MultiViewFramePacer(
                 }
                 if (emptyOrClosed == -1) return
                 if (emptyOrClosed == 0) {
+                    if (needsCushionAfterFirst) {
+                        val cushionDeadline = nowNanosProvider() + CUSHION_MAX_WAIT_NANOS
+                        while (!closed) {
+                            val q = synchronized(lock) { readyQueue.size }
+                            if (q >= cushionFrames) break
+                            val left = cushionDeadline - nowNanosProvider()
+                            if (left <= 0L) break
+                            parkNanosStrategy(minOf(left, 10_000_000L))
+                            if (Thread.interrupted() && closed) return
+                        }
+                        needsCushionAfterFirst = false
+                        nextDueNanos = nowNanosProvider()
+                        continue
+                    }
                     LockSupport.park()
                     if (Thread.interrupted()) {
-                        if (synchronized(lock) { closed }) return
+                        if (closed) return
                     }
                     continue
                 }
 
                 if (nextDueNanos == 0L) {
-                    // 刚起播或干涸恢复：首帧零等待立刻上屏，随后自动建 2~3 帧防抖垫层
+                    // 首帧零等待立刻点亮画面，随后若缓冲足够大则攒够 ~450ms 抗抖垫层再匀速走帧
                     nextDueNanos = nowNanosProvider()
+                    needsCushionAfterFirst = cushionFrames > 0
                 } else {
+                    if (needsCushionAfterFirst) {
+                        val cushionDeadline = nowNanosProvider() + CUSHION_MAX_WAIT_NANOS
+                        while (!closed) {
+                            val q = synchronized(lock) { readyQueue.size }
+                            if (q >= cushionFrames) break
+                            val left = cushionDeadline - nowNanosProvider()
+                            if (left <= 0L) break
+                            parkNanosStrategy(minOf(left, 10_000_000L))
+                            if (Thread.interrupted() && closed) return
+                        }
+                        needsCushionAfterFirst = false
+                        nextDueNanos = nowNanosProvider()
+                    }
                     while (true) {
                         if (closed) return
                         val remaining = nextDueNanos - nowNanosProvider()
@@ -162,11 +194,19 @@ internal class MultiViewFramePacer(
     }
 
     internal companion object {
-        const val DEFAULT_CAPACITY = 32
+        const val DEFAULT_CAPACITY = 48
         private const val MAX_CAPACITY = 64
         private const val INITIAL_POOL_BUFFERS = 6
         private const val WAKE_TOLERANCE_NANOS = 250_000L
         private const val SPIN_TAIL_NANOS = 500_000L
+        private const val CUSHION_MAX_WAIT_NANOS = 600_000_000L
+
+        internal fun computePrebufferCushionFrames(capacity: Int, frameIntervalNanos: Long): Int {
+            if (capacity < 16) return 0
+            val fps = (1_000_000_000L / frameIntervalNanos.coerceAtLeast(1L)).toInt().coerceIn(5, 60)
+            // 约 450ms 抗 CDN 500ms 分片突发垫层
+            return ((fps * 45) / 100).coerceIn(6, capacity / 3)
+        }
 
         internal fun defaultParkNanos(remainingNanos: Long) {
             if (remainingNanos > SPIN_TAIL_NANOS) {
@@ -178,10 +218,10 @@ internal class MultiViewFramePacer(
         }
 
         internal fun computeStepNanos(frameIntervalNanos: Long, remainingQueued: Int): Long = when {
-            remainingQueued >= 22 -> (frameIntervalNanos * 78L) / 100L
-            remainingQueued >= 14 -> (frameIntervalNanos * 86L) / 100L
-            remainingQueued >= 8 -> (frameIntervalNanos * 94L) / 100L
-            remainingQueued == 1 -> (frameIntervalNanos * 104L) / 100L
+            // 仅在积压远超 500ms 正常分片突发（>=28 帧）时温和追齐，绝不提前排空抗抖垫层
+            remainingQueued >= 38 -> (frameIntervalNanos * 85L) / 100L
+            remainingQueued >= 28 -> (frameIntervalNanos * 93L) / 100L
+            remainingQueued <= 4 -> (frameIntervalNanos * 105L) / 100L
             else -> frameIntervalNanos
         }
     }

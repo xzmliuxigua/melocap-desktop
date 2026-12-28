@@ -1,0 +1,646 @@
+package com.liverec.desktop.multiview
+
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.data.MultiViewScaleMode
+import com.liverec.desktop.player.LibMpvApi
+import com.liverec.desktop.player.LibMpvConst
+import com.liverec.desktop.player.ManagedSkiaFrame
+import com.liverec.desktop.player.MediaInput
+import com.liverec.desktop.player.videoLocation
+import com.sun.jna.Memory
+import com.sun.jna.Pointer
+import com.sun.jna.ptr.PointerByReference
+import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageInfo
+import java.lang.ref.Reference
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.thread
+import kotlin.concurrent.write
+import kotlin.math.roundToInt
+
+/**
+ * 基于进程内 `libmpv` 的监控室单格直播播放会话：
+ * - 零子进程、零 TCP 搬运：在进程内由 `mpv` 完成 2~3 秒压缩包级抗突发缓存、D3D11VA 硬解（`d3d11va-copy`）、
+ *   WASAPI 声卡主时钟精准音画同步，彻底消灭 HTTP-FLV 500ms CDN 分片突发导致的周期性定格；
+ * - 严格原生内存与线程生命周期契约：
+ *   1. `handleRwLock` 读写锁保护 `mpv_handle`：常规非阻塞异步命令（`updateAudio` / `updateScaleMode` / `requestStop`）
+ *      仅持读锁并走 `mpv_command_async`，绝不阻塞 Compose UI 线程也不引发锁序反转；仅 `destroyHandleSafely` 持写锁；
+ *   2. 所有 `mpv_render_context_*` 调用固定在单条 `renderThread` 上执行；收尾时采用**不可中断等待**确保 `renderThread`
+ *      已调用 `mpv_render_context_free` 且 `eventThread` 已退出后，才调用 `mpv_terminate_destroy`；
+ *   3. 64 字节对齐缓冲通过 `pixRaw.share(...)` 保持对原生 `Memory` 的强引用，并在 `free` 后调用标准
+ *      `Reference.reachabilityFence` 杜绝 JIT 提前回收导致的堆越界崩溃。
+ */
+internal class LibMpvTileSession(
+    private val api: LibMpvApi,
+    private val slotIndex: Int,
+    private val label: String,
+    private val renderSpec: MultiViewRenderSpec,
+    private val initialScaleMode: MultiViewScaleMode,
+    private val isLocalRelay: Boolean,
+    private val initialAudioEnabled: Boolean,
+    private val initialVolume: Float,
+    private val onFrame: (ManagedSkiaFrame) -> Unit,
+    private val onFirstVideo: () -> Unit,
+    private val onAudioOnly: () -> Unit,
+) {
+    internal data class SessionResult(
+        val gotAnyMedia: Boolean,
+        val initFailed: Boolean = false,
+    )
+
+    private val handleRwLock = ReentrantReadWriteLock()
+    private val stopRequested = AtomicBoolean(false)
+    private val gotVideoFrame = AtomicBoolean(false)
+    private val gotFileLoaded = AtomicBoolean(false)
+    private val enteredAudioOnly = AtomicBoolean(false)
+    private val endFileReached = AtomicBoolean(false)
+    private val lastActivityNanos = AtomicLong(System.nanoTime())
+    private val finishedLatch = CountDownLatch(1)
+
+    @Volatile private var mpvHandle: Pointer? = null
+    @Volatile private var audioEnabled: Boolean = initialAudioEnabled
+    @Volatile private var volume: Float = initialVolume.coerceIn(0f, 1f)
+    @Volatile private var scaleMode: MultiViewScaleMode = initialScaleMode
+
+    private val renderWake = Semaphore(0)
+
+    /** 非阻塞异步调整发声开关与音量（绝不阻塞 UI 线程，零重连）。 */
+    fun updateAudio(enabled: Boolean, vol: Float) {
+        val clamped = vol.coerceIn(0f, 1f)
+        audioEnabled = enabled
+        volume = clamped
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            if (stopRequested.get()) return
+            applyAudioAsyncLocked(h, enabled, clamped)
+        }
+    }
+
+    /** 非阻塞异步切换适应/铺满裁切（绝不阻塞 UI 线程，无需重连）。 */
+    fun updateScaleMode(mode: MultiViewScaleMode) {
+        scaleMode = mode
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            if (stopRequested.get()) return
+            applyScaleModeAsyncLocked(h, mode)
+        }
+    }
+
+    /** 非阻塞请求中止当前会话并唤醒全部阻塞线程（可从任意线程重复调用）。 */
+    fun requestStop() {
+        if (!stopRequested.compareAndSet(false, true)) return
+        renderWake.release()
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            runCatching {
+                api.mpv_command_async(h, 0L, arrayOf("quit", null))
+                api.mpv_wakeup(h)
+            }
+        }
+    }
+
+    /** 等待 `libmpv` 渲染线程、事件线程与原生句柄彻底销毁（供退出收尾使用）。 */
+    fun awaitFinished(timeoutMillis: Long = 2_000L): Boolean =
+        runCatching { finishedLatch.await(timeoutMillis.coerceAtLeast(100L), TimeUnit.MILLISECONDS) }.getOrDefault(false)
+
+    /**
+     * 阻塞执行单条流地址的完整 `libmpv` 播放生命周期，直到流断开、超时或外部调用 [requestStop]。
+     */
+    fun runBlocking(
+        input: MediaInput.RemoteSingle,
+        audioOnlyHint: Boolean,
+        isDisposed: () -> Boolean,
+    ): SessionResult {
+        try {
+            return runBlockingInternal(input, audioOnlyHint, isDisposed)
+        } finally {
+            finishedLatch.countDown()
+        }
+    }
+
+    private fun runBlockingInternal(
+        input: MediaInput.RemoteSingle,
+        audioOnlyHint: Boolean,
+        isDisposed: () -> Boolean,
+    ): SessionResult {
+        if (stopRequested.get() || isDisposed()) return SessionResult(gotAnyMedia = false)
+
+        val handle = api.mpv_create() ?: run {
+            AppLog.w(TAG, "监控室格 #$slotIndex（$label）mpv_create 返回空句柄")
+            return SessionResult(gotAnyMedia = false, initFailed = true)
+        }
+
+        try {
+            configureOptions(handle, input, audioOnlyHint)
+            val initRc = api.mpv_initialize(handle)
+            if (initRc < 0) {
+                AppLog.w(TAG, "监控室格 #$slotIndex（$label）mpv_initialize 失败：${errorText(initRc)}")
+                runCatching { api.mpv_terminate_destroy(handle) }
+                return SessionResult(gotAnyMedia = false, initFailed = true)
+            }
+        } catch (t: Throwable) {
+            AppLog.w(TAG, "监控室格 #$slotIndex（$label）初始化 libmpv 异常：${t.message}")
+            runCatching { api.mpv_terminate_destroy(handle) }
+            return SessionResult(gotAnyMedia = false, initFailed = true)
+        }
+
+        val published = handleRwLock.write {
+            if (stopRequested.get() || isDisposed()) {
+                false
+            } else {
+                mpvHandle = handle
+                // 补写 mpv_initialize 期间可能到来的最新音量/静音/缩放变更，消除起播竞态丢状态
+                applyAudioAsyncLocked(handle, audioEnabled, volume)
+                if (!audioOnlyHint) {
+                    applyScaleModeAsyncLocked(handle, scaleMode)
+                }
+                true
+            }
+        }
+        if (!published) {
+            runCatching { api.mpv_terminate_destroy(handle) }
+            return SessionResult(gotAnyMedia = false)
+        }
+
+        val width = (renderSpec.width / 2 * 2).coerceAtLeast(2)
+        val height = (renderSpec.height / 2 * 2).coerceAtLeast(2)
+        val stride = align64(width * 4)
+        val bufferBytes = stride * height
+        val targetFps = renderSpec.fps.coerceIn(15, 60)
+
+        var renderThread: Thread? = null
+        var eventThread: Thread? = null
+        var initFailed = false
+
+        try {
+            if (!audioOnlyHint) {
+                val renderReady = Semaphore(0)
+                val renderInitOk = AtomicBoolean(false)
+                renderThread = thread(isDaemon = true, name = "liverec-mpv-ren-$slotIndex") {
+                    runRenderLoop(
+                        handle = handle,
+                        width = width,
+                        height = height,
+                        stride = stride,
+                        bufferBytes = bufferBytes,
+                        targetFps = targetFps,
+                        renderInitOk = renderInitOk,
+                        renderReady = renderReady,
+                        isDisposed = isDisposed,
+                    )
+                }
+                if (!renderReady.tryAcquire(5, TimeUnit.SECONDS) || !renderInitOk.get()) {
+                    AppLog.w(TAG, "监控室格 #$slotIndex（$label）创建 libmpv 渲染上下文失败")
+                    initFailed = !stopRequested.get() && !isDisposed()
+                    return SessionResult(gotAnyMedia = false, initFailed = initFailed)
+                }
+            }
+
+            eventThread = thread(isDaemon = true, name = "liverec-mpv-evt-$slotIndex") {
+                runEventLoop(handle, audioOnlyHint, isDisposed)
+            }
+
+            val url = input.videoLocation()
+            val loadRc = handleRwLock.read {
+                if (stopRequested.get() || isDisposed() || mpvHandle !== handle) -1
+                else api.mpv_command_async(handle, 0L, arrayOf("loadfile", url, null))
+            }
+            if (loadRc < 0) {
+                return SessionResult(gotAnyMedia = false)
+            }
+
+            val startNanos = System.nanoTime()
+            lastActivityNanos.set(startNanos)
+            var fileLoadedAtNanos = 0L
+            var lastAudioTimePos: String? = null
+
+            while (!stopRequested.get() && !endFileReached.get() && !isDisposed()) {
+                Thread.sleep(200L)
+                val now = System.nanoTime()
+                if (gotFileLoaded.get() && fileLoadedAtNanos == 0L) {
+                    fileLoadedAtNanos = now
+                }
+
+                // 若流加载完成超过 2.5s 仍无视频帧且存在音轨，自动识别为纯音频电台
+                if (!audioOnlyHint &&
+                    !gotVideoFrame.get() &&
+                    !enteredAudioOnly.get() &&
+                    fileLoadedAtNanos > 0L &&
+                    now - fileLoadedAtNanos >= AUDIO_ONLY_DETECT_NANOS
+                ) {
+                    val hasVideo = queryPropertyString(handle, "video-params/w")?.toIntOrNull()?.let { it > 0 } == true
+                    val hasAudio = queryPropertyString(handle, "audio-params/samplerate")?.toIntOrNull()?.let { it > 0 } == true
+                    if (!hasVideo && hasAudio && enteredAudioOnly.compareAndSet(false, true)) {
+                        lastActivityNanos.set(now)
+                        onAudioOnly()
+                    }
+                }
+
+                // 仅纯音频模式下通过 time-pos 真实前进判定保活；视频流一旦出帧立刻交回视频帧看门狗
+                if (enteredAudioOnly.get() && !gotVideoFrame.get()) {
+                    val timePos = queryPropertyString(handle, "time-pos")
+                    if (timePos != null && timePos != lastAudioTimePos) {
+                        lastAudioTimePos = timePos
+                        lastActivityNanos.set(now)
+                    }
+                }
+
+                val hasMedia = gotVideoFrame.get() || enteredAudioOnly.get()
+                val idleLimit = if (hasMedia) STREAM_STALL_TIMEOUT_NANOS else FIRST_MEDIA_TIMEOUT_NANOS
+                if (now - lastActivityNanos.get() > idleLimit) {
+                    AppLog.w(
+                        TAG,
+                        "监控室格 #$slotIndex（$label）libmpv 超过 ${idleLimit / 1_000_000_000L}s 无新画面，触发重连",
+                    )
+                    break
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } finally {
+            // 收尾必须先保存并清空当前线程中断位，不可中断等待 renderThread 完成 mpv_render_context_free 与 eventThread 退出
+            val wasInterrupted = Thread.interrupted()
+            try {
+                requestStop()
+                val renderExited = joinUninterruptibly(renderThread, SHUTDOWN_JOIN_TIMEOUT_MS)
+                val eventExited = joinUninterruptibly(eventThread, SHUTDOWN_JOIN_TIMEOUT_MS)
+                if (renderExited && eventExited) {
+                    destroyHandleSafely(handle)
+                } else {
+                    // 严禁在活线程仍在访问原生句柄时强行 mpv_terminate_destroy（否则触发 JVM SIGSEGV）
+                    handleRwLock.write {
+                        if (mpvHandle === handle) mpvHandle = null
+                    }
+                    AppLog.w(
+                        TAG,
+                        "监控室格 #$slotIndex（$label）libmpv 收尾等待超时（renderExited=$renderExited, eventExited=$eventExited），跳过危险销毁以保护进程",
+                    )
+                }
+            } finally {
+                if (wasInterrupted) Thread.currentThread().interrupt()
+            }
+        }
+
+        return SessionResult(
+            gotAnyMedia = gotVideoFrame.get() || enteredAudioOnly.get(),
+            initFailed = initFailed,
+        )
+    }
+
+    private fun runRenderLoop(
+        handle: Pointer,
+        width: Int,
+        height: Int,
+        stride: Int,
+        bufferBytes: Int,
+        targetFps: Int,
+        renderInitOk: AtomicBoolean,
+        renderReady: Semaphore,
+        isDisposed: () -> Boolean,
+    ) {
+        val apiTypeMem = Memory(4).apply { setString(0, LibMpvConst.MPV_RENDER_API_TYPE_SW) }
+        val createParams = LibMpvApi.MpvRenderParam()
+        @Suppress("UNCHECKED_CAST")
+        val createArr = createParams.toArray(2) as Array<LibMpvApi.MpvRenderParam>
+        createArr[0].type = LibMpvConst.MPV_RENDER_PARAM_API_TYPE
+        createArr[0].data = apiTypeMem
+        createArr[1].type = LibMpvConst.MPV_RENDER_PARAM_INVALID
+        createArr[1].data = null
+
+        val rctxRef = PointerByReference()
+        val rrc = api.mpv_render_context_create(rctxRef, handle, createParams)
+        val rctx = rctxRef.value
+        if (rrc < 0 || rctx == null) {
+            renderReady.release()
+            return
+        }
+
+        val updateCallback = object : LibMpvApi.MpvRenderUpdateCallback {
+            override fun invoke(ctx: Pointer?) {
+                if (renderWake.availablePermits() == 0) {
+                    renderWake.release()
+                }
+            }
+        }
+        api.mpv_render_context_set_update_callback(rctx, updateCallback, null)
+        renderInitOk.set(true)
+        renderReady.release()
+
+        val pixRaw = Memory(bufferBytes.toLong() + 64L)
+        val alignedOffset = ((Pointer.nativeValue(pixRaw) + 63L) and 63L.inv()) - Pointer.nativeValue(pixRaw)
+        // 使用 JNA share() 切片：内部持有 pixRaw 强引用，绝不会在循环期间被 GC 提前 free()
+        val alignedPtr = pixRaw.share(alignedOffset, bufferBytes.toLong())
+        val stagingBytes = ByteArray(bufferBytes)
+        val imageInfo = ImageInfo(width, height, ColorType.RGB_888X, ColorAlphaType.OPAQUE)
+
+        val sizeMem = Memory(8).apply {
+            setInt(0, width)
+            setInt(4, height)
+        }
+        val fmtMem = Memory(8).apply { setString(0, "rgb0") }
+        val strideMem = Memory(8).apply { setLong(0, stride.toLong()) }
+        val blockMem = Memory(4).apply { setInt(0, 1) }
+        val skipOffMem = Memory(4).apply { setInt(0, 0) }
+        val skipOnMem = Memory(4).apply { setInt(0, 1) }
+
+        val renderParams = LibMpvApi.MpvRenderParam()
+        @Suppress("UNCHECKED_CAST")
+        val rArr = renderParams.toArray(7) as Array<LibMpvApi.MpvRenderParam>
+        rArr[0].type = LibMpvConst.MPV_RENDER_PARAM_SW_SIZE; rArr[0].data = sizeMem
+        rArr[1].type = LibMpvConst.MPV_RENDER_PARAM_SW_FORMAT; rArr[1].data = fmtMem
+        rArr[2].type = LibMpvConst.MPV_RENDER_PARAM_SW_STRIDE; rArr[2].data = strideMem
+        rArr[3].type = LibMpvConst.MPV_RENDER_PARAM_SW_POINTER; rArr[3].data = alignedPtr
+        rArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; rArr[4].data = blockMem
+        rArr[5].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; rArr[5].data = skipOffMem
+        rArr[6].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; rArr[6].data = null
+
+        val skipParams = LibMpvApi.MpvRenderParam()
+        @Suppress("UNCHECKED_CAST")
+        val sArr = skipParams.toArray(3) as Array<LibMpvApi.MpvRenderParam>
+        sArr[0].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; sArr[0].data = skipOnMem
+        sArr[1].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; sArr[1].data = blockMem
+        sArr[2].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; sArr[2].data = null
+
+        val minUploadIntervalNanos = if (targetFps < 55) {
+            (1_000_000_000L / targetFps) - 4_000_000L
+        } else {
+            0L
+        }
+        var lastUploadedNanos = 0L
+        var diagStartNanos = System.nanoTime()
+        var diagFrames = 0L
+        var diagMaxGapMs = 0L
+        var diagPrevNanos = 0L
+
+        try {
+            while (!stopRequested.get() && !endFileReached.get() && !isDisposed()) {
+                if (!renderWake.tryAcquire(120L, TimeUnit.MILLISECONDS)) continue
+                if (stopRequested.get() || endFileReached.get() || isDisposed()) break
+
+                val flags = api.mpv_render_context_update(rctx)
+                if ((flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) == 0L) continue
+
+                // 媒体文件真正加载完成前的初始清屏回调为全黑帧，直接 SKIP 排空不提前点亮黑底
+                if (!gotFileLoaded.get()) {
+                    api.mpv_render_context_render(rctx, skipParams)
+                    api.mpv_render_context_report_swap(rctx)
+                    continue
+                }
+
+                val nowBeforeRender = System.nanoTime()
+                val shouldSkipBlit = minUploadIntervalNanos > 0L &&
+                    lastUploadedNanos > 0L &&
+                    (nowBeforeRender - lastUploadedNanos) < minUploadIntervalNanos
+
+                if (shouldSkipBlit) {
+                    api.mpv_render_context_render(rctx, skipParams)
+                    api.mpv_render_context_report_swap(rctx)
+                    lastActivityNanos.set(System.nanoTime())
+                    continue
+                }
+
+                val rc = api.mpv_render_context_render(rctx, renderParams)
+                api.mpv_render_context_report_swap(rctx)
+                if (rc < 0 || stopRequested.get() || isDisposed()) continue
+
+                val afterRender = System.nanoTime()
+                lastUploadedNanos = afterRender
+                lastActivityNanos.set(afterRender)
+
+                alignedPtr.read(0L, stagingBytes, 0, bufferBytes)
+                val frame = runCatching {
+                    ManagedSkiaFrame(SkiaImage.makeRaster(imageInfo, stagingBytes, stride))
+                }.getOrNull() ?: continue
+
+                onFrame(frame)
+                if (gotVideoFrame.compareAndSet(false, true)) {
+                    enteredAudioOnly.set(false)
+                    diagStartNanos = afterRender
+                    diagPrevNanos = afterRender
+                    diagFrames = 0L
+                    diagMaxGapMs = 0L
+                    onFirstVideo()
+                } else {
+                    diagFrames++
+                    if (diagPrevNanos > 0L) {
+                        val gapMs = (afterRender - diagPrevNanos) / 1_000_000L
+                        if (gapMs > diagMaxGapMs) diagMaxGapMs = gapMs
+                    }
+                    diagPrevNanos = afterRender
+                    val elapsed = afterRender - diagStartNanos
+                    if (elapsed >= DIAG_LOG_INTERVAL_NANOS) {
+                        val actualFps = diagFrames * 1_000_000_000.0 / elapsed.toDouble()
+                        AppLog.i(
+                            TAG,
+                            String.format(
+                                Locale.ROOT,
+                                "监控室格 #%d（%s）遥测：engine=libmpv target=%dx%d@%d actualFps=%.1f maxGap=%dms relay=%s",
+                                slotIndex,
+                                label,
+                                width,
+                                height,
+                                targetFps,
+                                actualFps,
+                                diagMaxGapMs,
+                                isLocalRelay,
+                            ),
+                        )
+                        diagStartNanos = afterRender
+                        diagFrames = 0L
+                        diagMaxGapMs = 0L
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (!stopRequested.get()) {
+                AppLog.w(TAG, "监控室格 #$slotIndex（$label）libmpv 渲染线程异常：${t.message}")
+            }
+        } finally {
+            runCatching { api.mpv_render_context_set_update_callback(rctx, null, null) }
+            runCatching { api.mpv_render_context_free(rctx) }
+            Reference.reachabilityFence(updateCallback)
+            Reference.reachabilityFence(pixRaw)
+            Reference.reachabilityFence(alignedPtr)
+            Reference.reachabilityFence(sizeMem)
+            Reference.reachabilityFence(fmtMem)
+            Reference.reachabilityFence(strideMem)
+            Reference.reachabilityFence(blockMem)
+            Reference.reachabilityFence(skipOffMem)
+            Reference.reachabilityFence(skipOnMem)
+            Reference.reachabilityFence(apiTypeMem)
+        }
+    }
+
+    private fun runEventLoop(handle: Pointer, audioOnlyHint: Boolean, isDisposed: () -> Boolean) {
+        try {
+            while (!stopRequested.get() && !isDisposed()) {
+                val ev = api.mpv_wait_event(handle, 0.25) ?: continue
+                when (ev.event_id) {
+                    LibMpvConst.MPV_EVENT_SHUTDOWN -> {
+                        endFileReached.set(true)
+                        renderWake.release()
+                        return
+                    }
+                    LibMpvConst.MPV_EVENT_FILE_LOADED -> {
+                        gotFileLoaded.set(true)
+                        lastActivityNanos.set(System.nanoTime())
+                        renderWake.release()
+                        if (audioOnlyHint && enteredAudioOnly.compareAndSet(false, true)) {
+                            onAudioOnly()
+                        }
+                    }
+                    LibMpvConst.MPV_EVENT_END_FILE -> {
+                        val endData = ev.data
+                        val reason = endData?.getInt(0) ?: LibMpvConst.MPV_END_FILE_REASON_EOF
+                        if (reason == LibMpvConst.MPV_END_FILE_REASON_REDIRECT) {
+                            // 播放列表或 302 重定向自动续播下一条真实流，绝不误杀会话
+                            lastActivityNanos.set(System.nanoTime())
+                            continue
+                        }
+                        if (reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
+                            val errCode = endData?.getInt(4) ?: 0
+                            AppLog.w(TAG, "监控室格 #$slotIndex（$label）libmpv 播放结束（error=${errorText(errCode)}）")
+                        }
+                        endFileReached.set(true)
+                        renderWake.release()
+                        return
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // 退出阶段正常收尾
+        }
+    }
+
+    private fun configureOptions(handle: Pointer, input: MediaInput.RemoteSingle, audioOnlyHint: Boolean) {
+        fun opt(k: String, v: String) {
+            api.mpv_set_option_string(handle, k, v)
+        }
+
+        if (audioOnlyHint) {
+            opt("vid", "no")
+            opt("vo", "null")
+        } else {
+            opt("vo", "libmpv")
+            opt("hwdec", "d3d11va-copy,auto-copy")
+            opt("sws-scaler", "fast-bilinear")
+            opt("panscan", if (scaleMode == MultiViewScaleMode.COVER) "1.0" else "0.0")
+        }
+
+        opt("ao", "wasapi,null")
+        opt("audio-client-name", "MeloCap")
+        opt("audio-display", "no")
+        opt("mute", if (audioEnabled && volume > 0.001f) "no" else "yes")
+        opt("volume", (volume * 100f).roundToInt().coerceIn(0, 100).toString())
+
+        // 压缩包级直播抗突发缓冲：吸收 B站/抖音/虎牙 500ms~1.5s CDN 分片突发，彻底消除周期定格
+        opt("cache", "yes")
+        opt("cache-secs", if (isLocalRelay) "1.5" else "2.5")
+        opt("demuxer-readahead-secs", if (isLocalRelay) "1.5" else "2.5")
+        opt("demuxer-max-bytes", "12MiB")
+        opt("demuxer-max-back-bytes", "2MiB")
+        opt("video-sync", "audio")
+        opt("osd-level", "0")
+        opt("sub", "no")
+        opt("osc", "no")
+        opt("input-default-bindings", "no")
+        opt("input-vo-keyboard", "no")
+        opt("idle", "yes")
+        opt("keep-open", "no")
+        opt("force-seekable", "no")
+        opt("network-timeout", "15")
+        opt("tls-verify", "no")
+        opt("demuxer-lavf-o", "fflags=+genpts")
+
+        if (!input.isRtmp && !isLocalRelay) {
+            for ((rawKey, rawValue) in input.headers) {
+                val key = sanitizeHeaderPart(rawKey)
+                val value = sanitizeHeaderPart(rawValue)
+                if (key.isEmpty() || value.isEmpty()) continue
+                when {
+                    key.equals("user-agent", ignoreCase = true) -> opt("user-agent", value)
+                    key.equals("referer", ignoreCase = true) -> opt("referrer", value)
+                    else -> opt("http-header-fields-append", "$key: $value")
+                }
+            }
+        }
+    }
+
+    private fun applyAudioAsyncLocked(handle: Pointer, enabled: Boolean, clampedVol: Float) {
+        runCatching {
+            api.mpv_command_async(handle, 0L, arrayOf("set", "mute", if (enabled && clampedVol > 0.001f) "no" else "yes", null))
+            api.mpv_command_async(handle, 0L, arrayOf("set", "volume", (clampedVol * 100f).roundToInt().coerceIn(0, 100).toString(), null))
+        }
+    }
+
+    private fun applyScaleModeAsyncLocked(handle: Pointer, mode: MultiViewScaleMode) {
+        runCatching {
+            api.mpv_command_async(handle, 0L, arrayOf("set", "panscan", if (mode == MultiViewScaleMode.COVER) "1.0" else "0.0", null))
+        }
+    }
+
+    private fun queryPropertyString(handle: Pointer, name: String): String? = handleRwLock.read {
+        if (mpvHandle !== handle || stopRequested.get()) return null
+        val ptr = runCatching { api.mpv_get_property_string(handle, name) }.getOrNull() ?: return null
+        try {
+            ptr.getString(0, "UTF-8")
+        } finally {
+            runCatching { api.mpv_free(ptr) }
+        }
+    }
+
+    private fun destroyHandleSafely(handle: Pointer) {
+        val toDestroy = handleRwLock.write {
+            if (mpvHandle === handle) {
+                mpvHandle = null
+                handle
+            } else {
+                null
+            }
+        }
+        if (toDestroy != null) {
+            runCatching { api.mpv_terminate_destroy(toDestroy) }
+        }
+    }
+
+    private fun joinUninterruptibly(t: Thread?, timeoutMs: Long): Boolean {
+        if (t == null) return true
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(100L))
+        while (t.isAlive) {
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime())
+            if (remainingMs <= 0L) break
+            try {
+                t.join(remainingMs)
+            } catch (_: InterruptedException) {
+                // 忽略中断继续等至截止时间，避免跳过原生资源释放导致 JVM 崩溃
+            }
+        }
+        return !t.isAlive
+    }
+
+    private fun errorText(rc: Int): String =
+        runCatching { api.mpv_error_string(rc) }.getOrNull() ?: "rc=$rc"
+
+    internal companion object {
+        private const val TAG = "MultiViewMpv"
+        private const val FIRST_MEDIA_TIMEOUT_NANOS = 15_000_000_000L
+        private const val STREAM_STALL_TIMEOUT_NANOS = 15_000_000_000L
+        private const val AUDIO_ONLY_DETECT_NANOS = 2_500_000_000L
+        private const val DIAG_LOG_INTERVAL_NANOS = 30_000_000_000L
+        private const val SHUTDOWN_JOIN_TIMEOUT_MS = 4_000L
+
+        internal fun align64(bytes: Int): Int = ((bytes + 63) / 64) * 64
+
+        internal fun sanitizeHeaderPart(raw: String): String =
+            raw.replace("\r", "").replace("\n", "").trim()
+    }
+}

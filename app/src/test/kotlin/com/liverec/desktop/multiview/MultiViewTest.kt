@@ -21,6 +21,7 @@ import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.StreamFallback
 import com.liverec.desktop.platform.StreamFormat
 import com.liverec.desktop.platform.StreamInfo
+import com.liverec.desktop.player.LibMpvRuntime
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInput
 import com.liverec.desktop.player.VideoColorSpace
@@ -927,5 +928,96 @@ class MultiViewTest {
             stderrSummary = "",
         )
         assertEquals(MultiViewTilePlayer.PipeMode.AUDIO_ONLY, swFakeVideoOutcome.fallbackMode)
+    }
+
+    @Test
+    fun `LibMpvRuntime discovery, 64-byte stride alignment, header sanitization and real libmpv frame render`() {
+        assertEquals(64, LibMpvTileSession.align64(4))
+        assertEquals(2560, LibMpvTileSession.align64(640 * 4))
+        assertEquals(3456, LibMpvTileSession.align64(854 * 4))
+        assertEquals("Referer: https://live.bilibili.com/", LibMpvTileSession.sanitizeHeaderPart("Referer: https://live.bilibili.com/\r\n"))
+
+        val tempDir = Files.createTempDirectory("melocap-mpv-loc").toFile()
+        try {
+            val fakeDll = File(tempDir, "libmpv-2.dll").apply { writeBytes(byteArrayOf(0)) }
+            val candidates = LibMpvRuntime.discoverCandidates(
+                ffmpegPath = File(tempDir, "ffmpeg.exe").absolutePath,
+                isWindows = true,
+                explicitProp = null,
+                explicitEnv = null,
+                userDir = tempDir.absolutePath,
+            )
+            assertTrue("Expected discovered libmpv-2.dll in candidates", candidates.contains(fakeDll.absolutePath))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+
+        // If libmpv-2.dll is installed on this host, verify real end-to-end frame decode + ManagedSkiaFrame render + clean teardown
+        val api = LibMpvRuntime.loadOrNull() ?: return
+        val ffmpeg = com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath("")
+        val sampleMp4 = Files.createTempFile("melocap-mpv-sample-", ".mp4").toFile()
+        try {
+            val gen = ProcessBuilder(
+                ffmpeg, "-v", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=0x2288EE:s=320x180:r=30:d=1.5",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1.5",
+                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest", sampleMp4.absolutePath,
+            ).redirectErrorStream(true).start()
+            if (!gen.waitFor(10, TimeUnit.SECONDS) || gen.exitValue() != 0) return
+
+            val frames = CopyOnWriteArrayList<ManagedSkiaFrame>()
+            val gotFirst = CountDownLatch(1)
+            val session = LibMpvTileSession(
+                api = api,
+                slotIndex = 0,
+                label = "unit-test",
+                renderSpec = MultiViewRenderSpec(320, 180, 30),
+                initialScaleMode = MultiViewScaleMode.FIT,
+                isLocalRelay = false,
+                initialAudioEnabled = false,
+                initialVolume = 0f,
+                onFrame = { f ->
+                    frames += f
+                    gotFirst.countDown()
+                },
+                onFirstVideo = { gotFirst.countDown() },
+                onAudioOnly = {},
+            )
+            val worker = Thread {
+                session.runBlocking(
+                    input = MediaInput.RemoteSingle(url = sampleMp4.absolutePath, isLive = false),
+                    audioOnlyHint = false,
+                    isDisposed = { false },
+                )
+            }
+            worker.start()
+            try {
+                assertTrue("libmpv must render at least 1 frame", gotFirst.await(8, TimeUnit.SECONDS))
+                // Dynamic live updates while playing must not crash
+                session.updateAudio(false, 0.5f)
+                session.updateScaleMode(MultiViewScaleMode.COVER)
+                Thread.sleep(150L)
+            } finally {
+                session.requestStop()
+                assertTrue("libmpv session must finish cleanly on stop", session.awaitFinished(4_000L))
+                worker.join(2_000L)
+            }
+            assertTrue("Expected rendered ManagedSkiaFrame(s)", frames.isNotEmpty())
+            val sampleAwt = frames.last().toAwtImageOrNull()
+            assertNotNull("libmpv rgb0 frame must convert cleanly to AWT snapshot", sampleAwt)
+            assertEquals(320, sampleAwt!!.width)
+            assertEquals(180, sampleAwt.height)
+            // Verify color roughly matches 0x2288EE (R≈34, G≈136, B≈238, A=255) confirming rgb0 -> RGB_888X is opaque and NOT R/B swapped!
+            val rgb = sampleAwt.getRGB(160, 90)
+            val a = (rgb ushr 24) and 0xFF
+            val r = (rgb shr 16) and 0xFF
+            val g = (rgb shr 8) and 0xFF
+            val b = rgb and 0xFF
+            assertTrue("Frame must be opaque and Blue channel must dominate over Red (no R/B swap): a=$a r=$r g=$g b=$b", a == 255 && b > 180 && r < 90 && g in 95..175)
+            frames.forEach { it.release() }
+        } finally {
+            sampleMp4.delete()
+        }
     }
 }

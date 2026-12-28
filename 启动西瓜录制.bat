@@ -48,7 +48,18 @@ for %%F in ("%RUN_DIR%\MeloCap-*.jar" "%RUN_DIR%\LiveRecDesktop-*.jar") do (
     if /i not "%%~fF"=="%RUN_JAR%" del /f /q "%%~fF" >nul 2>&1
 )
 
+set "MPV_OPT="
+if exist "%~dp0packaging\libmpv\libmpv-2.dll" (
+    set "MPV_OPT=-Dmelocap.libmpv=%~dp0packaging\libmpv\libmpv-2.dll"
+) else if exist "E:\AI\toolchain\libmpv\libmpv-2.dll" (
+    set "MPV_OPT=-Dmelocap.libmpv=E:\AI\toolchain\libmpv\libmpv-2.dll"
+)
+
 echo [INFO] Starting MeloCap Desktop...
-start "" "%JAVA_EXE%" -jar "%RUN_JAR%"
+if defined MPV_OPT (
+    start "" "%JAVA_EXE%" "%MPV_OPT%" -jar "%RUN_JAR%"
+) else (
+    start "" "%JAVA_EXE%" -jar "%RUN_JAR%"
+)
 endlocal
 exit /b 0

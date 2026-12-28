@@ -1164,12 +1164,17 @@ object MultiViewController {
             if (existing != null &&
                 existing.streamerId == sid &&
                 existing.renderSpec == spec &&
-                existing.scaleMode == tileScale &&
                 existing.previewQualityCode == previewQ &&
                 existing.player.isRunning
             ) {
-                syncSlotAudioLocked(slotIdx)
-                continue
+                if (existing.scaleMode == tileScale) {
+                    syncSlotAudioLocked(slotIdx)
+                    continue
+                } else if (existing.player.tryUpdateScaleModeLive(tileScale)) {
+                    activeTiles[slotIdx] = existing.copy(scaleMode = tileScale)
+                    syncSlotAudioLocked(slotIdx)
+                    continue
+                }
             }
 
             stopTileLocked(slotIdx)

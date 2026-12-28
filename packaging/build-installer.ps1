@@ -6,6 +6,7 @@ param(
     [string]$JavaHome = "E:\AI\toolchain\jdk",
     [string]$InnoCompiler = "E:\AI\toolchain\inno-setup\ISCC.exe",
     [string]$FfmpegSourceDir = "",
+    [string]$LibMpvSourceDir = "",
     [switch]$SkipGradleBuild,
     [switch]$SkipVersionCheck,
     [string]$WorkDir = "E:\AI\toolchain\_melocap_build"
@@ -219,6 +220,56 @@ try {
         }
     }
 
+    # 可选捆绑 libmpv-2.dll（监控室进程内流畅播放核心，自动探测未找到时回退 FFmpeg；显式传入时缺失直接报错）
+    $ExplicitLibMpv = -not [string]::IsNullOrWhiteSpace($LibMpvSourceDir)
+    $LibMpvDllPath = ""
+    $LibMpvLicensePath = ""
+    if (-not $ExplicitLibMpv) {
+        $MpvCandidates = @(
+            (Join-Path $ProjectRoot "packaging\libmpv"),
+            "E:\AI\toolchain\libmpv"
+        )
+        foreach ($Candidate in $MpvCandidates) {
+            $DllCandidate = Join-Path $Candidate "libmpv-2.dll"
+            if (Test-Path -LiteralPath $DllCandidate -PathType Leaf) {
+                $LibMpvSourceDir = $Candidate
+                break
+            }
+        }
+    }
+    elseif (-not [System.IO.Path]::IsPathRooted($LibMpvSourceDir)) {
+        $LibMpvSourceDir = Join-Path $ProjectRoot $LibMpvSourceDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($LibMpvSourceDir)) {
+        $LibMpvSourceDir = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $LibMpvSourceDir).ProviderPath)
+        if (Test-PathWithinDirectory -Path $LibMpvSourceDir -Directory $WorkDir) {
+            throw "libmpv 来源目录不能等于 WorkDir 或位于其下，请使用 -LibMpvSourceDir 指定独立的来源目录：$LibMpvSourceDir"
+        }
+        Assert-PlainDirectoryPath -Path $LibMpvSourceDir -Label "libmpv 来源目录"
+        $DllCandidate = Join-Path $LibMpvSourceDir "libmpv-2.dll"
+        if (-not (Test-Path -LiteralPath $DllCandidate -PathType Leaf)) {
+            if ($ExplicitLibMpv) {
+                throw "指定的 -LibMpvSourceDir 中缺少 libmpv-2.dll：$DllCandidate"
+            }
+        }
+        else {
+            if ((Get-Item -LiteralPath $DllCandidate -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "libmpv-2.dll 必须使用实际文件，不能使用符号链接：$DllCandidate"
+            }
+            $LibMpvDllPath = $DllCandidate
+            foreach ($LicName in @("libmpv-LICENSE.txt", "LICENSE.LGPL", "extracted\LICENSE.LGPL")) {
+                $LicCandidate = Join-Path $LibMpvSourceDir $LicName
+                if (Test-Path -LiteralPath $LicCandidate -PathType Leaf) {
+                    if ((Get-Item -LiteralPath $LicCandidate -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                        throw "libmpv 许可证必须使用实际文件，不能使用符号链接：$LicCandidate"
+                    }
+                    $LibMpvLicensePath = $LicCandidate
+                    break
+                }
+            }
+        }
+    }
+
     foreach ($Dir in $WorkSubdirs) {
         Assert-PlainDirectoryPath -Path $Dir -Label "打包工作目录"
         if ((Test-PathWithinDirectory -Path $JavaHome -Directory $Dir) -or
@@ -314,6 +365,15 @@ try {
         Copy-Item -LiteralPath (Join-Path $FfmpegSourceDir "ffmpeg.exe") -Destination $StageDir -Force
         Copy-Item -LiteralPath (Join-Path $FfmpegSourceDir "ffprobe.exe") -Destination $StageDir -Force
         Copy-Item -LiteralPath $LicensePath -Destination (Join-Path $StageDir "FFmpeg-LICENSE.txt") -Force
+        $LibMpvSha256 = $null
+        if (-not [string]::IsNullOrWhiteSpace($LibMpvDllPath)) {
+            $StageMpvDll = Join-Path $StageDir "libmpv-2.dll"
+            Copy-Item -LiteralPath $LibMpvDllPath -Destination $StageMpvDll -Force
+            $LibMpvSha256 = (Get-FileHash -LiteralPath $StageMpvDll -Algorithm SHA256).Hash.ToLowerInvariant()
+            if (-not [string]::IsNullOrWhiteSpace($LibMpvLicensePath)) {
+                Copy-Item -LiteralPath $LibMpvLicensePath -Destination (Join-Path $StageDir "libmpv-LICENSE.txt") -Force
+            }
+        }
         $StageJar = Join-Path $StageDir "app\$JarName"
         Assert-RequiredFile -Path $StageJar -Label "待打包的 UberJar"
 
@@ -328,6 +388,7 @@ try {
             jar_sha256 = (Get-FileHash -LiteralPath $StageJar -Algorithm SHA256).Hash.ToLowerInvariant()
             ffmpeg_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffmpeg.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
             ffprobe_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffprobe.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+            libmpv_sha256 = $LibMpvSha256
             runtime_modules = $RuntimeModules
         }
         $Utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)
