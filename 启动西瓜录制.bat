@@ -55,11 +55,12 @@ if exist "%~dp0packaging\libmpv\libmpv-2.dll" (
     set "MPV_OPT=-Dmelocap.libmpv=E:\AI\toolchain\libmpv\libmpv-2.dll"
 )
 
+set "JVM_GC_OPTS=-XX:+IgnoreUnrecognizedVMOptions -XX:+UseZGC -XX:+ZGenerational"
 echo [INFO] Starting MeloCap Desktop...
 if defined MPV_OPT (
-    start "" "%JAVA_EXE%" "%MPV_OPT%" -jar "%RUN_JAR%"
+    start "" "%JAVA_EXE%" %JVM_GC_OPTS% "%MPV_OPT%" -jar "%RUN_JAR%"
 ) else (
-    start "" "%JAVA_EXE%" -jar "%RUN_JAR%"
+    start "" "%JAVA_EXE%" %JVM_GC_OPTS% -jar "%RUN_JAR%"
 )
 endlocal
 exit /b 0

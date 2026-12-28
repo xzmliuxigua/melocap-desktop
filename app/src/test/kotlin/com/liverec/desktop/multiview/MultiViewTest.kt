@@ -46,6 +46,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -87,10 +88,65 @@ class MultiViewTest {
         assertEquals(540, grid2x2.height)
         assertEquals(30, grid2x2.fps)
 
+        val heroBalanced = computeTileRenderSpec(MultiViewLayout.ONE_PLUS_TWO, 0, MultiViewQualityPreset.BALANCED)
+        assertEquals(1280, heroBalanced.width)
+        assertEquals(720, heroBalanced.height)
+        assertEquals(60, heroBalanced.fps)
+
+        val grid2x2High = computeTileRenderSpec(MultiViewLayout.GRID_2X2, 2, MultiViewQualityPreset.HIGH)
+        assertEquals(1280, grid2x2High.width)
+        assertEquals(720, grid2x2High.height)
+        assertEquals(60, grid2x2High.fps)
+
         val focusedHigh = computeTileRenderSpec(MultiViewLayout.GRID_3X3, 4, MultiViewQualityPreset.HIGH, isFocused = true)
         assertEquals(1600, focusedHigh.width)
         assertEquals(900, focusedHigh.height)
         assertEquals(60, focusedHigh.fps)
+    }
+
+    @Test
+    fun `LibMpvTileSession frame rate throttle preserves full 30fps and 60fps without halving to 15fps or 20fps`() {
+        // 1) 60fps target passes every frame without throttling
+        assertEquals(0L, LibMpvTileSession.computeMinUploadIntervalNanos(60))
+
+        // 2) 30fps stream (33.33ms cadence with +/-5ms jitter) at target=30fps must skip ZERO frames (not drop to 15fps)
+        val min30 = LibMpvTileSession.computeMinUploadIntervalNanos(30)
+        var lastStart = 0L
+        var rendered30 = 0
+        val jitterMs = longArrayOf(0, -4, 3, -5, 4, -3, 5, -2, 2, -4)
+        for (i in 0 until 60) {
+            val wakeNanos = 1_000_000_000L + i * 33_333_333L + jitterMs[i % jitterMs.size] * 1_000_000L
+            if (!LibMpvTileSession.shouldSkipFrameForTargetFps(lastStart, wakeNanos, min30)) {
+                lastStart = wakeNanos
+                rendered30++
+            }
+        }
+        assertEquals("30fps source targeting 30fps must never halve to 15fps", 60, rendered30)
+
+        // 3) 60fps stream (16.67ms cadence) at target=30fps must render exact 30fps (30 of 60 frames, not 20fps)
+        lastStart = 0L
+        var rendered60to30 = 0
+        for (i in 0 until 60) {
+            val wakeNanos = 1_000_000_000L + i * 16_666_667L
+            if (!LibMpvTileSession.shouldSkipFrameForTargetFps(lastStart, wakeNanos, min30)) {
+                lastStart = wakeNanos
+                rendered60to30++
+            }
+        }
+        assertEquals("60fps source targeting 30fps must deliver exact 30fps", 30, rendered60to30)
+
+        // 4) 60fps stream at target=15fps (ECO dense 3x3) must render exact 15fps (15 of 60 frames)
+        val min15 = LibMpvTileSession.computeMinUploadIntervalNanos(15)
+        lastStart = 0L
+        var rendered60to15 = 0
+        for (i in 0 until 60) {
+            val wakeNanos = 1_000_000_000L + i * 16_666_667L
+            if (!LibMpvTileSession.shouldSkipFrameForTargetFps(lastStart, wakeNanos, min15)) {
+                lastStart = wakeNanos
+                rendered60to15++
+            }
+        }
+        assertEquals("60fps source targeting 15fps must deliver exact 15fps", 15, rendered60to15)
     }
 
     @Test
@@ -959,8 +1015,8 @@ class MultiViewTest {
         try {
             val gen = ProcessBuilder(
                 ffmpeg, "-v", "error", "-y",
-                "-f", "lavfi", "-i", "color=c=0x2288EE:s=320x180:r=30:d=1.5",
-                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=1.5",
+                "-f", "lavfi", "-i", "color=c=0x2288EE:s=320x180:r=30:d=4.0",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo:d=4.0",
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-shortest", sampleMp4.absolutePath,
             ).redirectErrorStream(true).start()
@@ -968,6 +1024,7 @@ class MultiViewTest {
 
             val frames = CopyOnWriteArrayList<ManagedSkiaFrame>()
             val gotFirst = CountDownLatch(1)
+            val gotResized = CountDownLatch(1)
             val session = LibMpvTileSession(
                 api = api,
                 slotIndex = 0,
@@ -980,6 +1037,9 @@ class MultiViewTest {
                 onFrame = { f ->
                     frames += f
                     gotFirst.countDown()
+                    if (f.width == 480 && f.height == 270) {
+                        gotResized.countDown()
+                    }
                 },
                 onFirstVideo = { gotFirst.countDown() },
                 onAudioOnly = {},
@@ -994,10 +1054,29 @@ class MultiViewTest {
             worker.start()
             try {
                 assertTrue("libmpv must render at least 1 frame", gotFirst.await(8, TimeUnit.SECONDS))
-                // Dynamic live updates while playing must not crash
+                // Dynamic live updates (audio, scaleMode, slotIndex, renderSpec resize) while playing must NOT reconnect or crash
+                session.updateSlotIndex(2)
                 session.updateAudio(false, 0.5f)
                 session.updateScaleMode(MultiViewScaleMode.COVER)
+                session.updateRenderSpec(MultiViewRenderSpec(480, 270, 30))
+                assertTrue("libmpv must live-resize to 480x270 without reconnecting", gotResized.await(4, TimeUnit.SECONDS))
+
+                // Suspend render -> frame emissions pause while stream stays alive, then resume immediately
+                session.setRenderSuspended(true)
                 Thread.sleep(150L)
+                val countWhileSuspended = frames.size
+                Thread.sleep(200L)
+                assertTrue(
+                    "Suspended libmpv session should stop emitting frames (before=$countWhileSuspended after=${frames.size})",
+                    frames.size <= countWhileSuspended + 1,
+                )
+                session.setRenderSuspended(false)
+                val countBeforeResume = frames.size
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+                while (frames.size <= countBeforeResume && System.nanoTime() < deadline) {
+                    Thread.sleep(30L)
+                }
+                assertTrue("Resumed libmpv session must emit fresh frames without reconnect", frames.size > countBeforeResume)
             } finally {
                 session.requestStop()
                 assertTrue("libmpv session must finish cleanly on stop", session.awaitFinished(4_000L))
@@ -1006,10 +1085,10 @@ class MultiViewTest {
             assertTrue("Expected rendered ManagedSkiaFrame(s)", frames.isNotEmpty())
             val sampleAwt = frames.last().toAwtImageOrNull()
             assertNotNull("libmpv rgb0 frame must convert cleanly to AWT snapshot", sampleAwt)
-            assertEquals(320, sampleAwt!!.width)
-            assertEquals(180, sampleAwt.height)
+            assertEquals(480, sampleAwt!!.width)
+            assertEquals(270, sampleAwt.height)
             // Verify color roughly matches 0x2288EE (R≈34, G≈136, B≈238, A=255) confirming rgb0 -> RGB_888X is opaque and NOT R/B swapped!
-            val rgb = sampleAwt.getRGB(160, 90)
+            val rgb = sampleAwt.getRGB(240, 135)
             val a = (rgb ushr 24) and 0xFF
             val r = (rgb shr 16) and 0xFF
             val g = (rgb shr 8) and 0xFF
@@ -1019,5 +1098,165 @@ class MultiViewTest {
         } finally {
             sampleMp4.delete()
         }
+    }
+
+    @Test
+    fun `directorCutMode defaults to true, migrates v1 config once, and preserves explicit v2 false`() {
+        assertTrue("New MultiViewPrefs must enable directorCutMode by default", MultiViewPrefs().directorCutMode)
+        assertTrue("Controller default directorCutMode must be true", MultiViewController.state.value.directorCutMode)
+
+        // Legacy v1 JSON (no prefsVersion, directorCutMode=false) migrates once to true
+        val legacyJson = """{"multiViewPrefs":{"layout":"one_plus_two","directorCutMode":false}}"""
+        val migrated = ConfigCodec.decodeConfig(org.json.JSONObject(legacyJson)).multiViewPrefs
+        assertEquals(MultiViewPrefs.CURRENT_PREFS_VERSION, migrated.prefsVersion)
+        assertTrue("Legacy v1 config must migrate directorCutMode to true once", migrated.directorCutMode)
+
+        // Explicit v2 JSON with directorCutMode=false must stay false on roundtrip
+        val disabledV2 = MultiViewPrefs(directorCutMode = false)
+        val roundtripped = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(MonitorConfig(multiViewPrefs = disabledV2))).multiViewPrefs
+        assertFalse("Explicitly disabled v2 directorCutMode must stay false", roundtripped.directorCutMode)
+    }
+
+    @Test
+    fun `assignFirstAvailableSlot replaces current slot when full and promotes sub-tile in director cut`() {
+        // 1) SINGLE layout full -> clicking another streamer replaces slot 0 immediately
+        MultiViewController.setLayout(MultiViewLayout.SINGLE)
+        val r1 = MultiViewController.assignFirstAvailableSlot("s1")
+        assertEquals(MultiViewAssignResult(0, MultiViewAssignAction.FILLED_EMPTY), r1)
+        val r2 = MultiViewController.assignFirstAvailableSlot("s2")
+        assertEquals(MultiViewAssignResult(0, MultiViewAssignAction.REPLACED_CURRENT), r2)
+        assertEquals(listOf("s2"), MultiViewController.state.value.tiles.map { it.streamerId })
+
+        // 2) 1+2 layout with default directorCutMode=true:
+        //    - clicking already-assigned sub-tile promotes it to hero slot 0
+        //    - clicking unassigned streamer when full replaces hero slot 0
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "a")
+        MultiViewController.assignSlot(1, "b")
+        MultiViewController.assignSlot(2, "c")
+        val promoted = MultiViewController.assignFirstAvailableSlot("c")
+        assertEquals(MultiViewAssignResult(0, MultiViewAssignAction.PROMOTED_EXISTING), promoted)
+        assertEquals(listOf("c", "b", "a"), MultiViewController.state.value.tiles.map { it.streamerId })
+
+        val replacedHero = MultiViewController.assignFirstAvailableSlot("d")
+        assertEquals(MultiViewAssignResult(0, MultiViewAssignAction.REPLACED_CURRENT), replacedHero)
+        assertEquals(listOf("d", "b", "a"), MultiViewController.state.value.tiles.map { it.streamerId })
+
+        // 3) 2x2 full -> replaces active soloSlotIndex; focused mode -> replaces focusedSlotIndex
+        MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
+        MultiViewController.assignSlot(0, "x0")
+        MultiViewController.assignSlot(1, "x1")
+        MultiViewController.assignSlot(2, "x2")
+        MultiViewController.assignSlot(3, "x3")
+        MultiViewController.selectAudioSlot(2)
+        val replacedSolo = MultiViewController.assignFirstAvailableSlot("x4")
+        assertEquals(MultiViewAssignResult(2, MultiViewAssignAction.REPLACED_CURRENT), replacedSolo)
+        assertEquals("x4", MultiViewController.state.value.tiles[2].streamerId)
+        assertEquals(2, MultiViewController.state.value.soloSlotIndex)
+
+        // Clicking an already-assigned streamer in 2x2 switches audio to it
+        val switched = MultiViewController.assignFirstAvailableSlot("x1")
+        assertEquals(MultiViewAssignResult(1, MultiViewAssignAction.SWITCHED_EXISTING), switched)
+        assertEquals(1, MultiViewController.state.value.soloSlotIndex)
+
+        // Focused slot replacement
+        MultiViewController.toggleFocusSlot(3)
+        val replacedFocused = MultiViewController.assignFirstAvailableSlot("x5")
+        assertEquals(MultiViewAssignResult(3, MultiViewAssignAction.REPLACED_CURRENT), replacedFocused)
+        assertEquals("x5", MultiViewController.state.value.tiles[3].streamerId)
+        assertEquals(3, MultiViewController.state.value.focusedSlotIndex)
+    }
+
+    @Test
+    fun `reconcile reuses active players across swap, promote, layout change, focus and tab standby without reload`() {
+        val s1 = Streamer(id = "s1", platform = PlatformId.BILIBILI, roomInput = "101", roomId = "101")
+        val s2 = Streamer(id = "s2", platform = PlatformId.BILIBILI, roomInput = "102", roomId = "102")
+        val s3 = Streamer(id = "s3", platform = PlatformId.BILIBILI, roomInput = "103", roomId = "103")
+        val t0 = System.currentTimeMillis()
+        val statuses = mapOf(
+            "s1" to RoomStatus("s1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+            "s2" to RoomStatus("s2", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+            "s3" to RoomStatus("s3", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+        )
+        MultiViewController.streamResolverOverrideForTest = { _, _ ->
+            kotlinx.coroutines.delay(60_000L)
+            throw com.liverec.desktop.platform.StreamNotAvailableException("cancelled")
+        }
+        MultiViewController.setSnapshotAndEvaluateOfflineForTest(listOf(s1, s2, s3), statuses, nowMillis = t0)
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+        MultiViewController.assignSlot(0, "s1")
+        MultiViewController.assignSlot(1, "s2")
+        MultiViewController.assignSlot(2, "s3")
+        MultiViewController.setScreenVisible(true)
+
+        val p1 = MultiViewController.activePlayerRefForTest(0)
+        val p2 = MultiViewController.activePlayerRefForTest(1)
+        val p3 = MultiViewController.activePlayerRefForTest(2)
+        assertNotNull(p1)
+        assertNotNull(p2)
+        assertNotNull(p3)
+
+        // 1) Swap slots 0 <-> 2: exact same player instances migrate with zero reload
+        MultiViewController.swapSlots(0, 2)
+        assertSame("s3 player must migrate to slot 0 without reload", p3, MultiViewController.activePlayerRefForTest(0))
+        assertSame("s1 player must migrate to slot 2 without reload", p1, MultiViewController.activePlayerRefForTest(2))
+        assertSame("s2 player must remain untouched at slot 1", p2, MultiViewController.activePlayerRefForTest(1))
+
+        // 2) Director-cut promote sub-tile 1 to hero slot 0: zero reload
+        MultiViewController.promoteSlotToHeroAndListen(1)
+        assertSame("s2 player must promote to slot 0 without reload", p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame("s3 player must move to slot 1 without reload", p3, MultiViewController.activePlayerRefForTest(1))
+
+        // 3) Layout change 1+2 -> 2x2 -> 1+5: all 3 players reused without reload
+        MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame(p1, MultiViewController.activePlayerRefForTest(2))
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_FIVE)
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame(p1, MultiViewController.activePlayerRefForTest(2))
+
+        // 4) Single-tile focus & exit focus: focused tile + other tiles stay alive without reload
+        MultiViewController.toggleFocusSlot(1)
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame("Non-focused tile must stay warm-standby during focus", p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame("Non-focused tile must stay warm-standby during focus", p1, MultiViewController.activePlayerRefForTest(2))
+        MultiViewController.clearFocusSlot()
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame(p1, MultiViewController.activePlayerRefForTest(2))
+
+        // 5) Leaving MultiView tab enters 30s warm standby; returning reuses all players with zero reload
+        MultiViewController.setScreenVisible(false)
+        assertFalse(MultiViewController.state.value.active)
+        assertTrue("Leaving MultiView must arm 30s standby stop timer", MultiViewController.hasPendingStandbyStopForTest())
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        MultiViewController.setScreenVisible(true)
+        assertTrue(MultiViewController.state.value.active)
+        assertFalse("Returning to MultiView must cancel standby timer", MultiViewController.hasPendingStandbyStopForTest())
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame(p1, MultiViewController.activePlayerRefForTest(2))
+
+        // 5b) Popout -> dock to main window keeps active=true and reuses exact players without transient drop
+        MultiViewController.setPoppedOut(true)
+        MultiViewController.setScreenVisible(false)
+        assertTrue(MultiViewController.state.value.active)
+        MultiViewController.requestDockToMain()
+        assertTrue("poppedOut must stay true until main window mounts MultiView", MultiViewController.state.value.poppedOut)
+        assertTrue("active must never transiently drop during dock-to-main", MultiViewController.state.value.active)
+        MultiViewController.setScreenVisible(true)
+        assertFalse("poppedOut must clear once main window becomes visible", MultiViewController.state.value.poppedOut)
+        assertTrue(MultiViewController.state.value.active)
+        assertSame(p2, MultiViewController.activePlayerRefForTest(0))
+        assertSame(p3, MultiViewController.activePlayerRefForTest(1))
+        assertSame(p1, MultiViewController.activePlayerRefForTest(2))
+
+        // 6) Explicit quality preset change DOES recreate players to request new upstream quality
+        MultiViewController.setQualityPreset(MultiViewQualityPreset.HIGH)
+        val p2High = MultiViewController.activePlayerRefForTest(0)
+        assertNotNull(p2High)
+        assertTrue("Explicit quality preset change must recreate player", p2High !== p2)
     }
 }

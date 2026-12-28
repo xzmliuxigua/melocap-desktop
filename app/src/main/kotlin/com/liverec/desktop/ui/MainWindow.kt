@@ -855,20 +855,34 @@ private fun WindowAmbientPhaseDriver(
         windowAmbientFocused &&
         windowAmbientSystemOk
 
-    LaunchedEffect(shouldAnimateAmbient) {
+    val hasRealWindow = LocalWindowDragScope.current != null
+    LaunchedEffect(shouldAnimateAmbient, hasRealWindow) {
         if (!shouldAnimateAmbient) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
-                if (lastFrameNanos != 0L) {
-                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    phaseState.floatValue = (phaseState.floatValue + dtSec / 7.2f) % 1f
+                if (lastFrameNanos == 0L) {
+                    lastFrameNanos = frameNanos
+                } else {
+                    val elapsedNanos = frameNanos - lastFrameNanos
+                    if (elapsedNanos >= AMBIENT_TICK_MIN_INTERVAL_NANOS) {
+                        val dtSec = (elapsedNanos / 1_000_000_000f).coerceIn(0f, 0.1f)
+                        phaseState.floatValue = (phaseState.floatValue + dtSec / 7.2f) % 1f
+                        lastFrameNanos = frameNanos
+                    }
                 }
-                lastFrameNanos = frameNanos
+            }
+            // 真实桌面窗休眠 33ms（~30Hz），彻底消除 180Hz 屏幕空闲时每秒 180 次全窗重绘风暴；
+            // 7.2s 慢周期流光在 30Hz 下观感完全丝滑，离线虚拟帧时钟单测则直接按 frameNanos 步进。
+            if (hasRealWindow) {
+                kotlinx.coroutines.delay(AMBIENT_TICK_DELAY_MS)
             }
         }
     }
 }
+
+private const val AMBIENT_TICK_DELAY_MS = 33L
+private const val AMBIENT_TICK_MIN_INTERVAL_NANOS = 30_000_000L
 
 internal fun formatReplaySavedToastMessage(
     event: ReplaySaveEvent.Saved,

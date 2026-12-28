@@ -101,6 +101,34 @@ private var ipcServerSocket: java.net.ServerSocket? = null
 private var onWakeRequested: (() -> Unit)? = null
 private val shutdownExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
 
+private fun logWindowSkikoRenderInfo(root: java.awt.Container): Boolean {
+    fun findSkiaLayer(c: java.awt.Container): org.jetbrains.skiko.SkiaLayer? {
+        for (child in c.components) {
+            if (child is org.jetbrains.skiko.SkiaLayer) return child
+            if (child is java.awt.Container) {
+                findSkiaLayer(child)?.let { return it }
+            }
+        }
+        return null
+    }
+    return runCatching {
+        val layer = findSkiaLayer(root) ?: return false
+        val raw = layer.renderInfo
+        if (raw.contains("isn't initialized", ignoreCase = true)) return false
+        val summary = raw
+            .lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .joinToString(" | ")
+        if (summary.isNotEmpty()) {
+            AppLog.i(TAG, "Skiko 图形渲染器就绪：$summary")
+            true
+        } else {
+            false
+        }
+    }.getOrDefault(false)
+}
+
 private fun bringFrameToFront(frame: java.awt.Frame) {
     runCatching {
         if (!frame.isVisible) {
@@ -880,16 +908,22 @@ fun main(args: Array<String>) {
                 // 关闭 Compose 内置的未合批 8dp 边缘缩放器，统一由单帧合并的 WindowEdgeResizeHandles 接管，避免每次原始鼠标移动触发双份 D3D SwapChain 重建
                 (window as? androidx.compose.ui.awt.ComposeWindow)?.undecoratedResizerThickness = androidx.compose.ui.unit.Dp(0f)
             }
-            // 窗口首次真正显示后的首帧落地时再将初始 Aligned(Center) 固化为绝对坐标，
-            // 兼容 --minimized 静默启动后再从托盘唤出的场景，避免拉伸右/下边时被系统重新居中拽回。
+            var loggedSkikoRenderInfo by remember { mutableStateOf(false) }
+            // 窗口首次真正显示后的首帧落地时再将初始 Aligned(Center) 固化为绝对坐标并记录 Skiko 实际绑定的物理显卡，
+            // 兼容 --minimized 静默启动后再从托盘唤出的场景，避免拉伸右/下边时被系统重新居中拽回或日志记录未初始化状态。
             LaunchedEffect(window, isOpen) {
-                if (isOpen && windowState.position is WindowPosition.Aligned) {
+                if (isOpen) {
                     androidx.compose.runtime.withFrameNanos { }
-                    if (windowState.position is WindowPosition.Aligned && window.isShowing) {
-                        windowState.position = WindowPosition(
-                            x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
-                            y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
-                        )
+                    if (window.isShowing) {
+                        if (windowState.position is WindowPosition.Aligned) {
+                            windowState.position = WindowPosition(
+                                x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
+                                y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
+                            )
+                        }
+                        if (!loggedSkikoRenderInfo && logWindowSkikoRenderInfo(window)) {
+                            loggedSkikoRenderInfo = true
+                        }
                     }
                 }
             }
@@ -1034,7 +1068,8 @@ fun main(args: Array<String>) {
                             }
                         },
                         onDockToMain = {
-                            com.liverec.desktop.multiview.MultiViewController.setPoppedOut(false)
+                            com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
+                            com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)
                             activateMainWindow()
                         },
                     )

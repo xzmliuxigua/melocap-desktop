@@ -1549,6 +1549,7 @@ fun PlayerScreen(
                         PlayerClipMarkBarSlot(
                             picker = clipPicker,
                             positionMillisFlow = positionMillisFlow,
+                            isPlaying = state.isPlaying,
                             totalMillis = state.durationMillis,
                             onSeek = seekTo,
                         )
@@ -2433,15 +2434,24 @@ private fun PlayerSeekBarSlot(
 private fun PlayerClipMarkBarSlot(
     picker: ClipPicker,
     positionMillisFlow: StateFlow<Long>,
+    isPlaying: Boolean,
     totalMillis: Long,
     onSeek: (Long) -> Unit,
 ) {
-    val position by positionMillisFlow.collectAsState()
+    // 播放期按 100ms 步进节流刷新时间轴避免 60fps 全条重组；暂停态全精度响应逐帧微调，按钮点击始终读取实时毫秒位置
+    val displayPosition by remember(positionMillisFlow, isPlaying) {
+        if (isPlaying) {
+            positionMillisFlow.distinctUntilChanged { old, new -> (old / 100L) == (new / 100L) }
+        } else {
+            positionMillisFlow
+        }
+    }.collectAsState(initial = positionMillisFlow.value)
     ClipMarkBar(
         picker = picker,
-        positionMillis = position,
+        positionMillis = displayPosition,
         totalMillis = totalMillis,
         onSeek = onSeek,
+        livePositionProvider = { positionMillisFlow.value },
     )
 }
 

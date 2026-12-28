@@ -89,6 +89,7 @@ import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.monitor.RoomStatus
+import com.liverec.desktop.multiview.MultiViewAssignAction
 import com.liverec.desktop.multiview.MultiViewController
 import com.liverec.desktop.multiview.MultiViewSnapshot
 import com.liverec.desktop.multiview.MultiViewTilePhase
@@ -282,26 +283,19 @@ fun MultiViewScreen(
         }
     }
 
-    // 推转拉统一 VSync 采样泵：仅在当前窗口真实绘制监控网格时运行，将多格帧/VU 合并进单一屏幕刷新周期（上限 ~60Hz 防 180Hz 过刷）
+    // 推转拉统一 VSync 采样泵：去除 12ms 全局跨格延迟门控，新帧直接对齐下一次屏幕 VSync（180Hz 下抖动 <= 2.8ms），
+    // 多格同时到帧自动合批为单次渲染，无新帧时挂起零空转。
     val shouldPumpFrames = hostVisible && mvState.active && (isPopoutWindow || !mvState.poppedOut)
     LaunchedEffect(shouldPumpFrames) {
         if (!shouldPumpFrames) return@LaunchedEffect
         val registration = MultiViewController.registerUiFramePump()
         try {
-            var lastSyncNanos = 0L
             while (isActive) {
                 if (!MultiViewController.hasPendingMediaUpdates()) {
                     MultiViewController.awaitFrameSignal()
                 }
-                val elapsedNanos = System.nanoTime() - lastSyncNanos
-                if (lastSyncNanos != 0L && elapsedNanos in 0 until MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS) {
-                    val waitMs = (MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS - elapsedNanos) / 1_000_000L
-                    if (waitMs >= 1L) delay(waitMs)
-                }
-                withFrameNanos { frameNanos ->
-                    if (MultiViewController.syncStagedMediaToUi()) {
-                        lastSyncNanos = frameNanos
-                    }
+                withFrameNanos {
+                    MultiViewController.syncStagedMediaToUi()
                 }
             }
         } finally {
@@ -1103,17 +1097,20 @@ fun MultiViewScreen(
                             mvState.tiles.mapNotNull { t -> t.streamerId?.let { it to t.slotIndex } }.toMap()
                         },
                         onSelectStreamer = { streamer ->
-                            val assigned = MultiViewController.assignFirstAvailableSlot(streamer.id)
-                            if (assigned == null) {
-                                feedback = FeedbackMessage(
-                                    DesktopFeedbackTone.Warning,
-                                    I18nCatalog.tr(language, "当前布局所有格位已满，请先切换更大布局或清出一个格位"),
-                                )
-                            } else {
-                                feedback = FeedbackMessage(
-                                    DesktopFeedbackTone.Success,
-                                    I18nCatalog.format(language, "已将 {0} 放入第 {1} 格", displayNameOf(streamer), assigned + 1),
-                                )
+                            val result = MultiViewController.assignFirstAvailableSlot(streamer.id)
+                            if (result != null) {
+                                val name = displayNameOf(streamer)
+                                val msg = when (result.action) {
+                                    MultiViewAssignAction.PROMOTED_EXISTING ->
+                                        I18nCatalog.format(language, "已将 {0} 切至主画面", name)
+                                    MultiViewAssignAction.SWITCHED_EXISTING ->
+                                        I18nCatalog.format(language, "已切换至 {0}（第 {1} 格）", name, result.slotIndex + 1)
+                                    MultiViewAssignAction.FILLED_EMPTY ->
+                                        I18nCatalog.format(language, "已将 {0} 放入第 {1} 格", name, result.slotIndex + 1)
+                                    MultiViewAssignAction.REPLACED_CURRENT ->
+                                        I18nCatalog.format(language, "已切换第 {1} 格为 {0}", name, result.slotIndex + 1)
+                                }
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, msg)
                             }
                         },
                         onClose = { drawerOpen = false },
@@ -1295,36 +1292,107 @@ private fun BroadcastToolbar(
     onExitFocus: () -> Unit,
 ) {
     val language = LocalAppLanguage.current
-    val chromeActions = if (!isPopoutWindow && !isFullscreen) LocalWindowChromeActions.current else null
-    val barHeight = if (!isPopoutWindow && !isFullscreen) 56.dp else 42.dp
-    val endPadding = when {
+    val showTitleDragBar = !isPopoutWindow && !isFullscreen
+    val chromeActions = if (showTitleDragBar) LocalWindowChromeActions.current else null
+    val titleEndPadding = when {
         chromeActions == null -> 10.dp
         chromeActions.isMaximized -> 6.dp
         else -> 14.dp
     }
+    val controlsHeight = if (showTitleDragBar) 40.dp else 42.dp
+    val assignedCount = remember(mvState.tiles) { mvState.tiles.count { !it.streamerId.isNullOrBlank() } }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f)),
     ) {
-        BroadcastToolbarChromeHost(
-            draggable = !isPopoutWindow && !isFullscreen,
-            barHeight = barHeight,
-            onDoubleClick = chromeActions?.onToggleMaximize,
-        ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                val compactLeft = maxWidth < 920.dp
-                val showShortcutIcon = maxWidth >= 880.dp
+        // 主窗口非全屏模式：顶部独立 38dp 专属标题拖动条（整片空白随便拖动/双击最大化 + 独立窗与原生窗控键），
+        // 彻底避免功能按钮挤占拖动区。
+        if (showTitleDragBar) {
+            WindowDragHandleArea(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .background(AppleColors.CardBackground)
+                    .testTag("multiview-window-drag-bar"),
+                onDoubleClick = chromeActions?.onToggleMaximize,
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 10.dp, end = endPadding),
+                        .padding(start = 16.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                // 左侧控制区在窄屏（如 980dp 主窗 / 784dp 内容宽）自动切换次级控制为紧凑图标键，
-                // 杜绝裁切与消失并留出充足顶栏拖拽空白区；超长欧洲文案下仍保留水平滚动兜底。
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = tr("多画面监控室"),
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AppleColors.LabelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(11.dp)
+                                .background(AppleColors.HairlineBorderLight),
+                        )
+                        Text(
+                            text = "$assignedCount/${mvState.layout.slotCount}",
+                            fontSize = 11.5.sp,
+                            style = TabularNumberStyle,
+                            color = AppleColors.LabelSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ToolbarIconAction(
+                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                            tooltip = tr("在独立窗口中打开"),
+                            tint = AppleColors.LabelPrimary,
+                            onClick = onTogglePopout,
+                        )
+                        if (chromeActions != null) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 4.dp)
+                                    .width(0.8.dp)
+                                    .height(16.dp)
+                                    .background(AppleColors.HairlineBorderLight.copy(alpha = 0.7f)),
+                            )
+                            WindowCaptionButtons()
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(controlsHeight)
+                .testTag("multiview-controls-bar"),
+        ) {
+            val compactLeft = maxWidth < 820.dp
+            val showShortcutIcon = maxWidth >= 720.dp
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // 左侧监控控制区：已与窗口标题/窗控键分离，常规窗口舒展显示全文字胶囊，极窄窗自动折为图标防裁切
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -1696,54 +1764,18 @@ private fun BroadcastToolbar(
                             )
                         }
                     }
-                    ToolbarIconAction(
-                        icon = if (isPopoutWindow) Icons.AutoMirrored.Filled.CallReceived else Icons.AutoMirrored.Outlined.OpenInNew,
-                        tooltip = if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开"),
-                        tint = AppleColors.LabelPrimary,
-                        onClick = onTogglePopout,
-                    )
-                    if (chromeActions != null) {
-                        Box(
-                            modifier = Modifier
-                                .padding(horizontal = 4.dp)
-                                .width(0.8.dp)
-                                .height(16.dp)
-                                .background(AppleColors.HairlineBorderLight.copy(alpha = 0.7f)),
+                    if (!showTitleDragBar) {
+                        ToolbarIconAction(
+                            icon = if (isPopoutWindow) Icons.AutoMirrored.Filled.CallReceived else Icons.AutoMirrored.Outlined.OpenInNew,
+                            tooltip = if (isPopoutWindow) tr("召回到主窗口") else tr("在独立窗口中打开"),
+                            tint = AppleColors.LabelPrimary,
+                            onClick = onTogglePopout,
                         )
-                        WindowCaptionButtons()
                     }
-                }
                 }
             }
         }
         HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
-    }
-}
-
-@Composable
-private fun BroadcastToolbarChromeHost(
-    draggable: Boolean,
-    barHeight: androidx.compose.ui.unit.Dp,
-    onDoubleClick: (() -> Unit)?,
-    content: @Composable () -> Unit,
-) {
-    if (draggable) {
-        WindowDragHandleArea(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(barHeight)
-                .testTag("multiview-window-drag-bar"),
-            onDoubleClick = onDoubleClick,
-            content = content,
-        )
-    } else {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(barHeight),
-        ) {
-            content()
-        }
     }
 }
 
@@ -2968,9 +3000,6 @@ private fun TileLiveDanmakuOverlay(
         }
     }
 }
-
-// 12ms 节拍门限：在 180Hz 屏稳定跳过 5.55ms/11.11ms 周期防过刷，同时为 60Hz(16.67ms) 留足 4.6ms 调度余量避免偶发掉成 30fps
-private const val MULTIVIEW_VSYNC_MIN_INTERVAL_NANOS = 12_000_000L
 
 /**
  * 零双拷贝、零重组、无 Mipmap 重建的视频帧直绘画布：

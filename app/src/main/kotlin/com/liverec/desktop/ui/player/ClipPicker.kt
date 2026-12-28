@@ -426,6 +426,7 @@ fun ClipMarkBar(
     totalMillis: Long,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    livePositionProvider: () -> Long = { positionMillis },
 ) {
     val language = LocalAppLanguage.current
     val pending = picker.pendingStart
@@ -487,7 +488,7 @@ fun ClipMarkBar(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Button(
-                onClick = { picker.onMark(positionMillis) },
+                onClick = { picker.onMark(livePositionProvider()) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = if (pending == null) Color(0xFF147A33) else Color(0xFF1967D2),
                 ),
@@ -502,14 +503,14 @@ fun ClipMarkBar(
             }
 
             OutlinedButton(
-                onClick = { onSeek(fineStepTarget(positionMillis, -FINE_STEP_MILLIS, totalMillis)) },
+                onClick = { onSeek(fineStepTarget(livePositionProvider(), -FINE_STEP_MILLIS, totalMillis)) },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text("⏮ -1s", fontSize = 12.sp, color = Color.White)
             }
 
             OutlinedButton(
-                onClick = { onSeek(fineStepTarget(positionMillis, FINE_STEP_MILLIS, totalMillis)) },
+                onClick = { onSeek(fineStepTarget(livePositionProvider(), FINE_STEP_MILLIS, totalMillis)) },
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text("+1s ⏭", fontSize = 12.sp, color = Color.White)

@@ -888,6 +888,7 @@ internal object ConfigCodec {
         root.put(
             "multiViewPrefs",
             JSONObject().apply {
+                put("prefsVersion", clean.prefsVersion)
                 put("layout", clean.layout.id)
                 put("slotStreamerIds", JSONArray(clean.slotStreamerIds))
                 put("qualityPreset", clean.qualityPreset.id)
@@ -977,7 +978,14 @@ internal object ConfigCodec {
                 }
             }
         }.orEmpty()
+        val storedVersion = json.optInt("prefsVersion", 1)
+        val migratedDirectorCut = if (storedVersion < MultiViewPrefs.CURRENT_PREFS_VERSION) {
+            true
+        } else {
+            json.optBoolean("directorCutMode", true)
+        }
         return MultiViewPrefs(
+            prefsVersion = MultiViewPrefs.CURRENT_PREFS_VERSION,
             layout = MultiViewLayout.fromId(json.optString("layout")),
             slotStreamerIds = slots,
             qualityPreset = MultiViewQualityPreset.fromId(json.optString("qualityPreset")),
@@ -985,7 +993,7 @@ internal object ConfigCodec {
             tileScaleOverrides = scaleOverrides,
             autoFillLive = json.optBoolean("autoFillLive", false),
             autoReplaceOffline = json.optBoolean("autoReplaceOffline", false),
-            directorCutMode = json.optBoolean("directorCutMode", false),
+            directorCutMode = migratedDirectorCut,
             autoFocusOnSurge = json.optBoolean("autoFocusOnSurge", false),
             soloMode = json.optBoolean("soloMode", true),
             muted = json.optBoolean("muted", false),

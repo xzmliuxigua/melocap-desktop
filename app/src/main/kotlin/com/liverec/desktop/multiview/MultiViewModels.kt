@@ -58,13 +58,29 @@ data class MultiViewTileSnapshot(
     val reconnectAttempt: Int = 0,
 )
 
+enum class MultiViewAssignAction {
+    /** 已在当前监控墙上：直接切换发声/聚焦到该格。 */
+    SWITCHED_EXISTING,
+    /** 已在当前监控墙副格上且开启切台：零重加载切至第 1 格主画面并切声。 */
+    PROMOTED_EXISTING,
+    /** 尚未上墙且有空位：填入首个空位并切声观看。 */
+    FILLED_EMPTY,
+    /** 尚未上墙且当前布局格位已满：直接替换当前正在观看/发声的格位并切声。 */
+    REPLACED_CURRENT,
+}
+
+data class MultiViewAssignResult(
+    val slotIndex: Int,
+    val action: MultiViewAssignAction,
+)
+
 data class MultiViewUiState(
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val autoFillLive: Boolean = false,
     val autoReplaceOffline: Boolean = false,
-    val directorCutMode: Boolean = false,
+    val directorCutMode: Boolean = true,
     val autoFocusOnSurge: Boolean = false,
     val soloMode: Boolean = true,
     val globalMuted: Boolean = false,
@@ -94,14 +110,14 @@ fun computeTileRenderSpec(
     if (isFocused || layout == MultiViewLayout.SINGLE) {
         return when (qualityPreset) {
             MultiViewQualityPreset.ECO -> MultiViewRenderSpec(960, 540, 30)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 60)
             MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1600, 900, 60)
         }
     }
     if (slotIndex == 0 && layout.hasHeroSlot) {
         return when (qualityPreset) {
             MultiViewQualityPreset.ECO -> MultiViewRenderSpec(854, 480, 30)
-            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 30)
+            MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(1280, 720, 60)
             MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 60)
         }
     }
@@ -116,7 +132,7 @@ fun computeTileRenderSpec(
         when (qualityPreset) {
             MultiViewQualityPreset.ECO -> MultiViewRenderSpec(640, 360, 20)
             MultiViewQualityPreset.BALANCED -> MultiViewRenderSpec(960, 540, 30)
-            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 30)
+            MultiViewQualityPreset.HIGH -> MultiViewRenderSpec(1280, 720, 60)
         }
     }
 }

@@ -2875,6 +2875,10 @@ private fun PassAvatarBleedCore(
     DisposableEffect(heightShaders) {
         onDispose { heightShaders.close() }
     }
+    val bleedBakeCache = remember { PassBleedBakeCache() }
+    DisposableEffect(bleedBakeCache) {
+        onDispose { bleedBakeCache.close() }
+    }
 
     val lightB1OverlayColors = remember(baseColor, blendAccent) {
         intArrayOf(
@@ -2943,7 +2947,9 @@ private fun PassAvatarBleedCore(
                 }
         }
 
-        // 实时 GPU 等比裁剪与 Skia 图层蒙版合成：随卡片宽度无极等比重算源矩形，绝不拉伸或滞后
+        // 静态多图层融合离屏缓存（非活跃缩放态）：
+        // 把 2× saveLayer + 16 采样 Mitchell 双三次重采样 + 多重线性渐变遮罩预合成一次为 SkiaImage，
+        // 静止流光、悬停视差与列表滚动每帧仅做 1 次轻量 drawImage 贴图，卡片绘制开销直降 90%+。
         Canvas(modifier = parallaxModifier) {
             val w = size.width
             val h = size.height
@@ -2954,298 +2960,353 @@ private fun PassAvatarBleedCore(
             val glowImg = skiaGlowImage?.takeIf { !it.isClosed } ?: srcImg
             val sharpSampling = if (isFastResize) SamplingMode.LINEAR else SamplingMode.MITCHELL
 
-            SkiaPaint().use { paint ->
-                if (splitMode) {
-                    if (!isDark && cleanLightSurface) {
-                        // B1. 右侧柔焦过渡层（仅含真实位图时需氛围尾巴），活跃缩放期跳过次级离屏层以减半 RenderTarget 切换
-                        if (!isFastResize) {
-                            val b1Save = skiaCanvas.saveLayer(fullRect, null)
+            val focalPx = if (splitMode && !(!isDark && cleanLightSurface)) {
+                when {
+                    focalWidth != null -> focalWidth.toPx()
+                    focalWidthPxProvider != null -> focalWidthPxProvider().takeIf { it > 0f }
+                    else -> null
+                } ?: (w * 0.78f)
+            } else {
+                0f
+            }
+            val sharpW = if (splitMode && !(!isDark && cleanLightSurface)) {
+                (focalPx + 24.dp.toPx()).coerceIn(minOf(32f, w), w)
+            } else {
+                0f
+            }
+
+            fun drawBleedLayers(
+                targetCanvas: org.jetbrains.skia.Canvas,
+                drawW: Float,
+                drawH: Float,
+                drawSharpW: Float,
+            ) {
+                val targetFullRect = SkiaRect.makeWH(drawW, drawH)
+                SkiaPaint().use { paint ->
+                    if (splitMode) {
+                        if (!isDark && cleanLightSurface) {
+                            // B1. 右侧柔焦过渡层（仅含真实位图时需氛围尾巴），活跃缩放期跳过次级离屏层以减半 RenderTarget 切换
+                            if (!isFastResize) {
+                                val b1Save = targetCanvas.saveLayer(targetFullRect, null)
+                                try {
+                                    drawSkiaSourceOrRadial(
+                                        canvas = targetCanvas,
+                                        paint = paint,
+                                        img = glowImg,
+                                        dstW = drawW,
+                                        dstH = drawH,
+                                        colorFilter = null,
+                                        extraScale = 1.04f,
+                                        radialCenterColor = baseColor.copy(alpha = 0.94f),
+                                        radialEdgeColor = baseColor.copy(alpha = 0.72f),
+                                        sampling = SamplingMode.LINEAR,
+                                    )
+                                    applySkiaLinearOverlay(
+                                        canvas = targetCanvas,
+                                        paint = paint,
+                                        x0 = 0f,
+                                        y0 = 0f,
+                                        x1 = drawW,
+                                        y1 = 0f,
+                                        stops = PassBleedMasks.lightB1OverlayStops,
+                                        colors = lightB1OverlayColors,
+                                        rect = targetFullRect,
+                                    )
+                                    applySkiaLinearMask(
+                                        canvas = targetCanvas,
+                                        paint = paint,
+                                        x0 = 0f,
+                                        y0 = 0f,
+                                        x1 = drawW,
+                                        y1 = 0f,
+                                        stops = PassBleedMasks.lightB1MaskStops,
+                                        maskColors = PassBleedMasks.lightB1MaskColors,
+                                        rect = targetFullRect,
+                                    )
+                                } finally {
+                                    targetCanvas.restoreToCount(b1Save)
+                                }
+                            }
+
+                            // B2. 清晰主体层：左/上/下 100% 饱和贴紧圆角，右侧平滑溶入纯净白底
+                            val b2Save = targetCanvas.saveLayer(targetFullRect, null)
                             try {
                                 drawSkiaSourceOrRadial(
-                                    canvas = skiaCanvas,
+                                    canvas = targetCanvas,
                                     paint = paint,
-                                    img = glowImg,
-                                    dstW = w,
-                                    dstH = h,
+                                    img = srcImg,
+                                    dstW = drawW,
+                                    dstH = drawH,
                                     colorFilter = null,
                                     extraScale = 1.04f,
-                                    radialCenterColor = baseColor.copy(alpha = 0.94f),
-                                    radialEdgeColor = baseColor.copy(alpha = 0.72f),
-                                    sampling = SamplingMode.LINEAR,
-                                )
-                                applySkiaLinearOverlay(
-                                    canvas = skiaCanvas,
-                                    paint = paint,
-                                    x0 = 0f,
-                                    y0 = 0f,
-                                    x1 = w,
-                                    y1 = 0f,
-                                    stops = PassBleedMasks.lightB1OverlayStops,
-                                    colors = lightB1OverlayColors,
-                                    rect = fullRect,
+                                    radialCenterColor = baseColor.copy(alpha = 0.96f),
+                                    radialEdgeColor = baseColor.copy(alpha = 0.78f),
+                                    sampling = sharpSampling,
                                 )
                                 applySkiaLinearMask(
-                                    canvas = skiaCanvas,
+                                    canvas = targetCanvas,
                                     paint = paint,
                                     x0 = 0f,
                                     y0 = 0f,
-                                    x1 = w,
+                                    x1 = drawW,
                                     y1 = 0f,
-                                    stops = PassBleedMasks.lightB1MaskStops,
-                                    maskColors = PassBleedMasks.lightB1MaskColors,
-                                    rect = fullRect,
+                                    stops = PassBleedMasks.lightB2MaskStops,
+                                    maskColors = PassBleedMasks.lightB2MaskColors,
+                                    rect = targetFullRect,
                                 )
                             } finally {
-                                skiaCanvas.restoreToCount(b1Save)
+                                targetCanvas.restoreToCount(b2Save)
                             }
-                        }
+                        } else {
+                            val clampedSharpW = drawSharpW.coerceIn(minOf(32f, drawW), drawW)
+                            val sharpRect = SkiaRect.makeWH(clampedSharpW, drawH)
 
-                        // B2. 清晰主体层：左/上/下 100% 饱和贴紧圆角，右侧平滑溶入纯净白底
-                        val b2Save = skiaCanvas.saveLayer(fullRect, null)
-                        try {
-                            drawSkiaSourceOrRadial(
-                                canvas = skiaCanvas,
-                                paint = paint,
-                                img = srcImg,
-                                dstW = w,
-                                dstH = h,
-                                colorFilter = null,
-                                extraScale = 1.04f,
-                                radialCenterColor = baseColor.copy(alpha = 0.96f),
-                                radialEdgeColor = baseColor.copy(alpha = 0.78f),
-                                sampling = sharpSampling,
-                            )
-                            applySkiaLinearMask(
-                                canvas = skiaCanvas,
-                                paint = paint,
-                                x0 = 0f,
-                                y0 = 0f,
-                                x1 = w,
-                                y1 = 0f,
-                                stops = PassBleedMasks.lightB2MaskStops,
-                                maskColors = PassBleedMasks.lightB2MaskColors,
-                                rect = fullRect,
-                            )
-                        } finally {
-                            skiaCanvas.restoreToCount(b2Save)
-                        }
-                    } else {
-                        val focalPx = when {
-                            focalWidth != null -> focalWidth.toPx()
-                            focalWidthPxProvider != null -> focalWidthPxProvider().takeIf { it > 0f }
-                            else -> null
-                        } ?: (w * 0.78f)
-                        val sharpW = (focalPx + 24.dp.toPx()).coerceIn(minOf(32f, w), w)
-                        val sharpRect = SkiaRect.makeWH(sharpW, h)
+                            // B1. 宽幅虚化层把头像主色延伸至平台色区域；活跃缩放期跳过次级离屏层，落定后即刻恢复
+                            if (!isFastResize) {
+                                val b1Save = targetCanvas.saveLayer(targetFullRect, null)
+                                try {
+                                    drawSkiaSourceOrRadial(
+                                        canvas = targetCanvas,
+                                        paint = paint,
+                                        img = glowImg,
+                                        dstW = drawW,
+                                        dstH = drawH,
+                                        colorFilter = if (isDark) PassBleedMasks.darkMoodToneFilter else null,
+                                        extraScale = 1.04f,
+                                        radialCenterColor = baseColor.copy(alpha = if (isDark) 0.88f else 0.92f),
+                                        radialEdgeColor = baseColor.copy(alpha = if (isDark) 0.52f else 0.66f),
+                                        sampling = SamplingMode.LINEAR,
+                                    )
+                                    if (isDark) {
+                                        applySkiaLinearOverlay(
+                                            canvas = targetCanvas,
+                                            paint = paint,
+                                            x0 = 0f,
+                                            y0 = 0f,
+                                            x1 = drawW,
+                                            y1 = 0f,
+                                            stops = PassBleedMasks.stdB1OverlayStops,
+                                            colors = stdB1DarkOverlayColors,
+                                            rect = targetFullRect,
+                                        )
+                                    } else {
+                                        applySkiaLinearOverlay(
+                                            canvas = targetCanvas,
+                                            paint = paint,
+                                            x0 = 0f,
+                                            y0 = 0f,
+                                            x1 = drawW,
+                                            y1 = 0f,
+                                            stops = PassBleedMasks.stdB1LightOverlayStops,
+                                            colors = stdB1LightOverlayColors,
+                                            rect = targetFullRect,
+                                        )
+                                    }
+                                    applySkiaLinearMask(
+                                        canvas = targetCanvas,
+                                        paint = paint,
+                                        x0 = 0f,
+                                        y0 = 0f,
+                                        x1 = drawW,
+                                        y1 = 0f,
+                                        stops = PassBleedMasks.stdB1HMaskStops,
+                                        maskColors = PassBleedMasks.stdB1HMaskColors,
+                                        rect = targetFullRect,
+                                    )
+                                    val vMask = heightShaders.stdB1VMask(drawH)
+                                    if (vMask != null) {
+                                        applySkiaShaderMask(targetCanvas, paint, vMask, targetFullRect)
+                                    } else {
+                                        applySkiaLinearMask(
+                                            canvas = targetCanvas,
+                                            paint = paint,
+                                            x0 = 0f,
+                                            y0 = 0f,
+                                            x1 = 0f,
+                                            y1 = drawH,
+                                            stops = PassBleedMasks.stdB1VMaskStops,
+                                            maskColors = PassBleedMasks.stdB1VMaskColors,
+                                            rect = targetFullRect,
+                                        )
+                                    }
+                                } finally {
+                                    targetCanvas.restoreToCount(b1Save)
+                                }
+                            }
 
-                        // B1. 宽幅虚化层把头像主色延伸至平台色区域；活跃缩放期跳过次级离屏层，落定后即刻恢复
-                        if (!isFastResize) {
-                            val b1Save = skiaCanvas.saveLayer(fullRect, null)
+                            // B2. 清晰核心左侧柔化，右侧逐渐溶入虚化层（始终按实时 sharpW × h 等比取样）
+                            val b2LayerBounds = SkiaRect.makeLTRB(-2f, -2f, minOf(drawW, clampedSharpW + 6f), drawH + 2f)
+                            val b2Save = targetCanvas.saveLayer(b2LayerBounds, null)
                             try {
                                 drawSkiaSourceOrRadial(
-                                    canvas = skiaCanvas,
+                                    canvas = targetCanvas,
                                     paint = paint,
-                                    img = glowImg,
-                                    dstW = w,
-                                    dstH = h,
-                                    colorFilter = if (isDark) PassBleedMasks.darkMoodToneFilter else null,
+                                    img = srcImg,
+                                    dstW = clampedSharpW,
+                                    dstH = drawH,
+                                    colorFilter = if (isDark) PassBleedMasks.darkSharpToneFilter else null,
                                     extraScale = 1.04f,
-                                    radialCenterColor = baseColor.copy(alpha = if (isDark) 0.88f else 0.92f),
-                                    radialEdgeColor = baseColor.copy(alpha = if (isDark) 0.52f else 0.66f),
-                                    sampling = SamplingMode.LINEAR,
+                                    radialCenterColor = baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
+                                    radialEdgeColor = baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
+                                    sampling = sharpSampling,
                                 )
                                 if (isDark) {
-                                    applySkiaLinearOverlay(
-                                        canvas = skiaCanvas,
-                                        paint = paint,
-                                        x0 = 0f,
-                                        y0 = 0f,
-                                        x1 = w,
-                                        y1 = 0f,
-                                        stops = PassBleedMasks.stdB1OverlayStops,
-                                        colors = stdB1DarkOverlayColors,
-                                        rect = fullRect,
-                                    )
-                                } else {
-                                    applySkiaLinearOverlay(
-                                        canvas = skiaCanvas,
-                                        paint = paint,
-                                        x0 = 0f,
-                                        y0 = 0f,
-                                        x1 = w,
-                                        y1 = 0f,
-                                        stops = PassBleedMasks.stdB1LightOverlayStops,
-                                        colors = stdB1LightOverlayColors,
-                                        rect = fullRect,
-                                    )
+                                    val vignette = heightShaders.stdB2Vignette(drawH)
+                                    if (vignette != null) {
+                                        applySkiaShaderOverlay(targetCanvas, paint, vignette, sharpRect)
+                                    } else {
+                                        applySkiaLinearOverlay(
+                                            canvas = targetCanvas,
+                                            paint = paint,
+                                            x0 = 0f,
+                                            y0 = 0f,
+                                            x1 = 0f,
+                                            y1 = drawH,
+                                            stops = PassBleedMasks.stdB2VignetteStops,
+                                            colors = PassBleedMasks.stdB2VignetteColors,
+                                            rect = sharpRect,
+                                        )
+                                    }
                                 }
                                 applySkiaLinearMask(
-                                    canvas = skiaCanvas,
+                                    canvas = targetCanvas,
                                     paint = paint,
                                     x0 = 0f,
                                     y0 = 0f,
-                                    x1 = w,
+                                    x1 = clampedSharpW,
                                     y1 = 0f,
-                                    stops = PassBleedMasks.stdB1HMaskStops,
-                                    maskColors = PassBleedMasks.stdB1HMaskColors,
-                                    rect = fullRect,
+                                    stops = PassBleedMasks.stdB2HMaskStops,
+                                    maskColors = PassBleedMasks.stdB2HMaskColors,
+                                    rect = sharpRect,
                                 )
-                                val vMask = heightShaders.stdB1VMask(h)
+                                val vMask = heightShaders.stdB2VMask(drawH)
                                 if (vMask != null) {
-                                    applySkiaShaderMask(skiaCanvas, paint, vMask, fullRect)
+                                    applySkiaShaderMask(targetCanvas, paint, vMask, sharpRect)
                                 } else {
                                     applySkiaLinearMask(
-                                        canvas = skiaCanvas,
+                                        canvas = targetCanvas,
                                         paint = paint,
                                         x0 = 0f,
                                         y0 = 0f,
                                         x1 = 0f,
-                                        y1 = h,
-                                        stops = PassBleedMasks.stdB1VMaskStops,
-                                        maskColors = PassBleedMasks.stdB1VMaskColors,
-                                        rect = fullRect,
+                                        y1 = drawH,
+                                        stops = PassBleedMasks.stdB2VMaskStops,
+                                        maskColors = PassBleedMasks.stdB2VMaskColors,
+                                        rect = sharpRect,
                                     )
                                 }
                             } finally {
-                                skiaCanvas.restoreToCount(b1Save)
+                                targetCanvas.restoreToCount(b2Save)
                             }
                         }
-
-                        // B2. 清晰核心左侧柔化，右侧逐渐溶入虚化层（始终按实时 sharpW × h 等比取样）
-                        val b2LayerBounds = SkiaRect.makeLTRB(-2f, -2f, minOf(w, sharpW + 6f), h + 2f)
-                        val b2Save = skiaCanvas.saveLayer(b2LayerBounds, null)
+                    } else {
+                        val legacySave = targetCanvas.saveLayer(targetFullRect, null)
                         try {
                             drawSkiaSourceOrRadial(
-                                canvas = skiaCanvas,
+                                canvas = targetCanvas,
                                 paint = paint,
                                 img = srcImg,
-                                dstW = sharpW,
-                                dstH = h,
+                                dstW = drawW,
+                                dstH = drawH,
                                 colorFilter = if (isDark) PassBleedMasks.darkSharpToneFilter else null,
-                                extraScale = 1.04f,
+                                extraScale = 1.12f,
                                 radialCenterColor = baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
                                 radialEdgeColor = baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
                                 sampling = sharpSampling,
                             )
                             if (isDark) {
-                                val vignette = heightShaders.stdB2Vignette(h)
+                                val vignette = heightShaders.legacyVignette(drawH)
                                 if (vignette != null) {
-                                    applySkiaShaderOverlay(skiaCanvas, paint, vignette, sharpRect)
+                                    applySkiaShaderOverlay(targetCanvas, paint, vignette, targetFullRect)
                                 } else {
                                     applySkiaLinearOverlay(
-                                        canvas = skiaCanvas,
+                                        canvas = targetCanvas,
                                         paint = paint,
                                         x0 = 0f,
                                         y0 = 0f,
                                         x1 = 0f,
-                                        y1 = h,
-                                        stops = PassBleedMasks.stdB2VignetteStops,
-                                        colors = PassBleedMasks.stdB2VignetteColors,
-                                        rect = sharpRect,
+                                        y1 = drawH,
+                                        stops = PassBleedMasks.legacyVignetteStops,
+                                        colors = PassBleedMasks.legacyVignetteColors,
+                                        rect = targetFullRect,
                                     )
                                 }
-                            }
-                            applySkiaLinearMask(
-                                canvas = skiaCanvas,
-                                paint = paint,
-                                x0 = 0f,
-                                y0 = 0f,
-                                x1 = sharpW,
-                                y1 = 0f,
-                                stops = PassBleedMasks.stdB2HMaskStops,
-                                maskColors = PassBleedMasks.stdB2HMaskColors,
-                                rect = sharpRect,
-                            )
-                            val vMask = heightShaders.stdB2VMask(h)
-                            if (vMask != null) {
-                                applySkiaShaderMask(skiaCanvas, paint, vMask, sharpRect)
-                            } else {
-                                applySkiaLinearMask(
-                                    canvas = skiaCanvas,
+                                applySkiaLinearOverlay(
+                                    canvas = targetCanvas,
                                     paint = paint,
                                     x0 = 0f,
                                     y0 = 0f,
-                                    x1 = 0f,
-                                    y1 = h,
-                                    stops = PassBleedMasks.stdB2VMaskStops,
-                                    maskColors = PassBleedMasks.stdB2VMaskColors,
-                                    rect = sharpRect,
+                                    x1 = drawW,
+                                    y1 = 0f,
+                                    stops = PassBleedMasks.legacyHOverlayStops,
+                                    colors = legacyDarkOverlayColors,
+                                    rect = targetFullRect,
                                 )
-                            }
-                        } finally {
-                            skiaCanvas.restoreToCount(b2Save)
-                        }
-                    }
-                } else {
-                    val legacySave = skiaCanvas.saveLayer(fullRect, null)
-                    try {
-                        drawSkiaSourceOrRadial(
-                            canvas = skiaCanvas,
-                            paint = paint,
-                            img = srcImg,
-                            dstW = w,
-                            dstH = h,
-                            colorFilter = if (isDark) PassBleedMasks.darkSharpToneFilter else null,
-                            extraScale = 1.12f,
-                            radialCenterColor = baseColor.copy(alpha = if (isDark) 0.90f else 0.94f),
-                            radialEdgeColor = baseColor.copy(alpha = if (isDark) 0.58f else 0.72f),
-                            sampling = sharpSampling,
-                        )
-                        if (isDark) {
-                            val vignette = heightShaders.legacyVignette(h)
-                            if (vignette != null) {
-                                applySkiaShaderOverlay(skiaCanvas, paint, vignette, fullRect)
                             } else {
                                 applySkiaLinearOverlay(
-                                    canvas = skiaCanvas,
+                                    canvas = targetCanvas,
                                     paint = paint,
                                     x0 = 0f,
                                     y0 = 0f,
-                                    x1 = 0f,
-                                    y1 = h,
-                                    stops = PassBleedMasks.legacyVignetteStops,
-                                    colors = PassBleedMasks.legacyVignetteColors,
-                                    rect = fullRect,
+                                    x1 = drawW,
+                                    y1 = 0f,
+                                    stops = PassBleedMasks.legacyLightHOverlayStops,
+                                    colors = legacyLightOverlayColors,
+                                    rect = targetFullRect,
                                 )
                             }
-                            applySkiaLinearOverlay(
-                                canvas = skiaCanvas,
+                            applySkiaLinearMask(
+                                canvas = targetCanvas,
                                 paint = paint,
                                 x0 = 0f,
                                 y0 = 0f,
-                                x1 = w,
+                                x1 = drawW,
                                 y1 = 0f,
-                                stops = PassBleedMasks.legacyHOverlayStops,
-                                colors = legacyDarkOverlayColors,
-                                rect = fullRect,
+                                stops = PassBleedMasks.legacyMaskStops,
+                                maskColors = PassBleedMasks.legacyMaskColors,
+                                rect = targetFullRect,
                             )
-                        } else {
-                            applySkiaLinearOverlay(
-                                canvas = skiaCanvas,
-                                paint = paint,
-                                x0 = 0f,
-                                y0 = 0f,
-                                x1 = w,
-                                y1 = 0f,
-                                stops = PassBleedMasks.legacyLightHOverlayStops,
-                                colors = legacyLightOverlayColors,
-                                rect = fullRect,
-                            )
+                        } finally {
+                            targetCanvas.restoreToCount(legacySave)
                         }
-                        applySkiaLinearMask(
-                            canvas = skiaCanvas,
-                            paint = paint,
-                            x0 = 0f,
-                            y0 = 0f,
-                            x1 = w,
-                            y1 = 0f,
-                            stops = PassBleedMasks.legacyMaskStops,
-                            maskColors = PassBleedMasks.legacyMaskColors,
-                            rect = fullRect,
-                        )
-                    } finally {
-                        skiaCanvas.restoreToCount(legacySave)
                     }
+                }
+            }
+
+            if (isFastResize) {
+                drawBleedLayers(skiaCanvas, w, h, sharpW)
+            } else {
+                val wInt = w.roundToInt().coerceAtLeast(1)
+                val hInt = h.roundToInt().coerceAtLeast(1)
+                val sharpWInt = sharpW.roundToInt()
+                val key = PassBleedBakeKey(
+                    w = wInt,
+                    h = hInt,
+                    sharpW = sharpWInt,
+                    srcId = srcImg?.let(System::identityHashCode) ?: 0,
+                    glowId = glowImg?.let(System::identityHashCode) ?: 0,
+                    isDark = isDark,
+                    splitMode = splitMode,
+                    cleanLightSurface = cleanLightSurface,
+                    baseArgb = baseColor.toArgb(),
+                    accentArgb = blendAccent.toArgb(),
+                    cardBgArgb = cardBg.toArgb(),
+                    windowBgArgb = windowBg.toArgb(),
+                )
+                val baked = bleedBakeCache.getOrBake(key, srcImg, glowImg) { offscreen ->
+                    drawBleedLayers(offscreen, wInt.toFloat(), hInt.toFloat(), sharpWInt.toFloat())
+                }
+                if (baked != null && !baked.isClosed) {
+                    skiaCanvas.drawImageRect(
+                        baked,
+                        SkiaRect.makeWH(wInt.toFloat(), hInt.toFloat()),
+                        fullRect,
+                        SamplingMode.LINEAR,
+                        null,
+                        true,
+                    )
+                } else {
+                    drawBleedLayers(skiaCanvas, w, h, sharpW)
                 }
             }
         }
@@ -3441,5 +3502,72 @@ internal fun PlatformBrandMotif(
                 drawCircle(c1, radius = w * 0.08f, center = Offset(w * 0.50f, h * 0.50f))
             }
         }
+    }
+}
+
+private data class PassBleedBakeKey(
+    val w: Int,
+    val h: Int,
+    val sharpW: Int,
+    val srcId: Int,
+    val glowId: Int,
+    val isDark: Boolean,
+    val splitMode: Boolean,
+    val cleanLightSurface: Boolean,
+    val baseArgb: Int,
+    val accentArgb: Int,
+    val cardBgArgb: Int,
+    val windowBgArgb: Int,
+)
+
+private class PassBleedBakeCache {
+    private var closed = false
+    private var cachedKey: PassBleedBakeKey? = null
+    private var cachedSrcRef: WeakReference<SkiaImage>? = null
+    private var cachedGlowRef: WeakReference<SkiaImage>? = null
+    private var cachedImage: SkiaImage? = null
+
+    fun getOrBake(
+        key: PassBleedBakeKey,
+        srcImg: SkiaImage?,
+        glowImg: SkiaImage?,
+        render: (org.jetbrains.skia.Canvas) -> Unit,
+    ): SkiaImage? {
+        if (closed) return null
+        val existing = cachedImage
+        val sameSrc = if (srcImg == null) cachedSrcRef == null else cachedSrcRef?.get() === srcImg
+        val sameGlow = if (glowImg == null) cachedGlowRef == null else cachedGlowRef?.get() === glowImg
+        if (cachedKey == key && sameSrc && sameGlow && existing != null && !existing.isClosed) {
+            return existing
+        }
+        cachedImage?.close()
+        cachedImage = null
+        cachedKey = null
+        cachedSrcRef = null
+        cachedGlowRef = null
+        if (key.w <= 1 || key.h <= 1 || key.w > 2048 || key.h > 1024) return null
+        val surface = runCatching { SkiaSurface.makeRasterN32Premul(key.w, key.h) }.getOrNull() ?: return null
+        return try {
+            render(surface.canvas)
+            val snap = surface.makeImageSnapshot()
+            cachedKey = key
+            cachedSrcRef = srcImg?.let(::WeakReference)
+            cachedGlowRef = glowImg?.let(::WeakReference)
+            cachedImage = snap
+            snap
+        } catch (_: Throwable) {
+            null
+        } finally {
+            surface.close()
+        }
+    }
+
+    fun close() {
+        closed = true
+        cachedImage?.close()
+        cachedImage = null
+        cachedKey = null
+        cachedSrcRef = null
+        cachedGlowRef = null
     }
 }

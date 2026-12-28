@@ -30,7 +30,7 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.liverec.desktop.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8")
+        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UseZGC", "-XX:+ZGenerational")
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)

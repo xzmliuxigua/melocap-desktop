@@ -1030,6 +1030,7 @@ data class MultiViewScenePreset(
  * 桌面端多画面监控室本机偏好（不随跨端配置导入导出传播）。
  */
 data class MultiViewPrefs(
+    val prefsVersion: Int = CURRENT_PREFS_VERSION,
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val slotStreamerIds: List<String> = emptyList(),
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
@@ -1037,7 +1038,7 @@ data class MultiViewPrefs(
     val tileScaleOverrides: Map<String, MultiViewScaleMode> = emptyMap(),
     val autoFillLive: Boolean = false,
     val autoReplaceOffline: Boolean = false,
-    val directorCutMode: Boolean = false,
+    val directorCutMode: Boolean = true,
     val autoFocusOnSurge: Boolean = false,
     val soloMode: Boolean = true,
     val muted: Boolean = false,
@@ -1070,6 +1071,7 @@ data class MultiViewPrefs(
             .distinctBy { it.id }
             .take(MAX_SCENES)
         return copy(
+            prefsVersion = prefsVersion.coerceAtLeast(CURRENT_PREFS_VERSION),
             slotStreamerIds = cleanSlots,
             tileVolumes = cleanVolumes,
             tileScaleOverrides = cleanScales,
@@ -1082,6 +1084,7 @@ data class MultiViewPrefs(
     companion object {
         const val MAX_SLOTS = 9
         const val MAX_SCENES = 16
+        const val CURRENT_PREFS_VERSION = 2
     }
 }
 

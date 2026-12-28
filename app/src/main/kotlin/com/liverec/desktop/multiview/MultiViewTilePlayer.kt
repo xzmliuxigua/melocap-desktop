@@ -58,11 +58,11 @@ import kotlin.math.min
  * - 自动缺轨兜底：纯音频直播无缝回退 `AUDIO_ONLY`，无音轨直播无缝回退 `VIDEO_ONLY`。
  */
 internal class MultiViewTilePlayer(
-    val slotIndex: Int,
+    slotIndex: Int,
     val streamer: Streamer,
     private val ffmpegPath: String,
-    private val renderSpec: MultiViewRenderSpec,
-    private val scaleMode: MultiViewScaleMode,
+    renderSpec: MultiViewRenderSpec,
+    scaleMode: MultiViewScaleMode,
     private val previewQualityCode: Int,
     private val audioMixer: MultiViewAudioMixer,
     private val scope: CoroutineScope,
@@ -115,11 +115,19 @@ internal class MultiViewTilePlayer(
         val recentDanmaku: List<MultiViewLiveDanmaku> = emptyList(),
     )
 
+    private enum class EngineMode {
+        PENDING,
+        LIBMPV,
+        FFMPEG,
+    }
+
     private val disposed = AtomicBoolean(false)
     private val stateLock = Any()
+    private val sessionStateLock = Any()
     private val skiaLock = Any()
     private val pendingRelease = ArrayDeque<ManagedSkiaFrame>(RETAINED_SKIA_FRAMES + 2)
 
+    @Volatile private var currentSlotIndex: Int = slotIndex
     @Volatile private var currentProcess: Process? = null
     @Volatile private var currentServerSocket: ServerSocket? = null
     @Volatile private var currentClientSocket: Socket? = null
@@ -127,8 +135,16 @@ internal class MultiViewTilePlayer(
     @Volatile private var currentMpvSession: LibMpvTileSession? = null
     @Volatile private var currentAudioEnabled: Boolean = false
     @Volatile private var currentVolume: Float = 1f
+    @Volatile private var currentRenderSpec: MultiViewRenderSpec = renderSpec
     @Volatile private var currentScaleMode: MultiViewScaleMode = scaleMode
-    @Volatile private var usingLibMpv: Boolean = false
+    @Volatile private var currentRenderSuspended: Boolean = false
+    @Volatile private var engineMode: EngineMode = EngineMode.PENDING
+
+    val slotIndex: Int
+        get() = currentSlotIndex
+
+    val supportsLiveEngineReuse: Boolean
+        get() = !disposed.get() && engineMode != EngineMode.FFMPEG
     @Volatile private var danmakuEnabled: Boolean = false
     @Volatile private var smoothedLevel: Float = 0f
     @Volatile private var lastEmittedLevel: Float = -1f
@@ -163,6 +179,20 @@ internal class MultiViewTilePlayer(
     val isRunning: Boolean
         get() = !disposed.get() && videoJob?.isActive == true
 
+    /** 返回本播放器自身最新的运行态快照，供跨槽迁移时精确携带状态。 */
+    fun currentRuntimeState(): TileRuntimeState = synchronized(stateLock) {
+        TileRuntimeState(
+            phase = lastPhase,
+            message = lastMessage,
+            qualityLabel = lastQualityLabel,
+            isLocalRelay = lastLocalRelay,
+            danmakuSurgeRatio = lastSurgeRatio,
+            danmakuSurgeActive = lastSurgeActive,
+            reconnectAttempt = lastReconnectAttempt,
+            recentDanmaku = if (danmakuEnabled) danmakuRing.toList() else emptyList(),
+        )
+    }
+
     fun start(audioEnabled: Boolean, volume: Float, danmaku: Boolean, initialDelayMs: Long = 0L) {
         if (disposed.get()) return
         currentAudioEnabled = audioEnabled
@@ -174,16 +204,26 @@ internal class MultiViewTilePlayer(
         // libmpv 动态库定位与加载放进 Dispatchers.IO，绝不在 Swing EDT 同步映射 128MB DLL 卡顿界面
         videoJob = scope.launch(Dispatchers.IO) {
             val mpvApi = runCatching { mpvProvider(ffmpegPath) }.getOrNull()
-            if (disposed.get()) return@launch
-            usingLibMpv = mpvApi != null
-            if (!usingLibMpv) {
-                audioMixer.configureChannel(slotIndex, currentAudioEnabled, currentVolume)
-            } else {
-                audioMixer.clearChannel(slotIndex)
+            val resolvedMode = if (mpvApi != null) EngineMode.LIBMPV else EngineMode.FFMPEG
+            val abortBecauseSuspended = synchronized(sessionStateLock) {
+                engineMode = resolvedMode
+                if (disposed.get()) return@launch
+                if (resolvedMode == EngineMode.FFMPEG) {
+                    if (currentRenderSuspended) {
+                        true
+                    } else {
+                        audioMixer.configureChannel(currentSlotIndex, currentAudioEnabled, currentVolume)
+                        false
+                    }
+                } else {
+                    audioMixer.clearChannel(currentSlotIndex)
+                    false
+                }
             }
+            if (abortBecauseSuspended) return@launch
             if (initialDelayMs > 0L) {
                 delay(initialDelayMs)
-                if (disposed.get()) return@launch
+                if (disposed.get() || (resolvedMode == EngineMode.FFMPEG && currentRenderSuspended)) return@launch
             }
             runStreamLoop(mpvApi)
         }
@@ -192,23 +232,58 @@ internal class MultiViewTilePlayer(
         }
     }
 
-    fun setAudio(enabled: Boolean, volume: Float) {
+    /** 跨槽迁移时热重绑槽位号（由控制器统一同步音频通道，避免互换槽位时互相覆盖）。 */
+    fun rebindSlot(newSlotIndex: Int) {
         if (disposed.get()) return
-        currentAudioEnabled = enabled
-        currentVolume = volume.coerceIn(0f, 1f)
-        if (usingLibMpv) {
-            currentMpvSession?.updateAudio(enabled, currentVolume)
-        } else {
-            audioMixer.configureChannel(slotIndex, enabled, currentVolume)
+        synchronized(sessionStateLock) {
+            if (currentSlotIndex == newSlotIndex) return
+            currentSlotIndex = newSlotIndex
+            currentMpvSession?.updateSlotIndex(newSlotIndex)
         }
     }
 
-    /** 若当前由进程内 `libmpv` 驱动，支持零重连瞬时切换 Fit / Cover。 */
+    fun setAudio(enabled: Boolean, volume: Float) {
+        if (disposed.get()) return
+        synchronized(sessionStateLock) {
+            currentAudioEnabled = enabled
+            currentVolume = volume.coerceIn(0f, 1f)
+            when (engineMode) {
+                EngineMode.LIBMPV -> currentMpvSession?.updateAudio(enabled, currentVolume)
+                EngineMode.FFMPEG -> audioMixer.configureChannel(currentSlotIndex, enabled, currentVolume)
+                EngineMode.PENDING -> Unit
+            }
+        }
+    }
+
+    /** 若当前由进程内 `libmpv` 驱动（或正在完成 libmpv 启动），支持零重连瞬时切换 Fit / Cover。 */
     fun tryUpdateScaleModeLive(mode: MultiViewScaleMode): Boolean {
-        if (disposed.get() || !usingLibMpv) return false
-        currentScaleMode = mode
-        currentMpvSession?.updateScaleMode(mode)
-        return true
+        if (disposed.get()) return false
+        synchronized(sessionStateLock) {
+            if (engineMode == EngineMode.FFMPEG) return false
+            currentScaleMode = mode
+            currentMpvSession?.updateScaleMode(mode)
+            return true
+        }
+    }
+
+    /** 若当前由进程内 `libmpv` 驱动（或正在完成 libmpv 启动），支持零重连瞬时热改输出分辨率与帧率。 */
+    fun tryUpdateRenderSpecLive(spec: MultiViewRenderSpec): Boolean {
+        if (disposed.get()) return false
+        synchronized(sessionStateLock) {
+            if (engineMode == EngineMode.FFMPEG) return false
+            currentRenderSpec = spec
+            currentMpvSession?.updateRenderSpec(spec)
+            return true
+        }
+    }
+
+    /** 暂停/恢复画面输出（仅对 `libmpv` 生效，用于聚焦保活其余格与切标签页热待机）。 */
+    fun setRenderSuspended(suspended: Boolean) {
+        if (disposed.get()) return
+        synchronized(sessionStateLock) {
+            currentRenderSuspended = suspended
+            currentMpvSession?.setRenderSuspended(suspended)
+        }
     }
 
     fun setDanmaku(enabled: Boolean) {
@@ -247,8 +322,9 @@ internal class MultiViewTilePlayer(
         lastEmittedLevel = 0f
         onAudioLevel(0f)
         onDanmakuChanged(emptyList())
-        val mpvSession = currentMpvSession
-        currentMpvSession = null
+        val mpvSession = synchronized(sessionStateLock) {
+            currentMpvSession.also { currentMpvSession = null }
+        }
         mpvSession?.requestStop()
         val pacer = currentPacer
         currentPacer = null
@@ -338,8 +414,16 @@ internal class MultiViewTilePlayer(
                     if (outcome.libmpvInitFailed && mpvApi != null) {
                         AppLog.w(TAG, "监控室格 #$slotIndex（${streamer.label}）libmpv 运行期初始化失败，自动无缝回退 FFmpeg 管线")
                         mpvApi = null
-                        usingLibMpv = false
-                        audioMixer.configureChannel(slotIndex, currentAudioEnabled, currentVolume)
+                        val stopNow = synchronized(sessionStateLock) {
+                            engineMode = EngineMode.FFMPEG
+                            if (currentRenderSuspended) {
+                                true
+                            } else {
+                                audioMixer.configureChannel(currentSlotIndex, currentAudioEnabled, currentVolume)
+                                false
+                            }
+                        }
+                        if (stopNow) return
                         switchedModeOrHwaccel = true
                         break@candidateLoop
                     }
@@ -466,11 +550,12 @@ internal class MultiViewTilePlayer(
             api = api,
             slotIndex = slotIndex,
             label = streamer.label,
-            renderSpec = renderSpec,
+            renderSpec = currentRenderSpec,
             initialScaleMode = currentScaleMode,
             isLocalRelay = isLocalRelay,
             initialAudioEnabled = currentAudioEnabled,
             initialVolume = currentVolume,
+            initialRenderSuspended = currentRenderSuspended,
             onFrame = { frame ->
                 if (!trackSkiaFrame(frame) || disposed.get()) return@LibMpvTileSession
                 onFrame(frame)
@@ -481,10 +566,11 @@ internal class MultiViewTilePlayer(
                 scope.launch(Dispatchers.Default) {
                     if (disposed.get()) return@launch
                     onFirstMedia()
+                    val specNow = currentRenderSpec
                     AppLog.i(
                         TAG,
                         "监控室格 #$slotIndex（${streamer.label}）起播成功：engine=libmpv " +
-                            "spec=${renderSpec.width}x${renderSpec.height}@${renderSpec.fps} " +
+                            "spec=${specNow.width}x${specNow.height}@${specNow.fps} " +
                             "quality=${lastQualityLabel ?: "-"} relay=$lastLocalRelay",
                     )
                     publishState(
@@ -510,13 +596,22 @@ internal class MultiViewTilePlayer(
                 }
             },
         )
-        currentMpvSession = session
-        // 发布后立刻补发最新音频与缩放状态，消除构造到发布窗口的并发丢失
-        session.updateAudio(currentAudioEnabled, currentVolume)
-        session.updateScaleMode(currentScaleMode)
-        if (disposed.get()) {
+        val shouldStop = synchronized(sessionStateLock) {
+            if (disposed.get()) {
+                true
+            } else {
+                currentMpvSession = session
+                // 持 sessionStateLock 原子发布并补发最新槽位、音频、缩放、渲染规格与暂停态，杜绝 TOCTOU 覆盖
+                session.updateSlotIndex(currentSlotIndex)
+                session.updateAudio(currentAudioEnabled, currentVolume)
+                session.updateScaleMode(currentScaleMode)
+                session.updateRenderSpec(currentRenderSpec)
+                session.setRenderSuspended(currentRenderSuspended)
+                false
+            }
+        }
+        if (shouldStop) {
             session.requestStop()
-            if (currentMpvSession === session) currentMpvSession = null
             return PumpOutcome(gotAnyMedia = false)
         }
         return try {
@@ -527,7 +622,9 @@ internal class MultiViewTilePlayer(
             )
             PumpOutcome(gotAnyMedia = result.gotAnyMedia, libmpvInitFailed = result.initFailed)
         } finally {
-            if (currentMpvSession === session) currentMpvSession = null
+            synchronized(sessionStateLock) {
+                if (currentMpvSession === session) currentMpvSession = null
+            }
         }
     }
 
@@ -551,15 +648,17 @@ internal class MultiViewTilePlayer(
         }
         currentServerSocket = server
 
+        val activeSpec = currentRenderSpec
+        val activeScale = currentScaleMode
         val args = buildLiveArgs(
             ffmpegPath = ffmpegPath,
             input = input,
             mode = mode,
             videoPort = server?.localPort ?: 0,
-            width = renderSpec.width,
-            height = renderSpec.height,
-            fps = renderSpec.fps,
-            scaleMode = scaleMode,
+            width = activeSpec.width,
+            height = activeSpec.height,
+            fps = activeSpec.fps,
+            scaleMode = activeScale,
             hwaccel = if (needsVideo) decodeTier.hwaccelName else null,
             decodeTier = if (needsVideo) decodeTier else VideoDecodeTier.SOFTWARE_NV12,
         )
@@ -635,7 +734,7 @@ internal class MultiViewTilePlayer(
                     }
                 }
             } else {
-                gotVideoFrame = pumpVideoSocket(server!!, process, decodeTier, onFirstMedia)
+                gotVideoFrame = pumpVideoSocket(server!!, process, decodeTier, activeSpec, onFirstMedia)
             }
         } finally {
             runCatching { currentClientSocket?.close() }
@@ -722,29 +821,30 @@ internal class MultiViewTilePlayer(
         server: ServerSocket,
         process: Process,
         decodeTier: VideoDecodeTier,
+        activeSpec: MultiViewRenderSpec,
         onFirstMedia: () -> Unit = {},
     ): Boolean {
         val gotFrame = AtomicBoolean(false)
         val connectionActive = AtomicBoolean(true)
         val useNv12 = decodeTier.isNv12
-        val frameSize = if (useNv12) renderSpec.nv12FrameBytes else renderSpec.frameBytes
+        val frameSize = if (useNv12) activeSpec.nv12FrameBytes else activeSpec.frameBytes
         val pacer = MultiViewFramePacer(
             frameBytes = frameSize,
-            targetFps = renderSpec.fps,
+            targetFps = activeSpec.fps,
             capacity = MultiViewFramePacer.DEFAULT_CAPACITY,
         )
         currentPacer = pacer
         val bgraInfo = if (!useNv12) {
             ImageInfo(
-                renderSpec.width,
-                renderSpec.height,
+                activeSpec.width,
+                activeSpec.height,
                 ColorType.BGRA_8888,
                 ColorAlphaType.OPAQUE,
             )
         } else {
             null
         }
-        val bgraRowBytes = renderSpec.width * 4
+        val bgraRowBytes = activeSpec.width * 4
         var diagWindowStartNanos = System.nanoTime()
         var diagFramesInWindow = 0L
         var diagLastDropped = 0L
@@ -757,8 +857,8 @@ internal class MultiViewTilePlayer(
                     if (useNv12) {
                         ManagedSkiaFrame.fromNv12Bytes(
                             nv12Bytes = bytes,
-                            width = renderSpec.width,
-                            height = renderSpec.height,
+                            width = activeSpec.width,
+                            height = activeSpec.height,
                             colorSpace = VideoColorSpace.BT709,
                         )
                     } else {
@@ -788,7 +888,7 @@ internal class MultiViewTilePlayer(
                     AppLog.i(
                         TAG,
                         "监控室格 #$slotIndex（${streamer.label}）起播成功：tier=$decodeTier " +
-                            "spec=${renderSpec.width}x${renderSpec.height}@${renderSpec.fps} " +
+                            "spec=${activeSpec.width}x${activeSpec.height}@${activeSpec.fps} " +
                             "quality=${lastQualityLabel ?: "-"} relay=$lastLocalRelay",
                     )
                     publishState(
@@ -816,9 +916,9 @@ internal class MultiViewTilePlayer(
                                 slotIndex,
                                 streamer.label,
                                 decodeTier.name,
-                                renderSpec.width,
-                                renderSpec.height,
-                                renderSpec.fps,
+                                activeSpec.width,
+                                activeSpec.height,
+                                activeSpec.fps,
                                 actualFps,
                                 deltaDropped,
                                 totalDropped,

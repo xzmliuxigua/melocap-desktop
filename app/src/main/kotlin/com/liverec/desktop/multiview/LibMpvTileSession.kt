@@ -12,6 +12,7 @@ import com.sun.jna.Pointer
 import com.sun.jna.ptr.PointerByReference
 import org.jetbrains.skia.ColorAlphaType
 import org.jetbrains.skia.ColorType
+import org.jetbrains.skia.Data as SkiaData
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
 import java.lang.ref.Reference
@@ -36,14 +37,14 @@ import kotlin.math.roundToInt
  *      仅持读锁并走 `mpv_command_async`，绝不阻塞 Compose UI 线程也不引发锁序反转；仅 `destroyHandleSafely` 持写锁；
  *   2. 所有 `mpv_render_context_*` 调用固定在单条 `renderThread` 上执行；收尾时采用**不可中断等待**确保 `renderThread`
  *      已调用 `mpv_render_context_free` 且 `eventThread` 已退出后，才调用 `mpv_terminate_destroy`；
- *   3. 64 字节对齐缓冲通过 `pixRaw.share(...)` 保持对原生 `Memory` 的强引用，并在 `free` 后调用标准
- *      `Reference.reachabilityFence` 杜绝 JIT 提前回收导致的堆越界崩溃。
+ *   3. 每帧直接分配 64 字节对齐的原生 `SkiaData`（`makeUninitialized` + `writableData()` + `makeSubset`），
+ *      由 `libmpv` 零拷贝直写并配合 `Reference.reachabilityFence` 保护生命周期，避免堆数组二次拷贝与 GC 停顿。
  */
 internal class LibMpvTileSession(
     private val api: LibMpvApi,
-    private val slotIndex: Int,
+    slotIndex: Int,
     private val label: String,
-    private val renderSpec: MultiViewRenderSpec,
+    renderSpec: MultiViewRenderSpec,
     private val initialScaleMode: MultiViewScaleMode,
     private val isLocalRelay: Boolean,
     private val initialAudioEnabled: Boolean,
@@ -51,6 +52,7 @@ internal class LibMpvTileSession(
     private val onFrame: (ManagedSkiaFrame) -> Unit,
     private val onFirstVideo: () -> Unit,
     private val onAudioOnly: () -> Unit,
+    initialRenderSuspended: Boolean = false,
 ) {
     internal data class SessionResult(
         val gotAnyMedia: Boolean,
@@ -66,12 +68,41 @@ internal class LibMpvTileSession(
     private val lastActivityNanos = AtomicLong(System.nanoTime())
     private val finishedLatch = CountDownLatch(1)
 
+    @Volatile private var currentSlotIndex: Int = slotIndex
     @Volatile private var mpvHandle: Pointer? = null
     @Volatile private var audioEnabled: Boolean = initialAudioEnabled
     @Volatile private var volume: Float = initialVolume.coerceIn(0f, 1f)
     @Volatile private var scaleMode: MultiViewScaleMode = initialScaleMode
+    @Volatile private var targetRenderSpec: MultiViewRenderSpec = renderSpec
+    @Volatile private var renderSuspended: Boolean = initialRenderSuspended
 
     private val renderWake = Semaphore(0)
+
+    /** 跨槽迁移时热更新槽位号（仅影响日志与遥测标识，零重连）。 */
+    fun updateSlotIndex(newSlotIndex: Int) {
+        currentSlotIndex = newSlotIndex
+    }
+
+    /** 运行中热更新输出分辨率与帧率上限（零重连、零重建渲染上下文）。 */
+    fun updateRenderSpec(spec: MultiViewRenderSpec) {
+        if (targetRenderSpec == spec) return
+        targetRenderSpec = spec
+        renderWake.release()
+    }
+
+    /**
+     * 暂停或恢复画面光栅化输出：
+     * - 暂停态下以 `MPV_RENDER_PARAM_SKIP_RENDERING` 排空队列，几乎零 CPU/零像素拷贝，但保持拉流与音画时钟同步；
+     * - 恢复后下一帧立刻出图（< 33ms），用于单格聚焦保活其余格与切标签页 30 秒热待机。
+     */
+    fun setRenderSuspended(suspended: Boolean) {
+        if (renderSuspended == suspended) return
+        renderSuspended = suspended
+        if (!suspended) {
+            lastActivityNanos.set(System.nanoTime())
+            renderWake.release()
+        }
+    }
 
     /** 非阻塞异步调整发声开关与音量（绝不阻塞 UI 线程，零重连）。 */
     fun updateAudio(enabled: Boolean, vol: Float) {
@@ -135,7 +166,7 @@ internal class LibMpvTileSession(
         if (stopRequested.get() || isDisposed()) return SessionResult(gotAnyMedia = false)
 
         val handle = api.mpv_create() ?: run {
-            AppLog.w(TAG, "监控室格 #$slotIndex（$label）mpv_create 返回空句柄")
+            AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）mpv_create 返回空句柄")
             return SessionResult(gotAnyMedia = false, initFailed = true)
         }
 
@@ -143,12 +174,12 @@ internal class LibMpvTileSession(
             configureOptions(handle, input, audioOnlyHint)
             val initRc = api.mpv_initialize(handle)
             if (initRc < 0) {
-                AppLog.w(TAG, "监控室格 #$slotIndex（$label）mpv_initialize 失败：${errorText(initRc)}")
+                AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）mpv_initialize 失败：${errorText(initRc)}")
                 runCatching { api.mpv_terminate_destroy(handle) }
                 return SessionResult(gotAnyMedia = false, initFailed = true)
             }
         } catch (t: Throwable) {
-            AppLog.w(TAG, "监控室格 #$slotIndex（$label）初始化 libmpv 异常：${t.message}")
+            AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）初始化 libmpv 异常：${t.message}")
             runCatching { api.mpv_terminate_destroy(handle) }
             return SessionResult(gotAnyMedia = false, initFailed = true)
         }
@@ -171,12 +202,6 @@ internal class LibMpvTileSession(
             return SessionResult(gotAnyMedia = false)
         }
 
-        val width = (renderSpec.width / 2 * 2).coerceAtLeast(2)
-        val height = (renderSpec.height / 2 * 2).coerceAtLeast(2)
-        val stride = align64(width * 4)
-        val bufferBytes = stride * height
-        val targetFps = renderSpec.fps.coerceIn(15, 60)
-
         var renderThread: Thread? = null
         var eventThread: Thread? = null
         var initFailed = false
@@ -185,27 +210,22 @@ internal class LibMpvTileSession(
             if (!audioOnlyHint) {
                 val renderReady = Semaphore(0)
                 val renderInitOk = AtomicBoolean(false)
-                renderThread = thread(isDaemon = true, name = "liverec-mpv-ren-$slotIndex") {
+                renderThread = thread(isDaemon = true, name = "liverec-mpv-ren-$currentSlotIndex") {
                     runRenderLoop(
                         handle = handle,
-                        width = width,
-                        height = height,
-                        stride = stride,
-                        bufferBytes = bufferBytes,
-                        targetFps = targetFps,
                         renderInitOk = renderInitOk,
                         renderReady = renderReady,
                         isDisposed = isDisposed,
                     )
                 }
                 if (!renderReady.tryAcquire(5, TimeUnit.SECONDS) || !renderInitOk.get()) {
-                    AppLog.w(TAG, "监控室格 #$slotIndex（$label）创建 libmpv 渲染上下文失败")
+                    AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）创建 libmpv 渲染上下文失败")
                     initFailed = !stopRequested.get() && !isDisposed()
                     return SessionResult(gotAnyMedia = false, initFailed = initFailed)
                 }
             }
 
-            eventThread = thread(isDaemon = true, name = "liverec-mpv-evt-$slotIndex") {
+            eventThread = thread(isDaemon = true, name = "liverec-mpv-evt-$currentSlotIndex") {
                 runEventLoop(handle, audioOnlyHint, isDisposed)
             }
 
@@ -259,7 +279,7 @@ internal class LibMpvTileSession(
                 if (now - lastActivityNanos.get() > idleLimit) {
                     AppLog.w(
                         TAG,
-                        "监控室格 #$slotIndex（$label）libmpv 超过 ${idleLimit / 1_000_000_000L}s 无新画面，触发重连",
+                        "监控室格 #$currentSlotIndex（$label）libmpv 超过 ${idleLimit / 1_000_000_000L}s 无新画面，触发重连",
                     )
                     break
                 }
@@ -282,7 +302,7 @@ internal class LibMpvTileSession(
                     }
                     AppLog.w(
                         TAG,
-                        "监控室格 #$slotIndex（$label）libmpv 收尾等待超时（renderExited=$renderExited, eventExited=$eventExited），跳过危险销毁以保护进程",
+                        "监控室格 #$currentSlotIndex（$label）libmpv 收尾等待超时（renderExited=$renderExited, eventExited=$eventExited），跳过危险销毁以保护进程",
                     )
                 }
             } finally {
@@ -298,11 +318,6 @@ internal class LibMpvTileSession(
 
     private fun runRenderLoop(
         handle: Pointer,
-        width: Int,
-        height: Int,
-        stride: Int,
-        bufferBytes: Int,
-        targetFps: Int,
         renderInitOk: AtomicBoolean,
         renderReady: Semaphore,
         isDisposed: () -> Boolean,
@@ -335,19 +350,20 @@ internal class LibMpvTileSession(
         renderInitOk.set(true)
         renderReady.release()
 
-        val pixRaw = Memory(bufferBytes.toLong() + 64L)
-        val alignedOffset = ((Pointer.nativeValue(pixRaw) + 63L) and 63L.inv()) - Pointer.nativeValue(pixRaw)
-        // 使用 JNA share() 切片：内部持有 pixRaw 强引用，绝不会在循环期间被 GC 提前 free()
-        val alignedPtr = pixRaw.share(alignedOffset, bufferBytes.toLong())
-        val stagingBytes = ByteArray(bufferBytes)
-        val imageInfo = ImageInfo(width, height, ColorType.RGB_888X, ColorAlphaType.OPAQUE)
+        val initialSpec = targetRenderSpec
+        var curWidth = (initialSpec.width / 2 * 2).coerceAtLeast(2)
+        var curHeight = (initialSpec.height / 2 * 2).coerceAtLeast(2)
+        var curStride = align64(curWidth * 4)
+        var curBufferBytes = curStride * curHeight
+        var curTargetFps = initialSpec.fps.coerceIn(15, 60)
+        var imageInfo = ImageInfo(curWidth, curHeight, ColorType.RGB_888X, ColorAlphaType.OPAQUE)
 
         val sizeMem = Memory(8).apply {
-            setInt(0, width)
-            setInt(4, height)
+            setInt(0, curWidth)
+            setInt(4, curHeight)
         }
         val fmtMem = Memory(8).apply { setString(0, "rgb0") }
-        val strideMem = Memory(8).apply { setLong(0, stride.toLong()) }
+        val strideMem = Memory(8).apply { setLong(0, curStride.toLong()) }
         val blockMem = Memory(4).apply { setInt(0, 1) }
         val skipOffMem = Memory(4).apply { setInt(0, 0) }
         val skipOnMem = Memory(4).apply { setInt(0, 1) }
@@ -358,7 +374,7 @@ internal class LibMpvTileSession(
         rArr[0].type = LibMpvConst.MPV_RENDER_PARAM_SW_SIZE; rArr[0].data = sizeMem
         rArr[1].type = LibMpvConst.MPV_RENDER_PARAM_SW_FORMAT; rArr[1].data = fmtMem
         rArr[2].type = LibMpvConst.MPV_RENDER_PARAM_SW_STRIDE; rArr[2].data = strideMem
-        rArr[3].type = LibMpvConst.MPV_RENDER_PARAM_SW_POINTER; rArr[3].data = alignedPtr
+        rArr[3].type = LibMpvConst.MPV_RENDER_PARAM_SW_POINTER; rArr[3].data = null
         rArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; rArr[4].data = blockMem
         rArr[5].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; rArr[5].data = skipOffMem
         rArr[6].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; rArr[6].data = null
@@ -370,12 +386,9 @@ internal class LibMpvTileSession(
         sArr[1].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; sArr[1].data = blockMem
         sArr[2].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; sArr[2].data = null
 
-        val minUploadIntervalNanos = if (targetFps < 55) {
-            (1_000_000_000L / targetFps) - 4_000_000L
-        } else {
-            0L
-        }
-        var lastUploadedNanos = 0L
+        var minUploadIntervalNanos = computeMinUploadIntervalNanos(curTargetFps)
+        var lastUploadStartNanos = 0L
+        var wasSuspended = renderSuspended
         var diagStartNanos = System.nanoTime()
         var diagFrames = 0L
         var diagMaxGapMs = 0L
@@ -389,39 +402,107 @@ internal class LibMpvTileSession(
                 val flags = api.mpv_render_context_update(rctx)
                 if ((flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) == 0L) continue
 
-                // 媒体文件真正加载完成前的初始清屏回调为全黑帧，直接 SKIP 排空不提前点亮黑底
-                if (!gotFileLoaded.get()) {
+                // 媒体文件真正加载完成前的初始清屏回调为全黑帧，直接 SKIP 排空不提前点亮黑底；
+                // 隐藏保活期（单格聚焦时的其余格 / 切页热待机）同样 SKIP 排空，零光栅化开销且保持流同步
+                val suspendedNow = renderSuspended
+                if (!gotFileLoaded.get() || suspendedNow) {
                     api.mpv_render_context_render(rctx, skipParams)
                     api.mpv_render_context_report_swap(rctx)
+                    if (gotFileLoaded.get()) {
+                        lastActivityNanos.set(System.nanoTime())
+                        wasSuspended = true
+                    }
                     continue
                 }
 
-                val nowBeforeRender = System.nanoTime()
-                val shouldSkipBlit = minUploadIntervalNanos > 0L &&
-                    lastUploadedNanos > 0L &&
-                    (nowBeforeRender - lastUploadedNanos) < minUploadIntervalNanos
+                // 检测动态分辨率/帧率变更，零重连热切换离屏目标参数
+                val desired = targetRenderSpec
+                val wantW = (desired.width / 2 * 2).coerceAtLeast(2)
+                val wantH = (desired.height / 2 * 2).coerceAtLeast(2)
+                val wantFps = desired.fps.coerceIn(15, 60)
+                if (wantW != curWidth || wantH != curHeight || wantFps != curTargetFps) {
+                    if (wantW != curWidth || wantH != curHeight) {
+                        val newStride = align64(wantW * 4)
+                        val newBytes = newStride * wantH
+                        sizeMem.setInt(0, wantW)
+                        sizeMem.setInt(4, wantH)
+                        strideMem.setLong(0, newStride.toLong())
+                        imageInfo = ImageInfo(wantW, wantH, ColorType.RGB_888X, ColorAlphaType.OPAQUE)
+                        curWidth = wantW
+                        curHeight = wantH
+                        curStride = newStride
+                        curBufferBytes = newBytes
+                    }
+                    curTargetFps = wantFps
+                    minUploadIntervalNanos = computeMinUploadIntervalNanos(wantFps)
+                    lastUploadStartNanos = 0L
+                }
 
-                if (shouldSkipBlit) {
+                if (wasSuspended) {
+                    wasSuspended = false
+                    lastUploadStartNanos = 0L
+                    diagPrevNanos = 0L
+                }
+
+                // 必须以唤醒渲染前的时间戳 nowBeforeRender 同相位比对节流间隔：
+                // mpv_render_context_render(BLOCK_FOR_TARGET_TIME=1) 内部会阻塞等待目标 PTS，
+                // 若误用 afterRender 比对会减掉全部提前唤醒+渲染耗时，把 30fps 误砍成 15fps、60fps->30fps 误砍成 20fps。
+                val nowBeforeRender = System.nanoTime()
+                if (shouldSkipFrameForTargetFps(lastUploadStartNanos, nowBeforeRender, minUploadIntervalNanos)) {
                     api.mpv_render_context_render(rctx, skipParams)
                     api.mpv_render_context_report_swap(rctx)
                     lastActivityNanos.set(System.nanoTime())
                     continue
                 }
 
-                val rc = api.mpv_render_context_render(rctx, renderParams)
-                api.mpv_render_context_report_swap(rctx)
-                if (rc < 0 || stopRequested.get() || isDisposed()) continue
+                // 零拷贝直写 Skia 原生 SkData：消除 JNA Memory -> ByteArray -> SkData 双重整帧拷贝与巨型堆数组 GC 停顿
+                val rawData = runCatching { SkiaData.makeUninitialized(curBufferBytes + 64) }.getOrNull() ?: continue
+                var rc = -1
+                var frame: ManagedSkiaFrame? = null
+                try {
+                    val baseAddr = rawData.writableData()
+                    val alignedAddr = (baseAddr + 63L) and 63L.inv()
+                    val alignedOffset = (alignedAddr - baseAddr).toInt()
+                    rArr[3].data = Pointer(alignedAddr)
+                    rArr[3].writeField("data")
+                    try {
+                        rc = api.mpv_render_context_render(rctx, renderParams)
+                        api.mpv_render_context_report_swap(rctx)
+                    } finally {
+                        rArr[3].data = null
+                        rArr[3].writeField("data")
+                        Reference.reachabilityFence(rawData)
+                    }
+                    if (rc >= 0 && !stopRequested.get() && !isDisposed()) {
+                        val sliceData = if (alignedOffset == 0) {
+                            rawData
+                        } else {
+                            rawData.makeSubset(alignedOffset, curBufferBytes)
+                        }
+                        try {
+                            val img = runCatching { SkiaImage.makeRaster(imageInfo, sliceData, curStride) }.getOrNull()
+                            if (img != null) {
+                                frame = ManagedSkiaFrame(img)
+                            }
+                        } finally {
+                            if (sliceData !== rawData) sliceData.close()
+                        }
+                    }
+                } finally {
+                    rawData.close()
+                }
+
+                if (rc < 0 || stopRequested.get() || isDisposed()) {
+                    frame?.release()
+                    continue
+                }
 
                 val afterRender = System.nanoTime()
-                lastUploadedNanos = afterRender
+                lastUploadStartNanos = nowBeforeRender
                 lastActivityNanos.set(afterRender)
+                val readyFrame = frame ?: continue
 
-                alignedPtr.read(0L, stagingBytes, 0, bufferBytes)
-                val frame = runCatching {
-                    ManagedSkiaFrame(SkiaImage.makeRaster(imageInfo, stagingBytes, stride))
-                }.getOrNull() ?: continue
-
-                onFrame(frame)
+                onFrame(readyFrame)
                 if (gotVideoFrame.compareAndSet(false, true)) {
                     enteredAudioOnly.set(false)
                     diagStartNanos = afterRender
@@ -444,11 +525,11 @@ internal class LibMpvTileSession(
                             String.format(
                                 Locale.ROOT,
                                 "监控室格 #%d（%s）遥测：engine=libmpv target=%dx%d@%d actualFps=%.1f maxGap=%dms relay=%s",
-                                slotIndex,
+                                currentSlotIndex,
                                 label,
-                                width,
-                                height,
-                                targetFps,
+                                curWidth,
+                                curHeight,
+                                curTargetFps,
                                 actualFps,
                                 diagMaxGapMs,
                                 isLocalRelay,
@@ -462,14 +543,12 @@ internal class LibMpvTileSession(
             }
         } catch (t: Throwable) {
             if (!stopRequested.get()) {
-                AppLog.w(TAG, "监控室格 #$slotIndex（$label）libmpv 渲染线程异常：${t.message}")
+                AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）libmpv 渲染线程异常：${t.message}")
             }
         } finally {
             runCatching { api.mpv_render_context_set_update_callback(rctx, null, null) }
             runCatching { api.mpv_render_context_free(rctx) }
             Reference.reachabilityFence(updateCallback)
-            Reference.reachabilityFence(pixRaw)
-            Reference.reachabilityFence(alignedPtr)
             Reference.reachabilityFence(sizeMem)
             Reference.reachabilityFence(fmtMem)
             Reference.reachabilityFence(strideMem)
@@ -508,7 +587,7 @@ internal class LibMpvTileSession(
                         }
                         if (reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
                             val errCode = endData?.getInt(4) ?: 0
-                            AppLog.w(TAG, "监控室格 #$slotIndex（$label）libmpv 播放结束（error=${errorText(errCode)}）")
+                            AppLog.w(TAG, "监控室格 #$currentSlotIndex（$label）libmpv 播放结束（error=${errorText(errCode)}）")
                         }
                         endFileReached.set(true)
                         renderWake.release()
@@ -533,6 +612,7 @@ internal class LibMpvTileSession(
             opt("vo", "libmpv")
             opt("hwdec", "d3d11va-copy,auto-copy")
             opt("sws-scaler", "fast-bilinear")
+            opt("zimg-fast", "yes")
             opt("panscan", if (scaleMode == MultiViewScaleMode.COVER) "1.0" else "0.0")
         }
 
@@ -642,5 +722,29 @@ internal class LibMpvTileSession(
 
         internal fun sanitizeHeaderPart(raw: String): String =
             raw.replace("\r", "").replace("\n", "").trim()
+
+        /**
+         * 计算目标帧率对应的最小唤醒上传间隔：
+         * - >=55fps 全量放行；
+         * - 20~54fps 取目标周期 72%（30fps -> 24ms），既为 30fps 流留出 9.3ms 抖动余量绝不误丢帧，
+         *   又能精准隔帧过滤 60fps 流的 16.67ms 中间帧；
+         * - <20fps 取 80%（15fps -> 53.3ms），精准过滤 60fps 的 50ms 帧。
+         */
+        internal fun computeMinUploadIntervalNanos(targetFps: Int): Long {
+            val fps = targetFps.coerceIn(15, 60)
+            if (fps >= 55) return 0L
+            val period = 1_000_000_000L / fps
+            val ratioPct = if (fps >= 20) 72L else 80L
+            return (period * ratioPct) / 100L
+        }
+
+        internal fun shouldSkipFrameForTargetFps(
+            lastUploadStartNanos: Long,
+            nowBeforeRenderNanos: Long,
+            minUploadIntervalNanos: Long,
+        ): Boolean =
+            minUploadIntervalNanos > 0L &&
+                lastUploadStartNanos != 0L &&
+                (nowBeforeRenderNanos - lastUploadStartNanos) in 0 until minUploadIntervalNanos
     }
 }

@@ -137,9 +137,9 @@ class MultiViewLayoutUiTest {
             }
         }
 
-        // 顶部 56dp 栏 + 0.7dp 分割线 + 6dp 内边距 → 画布高度约 700 - 57 - 12 = 631px，宽度 1000 - 12 = 988px
+        // 顶部 38dp 专属标题拖动栏 + 0.7dp 分割线 + 40dp 独立功能条 + 0.7dp 分割线 + 6dp 内边距 → 画布高度约 700 - 79.4 - 12 = 608.6px，宽度 1000 - 12 = 988px
         val expectedCanvasW = sceneW - 12f
-        val expectedCanvasH = sceneH - 56.7f - 12f
+        val expectedCanvasH = sceneH - 79.4f - 12f
         val gap = 5f
 
         // 1) SINGLE: 单格铺满 100% 画布
@@ -237,8 +237,8 @@ class MultiViewLayoutUiTest {
             onClose = { closed++ },
         )
 
-        // 1) 最小主窗宽 980dp - 196dp 侧栏 = 784dp 内容宽：验证左侧全部次级控制键切换为紧凑图标键（零裁切、零消失）、
-        //    左右控制区之间留出充足顶栏拖拽空白区，且右侧 - / □ / × 及全部控制键均在可视边界内零裁切
+        // 1) 最小主窗宽 980dp - 196dp 侧栏 = 784dp 内容宽：验证顶部 38dp 专属标题拖动条拥有超宽空白拖动区，
+        //    下方 40dp 独立功能栏全部次级控制键自动切换为紧凑图标键（零裁切、零消失），且所有窗控键无裁切
         MultiViewController.resetForTest()
         MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
         SwingUtilities.invokeAndWait {
@@ -250,6 +250,7 @@ class MultiViewLayoutUiTest {
                 }
             }.use { scene ->
                 scene.render()
+                val titleNode = scene.nodeByText("多画面监控室")
                 val sceneNode = scene.nodeByDescription("场景")
                 val qualityNode = scene.nodeByDescription("画质档位")
                 val scaleNode = scene.nodeByDescription("完整适应")
@@ -266,6 +267,7 @@ class MultiViewLayoutUiTest {
                 val drawerNode = scene.nodeByDescription("在播主播列表")
                 val popoutNode = scene.nodeByDescription("在独立窗口中打开")
 
+                assertNotNull("Dedicated top drag bar must show 多画面监控室 title", titleNode)
                 assertNotNull("Compact scene button must be visible at 784dp", sceneNode)
                 assertNotNull("Compact quality button must be visible at 784dp", qualityNode)
                 assertNotNull("Compact scale button must be visible at 784dp", scaleNode)
@@ -282,7 +284,16 @@ class MultiViewLayoutUiTest {
                 assertNotNull("Drawer button must be present", drawerNode)
                 assertNotNull("Popout button must be present", popoutNode)
 
-                val soloLeft = soloNode!!.boundsInRoot.left
+                // 专属 38dp 标题拖动条中，左侧标题与右侧独立窗/窗控按钮之间留出超宽空白（>= 450px）
+                val titleDragGap = popoutNode!!.boundsInRoot.left - titleNode!!.boundsInRoot.right
+                assertTrue(
+                    "Expected wide unobstructed drag span (>= 450px) on title bar at 784dp, got $titleDragGap",
+                    titleDragGap >= 450f,
+                )
+                assertTrue("Title drag bar must sit strictly above controls bar", titleNode.boundsInRoot.bottom <= 39f)
+                assertTrue("Controls bar must sit strictly below title drag bar", soloNode!!.boundsInRoot.top >= 38f)
+
+                val soloLeft = soloNode.boundsInRoot.left
                 for ((name, node) in listOf(
                     "scene" to sceneNode!!,
                     "quality" to qualityNode!!,
@@ -300,17 +311,11 @@ class MultiViewLayoutUiTest {
                     )
                 }
 
-                val dragGap = soloLeft - autoFillNode!!.boundsInRoot.right
-                assertTrue(
-                    "Expected generous empty draggable top-bar gap (>= 48px) at 784dp, got $dragGap",
-                    dragGap >= 48f,
-                )
-
                 for ((name, node) in listOf(
                     "mute" to muteNode!!,
                     "clear" to clearNode!!,
                     "drawer" to drawerNode!!,
-                    "popout" to popoutNode!!,
+                    "popout" to popoutNode,
                     "minimize" to minNode!!,
                     "maximize" to maxNode!!,
                     "close" to closeNode!!,
@@ -322,7 +327,7 @@ class MultiViewLayoutUiTest {
                 }
                 assertTrue(
                     "Popout icon must sit strictly to the left of minimize caption button",
-                    popoutNode!!.boundsInRoot.right < minNode!!.boundsInRoot.left,
+                    popoutNode.boundsInRoot.right < minNode!!.boundsInRoot.left,
                 )
 
                 assertTrue(minNode.config.getOrNull(SemanticsActions.OnClick)?.action?.invoke() == true)
@@ -333,6 +338,35 @@ class MultiViewLayoutUiTest {
         assertEquals(1, minimized)
         assertEquals(1, toggledMax)
         assertEquals(1, closed)
+
+        // 1a) 默认主窗宽 1160dp - 196dp 侧栏 = 963dp 内容宽：验证全文字功能胶囊全部展开且零裁切，顶部拖动条空白 >= 620px
+        MultiViewController.resetForTest()
+        MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_FIVE)
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(963, 720), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    CompositionLocalProvider(LocalWindowChromeActions provides chrome) {
+                        MultiViewScreen(isPopoutWindow = false, hostVisible = false)
+                    }
+                }
+            }.use { scene ->
+                scene.render()
+                val titleNode = scene.nodeByText("多画面监控室")!!
+                val popoutNode = scene.nodeByDescription("在独立窗口中打开")!!
+                val cutChip = scene.nodeByText("切台")
+                val autoChip = scene.nodeByText("自动")
+                val soloChip = scene.nodeByText("单路发声")
+                assertNotNull("Default 1160dp window must display full text 切台 chip", cutChip)
+                assertNotNull("Default 1160dp window must display full text 自动 chip", autoChip)
+                assertNotNull("Default 1160dp window must display 单路发声 chip", soloChip)
+                assertTrue(
+                    "Full text controls bar must not clip into solo chip at 963dp",
+                    autoChip!!.boundsInRoot.right < soloChip!!.boundsInRoot.left,
+                )
+                val titleGap = popoutNode.boundsInRoot.left - titleNode.boundsInRoot.right
+                assertTrue("Title drag bar must have >= 620px blank span at default 1160dp window, got $titleGap", titleGap >= 620f)
+            }
+        }
 
         // 1c) 单画面布局（SINGLE）无副格，即使开启导播切台也不应显示「切台」按钮与 PGM 角标
         MultiViewController.resetForTest()
@@ -438,10 +472,9 @@ class MultiViewLayoutUiTest {
                     }
                 }.use { scene ->
                     scene.render()
-                    val muteNode = scene.nodeByDescription("全局静音")!!
-                    // 找到右侧音频控制群左侧一段空白拖拽区域（约在 solo chip 左侧的空档处）
-                    val blankX = (muteNode.boundsInRoot.left - 110f).coerceIn(580f, 700f)
-                    val blankY = 28f
+                    // 双击 38dp 专属标题拖动条正中央的宽阔空白区（y=19）触发最大化
+                    val blankX = 500f
+                    val blankY = 19f
                     scene.pointerDown(Offset(blankX, blankY))
                     scene.pointerUp(Offset(blankX, blankY))
                     Thread.sleep(60)
@@ -452,7 +485,7 @@ class MultiViewLayoutUiTest {
             }
             assertEquals("Double-clicking blank MultiView top bar area at 1004dp must toggle maximize", 1, toggledMax)
 
-            // 最小主窗宽（784dp 内容宽）下左右控制区之间同样存在真实可双击最大化的空白拖拽区
+            // 最小主窗宽（784dp 内容宽）下专属标题拖动条正中央同样存在大面积空白区并支持双击最大化
             SwingUtilities.invokeAndWait {
                 TypographyScene(IntSize(784, 640), 1f) {
                     LiveRecDesktopTheme(isDark = true) {
@@ -465,10 +498,8 @@ class MultiViewLayoutUiTest {
                     }
                 }.use { scene ->
                     scene.render()
-                    val autoFillNode = scene.nodeByDescription("自动补入")!!
-                    val soloNode = scene.nodeByText("单路发声")!!
-                    val blankX = (autoFillNode.boundsInRoot.right + soloNode.boundsInRoot.left) / 2f
-                    val blankY = 28f
+                    val blankX = 390f
+                    val blankY = 19f
                     scene.pointerDown(Offset(blankX, blankY))
                     scene.pointerUp(Offset(blankX, blankY))
                     Thread.sleep(60)

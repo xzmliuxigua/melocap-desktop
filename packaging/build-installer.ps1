@@ -336,6 +336,8 @@ try {
         "--input", $InputDir, "--main-jar", $JarName, "--main-class", "com.liverec.desktop.MainKt"
         "--runtime-image", $RuntimeDir, "--icon", $WorkIcon
         "--java-options", "-Dfile.encoding=UTF-8"
+        "--java-options", "-XX:+UseZGC"
+        "--java-options", "-XX:+ZGenerational"
         "--java-options", "-Dcompose.application.configure.swing.globals=true"
         "--dest", $AppImageRoot
     )
