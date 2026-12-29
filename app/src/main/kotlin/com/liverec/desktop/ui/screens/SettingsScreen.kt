@@ -177,6 +177,7 @@ fun SettingsScreen(
     configFlow: StateFlow<MonitorConfig>? = null,
     streamersFlow: StateFlow<List<Streamer>>? = null,
     initialTab: SettingsTab = SettingsTab.RECORDING,
+    initialTabNonce: Int = 0,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
     onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
@@ -185,7 +186,10 @@ fun SettingsScreen(
     val config by (configFlow ?: MonitorHost.config).collectAsState()
     val credentialRevision by Credentials.revision.collectAsState()
 
-    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var selectedTab by remember { mutableStateOf(initialTab) }
+    LaunchedEffect(initialTab, initialTabNonce) {
+        selectedTab = initialTab
+    }
 
     var showReplayGuideDialog by remember { mutableStateOf(false) }
 
@@ -233,6 +237,12 @@ fun SettingsScreen(
         { message: String ->
             failureMessage = null
             snackbarMessage = message
+        }
+    }
+    val onSubtitleRouteChange = remember(coroutineScope, rightScrollState) {
+        { _: com.liverec.desktop.ui.components.SubtitleSettingsRoute ->
+            coroutineScope.launch { rightScrollState.scrollTo(0) }
+            Unit
         }
     }
     val onConsumedScrollToReplayCleanup = remember { { pendingScrollToReplayCleanup = false } }
@@ -324,6 +334,7 @@ fun SettingsScreen(
                 onSnackbar = onSnackbar,
                 onError = showFailure,
                 onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
+                onSubtitleRouteChange = onSubtitleRouteChange,
                 onCheckUpdate = onCheckUpdate,
             )
         }
@@ -377,6 +388,7 @@ private fun SettingsScreenBody(
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
     onConsumedScrollToReplayCleanup: () -> Unit,
+    onSubtitleRouteChange: (com.liverec.desktop.ui.components.SubtitleSettingsRoute) -> Unit,
     onCheckUpdate: () -> Unit,
 ) {
     val scrollBarPadding = if (compactSettings) 20.dp else 28.dp
@@ -527,7 +539,10 @@ private fun SettingsScreenBody(
                                 )
                             }
                             SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
-                            SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(config)
+                            SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(
+                                config = config,
+                                onRouteChange = onSubtitleRouteChange,
+                            )
                             SettingsTab.AI -> com.liverec.desktop.ui.components.AiModelSettings()
                             SettingsTab.STORAGE -> StorageSettingsTab(
                                 config = config,

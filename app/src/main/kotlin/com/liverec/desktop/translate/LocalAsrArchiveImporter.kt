@@ -7,6 +7,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 
@@ -42,36 +44,45 @@ object LocalAsrArchiveImporter {
         }
         val archiveName = archiveFile.name
         val lower = archiveName.lowercase()
-        if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".bz2")) {
-            val dstDir = File(rootDir, "models/asr/$targetModelId")
-            return@withContext ModelImportResult.Failure(
-                "检测到 .bz2 归档（$archiveName）。零依赖内置解压暂不支持 bzip2，" +
-                    "请先用系统解压后重新打包为 .zip 或使用「导入模型目录」拷贝至：\n${dstDir.absolutePath}",
-            )
-        }
-
         val cacheRoot = BuiltInSubtitleRuntime.cacheDir(rootDir).apply { mkdirs() }
         val staging = File(cacheRoot, "asr_import_staging_${System.currentTimeMillis()}")
         try {
             onProgress("正在读取压缩包：$archiveName")
-            val fileCount = archiveFile.inputStream().use { stream ->
-                unpackStream(stream, archiveName, staging, onProgress)
+            val fileCount = if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) {
+                onProgress("正在调用系统 tar 解压 .tar.bz2 归档…")
+                unpackTarBz2WithSystemTar(archiveFile, staging) ?: run {
+                    val dstDir = File(rootDir, "models/asr/$targetModelId")
+                    return@withContext ModelImportResult.Failure(
+                        "检测到 .tar.bz2 归档（$archiveName），当前系统未能自动解压 bzip2。" +
+                            "请先手工解压后使用「导入模型目录」导入至：\n${dstDir.absolutePath}",
+                    )
+                }
+            } else if (lower.endsWith(".bz2")) {
+                val dstDir = File(rootDir, "models/asr/$targetModelId")
+                return@withContext ModelImportResult.Failure(
+                    "检测到单文件 .bz2 归档（$archiveName），请先解压后再使用「导入模型目录」导入至：\n${dstDir.absolutePath}",
+                )
+            } else {
+                archiveFile.inputStream().use { stream ->
+                    unpackStream(stream, archiveName, staging, onProgress)
+                }
             }
             if (fileCount <= 0) {
                 return@withContext ModelImportResult.Failure("压缩包为空或未找到有效模型文件")
             }
 
-            val detected = findDetectedDir(staging)
-                ?: return@withContext ModelImportResult.Failure(
-                    "压缩包内未检测到完整的 ONNX+tokens 模型包或 Whisper .bin/.gguf 权重",
-                )
+            val preset = LocalAsrModelCatalog.getPresetById(rootDir, targetModelId)
+            val detected = findDetectedDir(
+                root = staging,
+                nameHints = listOf(archiveName),
+                preferredArch = preset.architecture,
+            ) ?: return@withContext ModelImportResult.Failure(diagnoseUnsupportedStaging(staging))
 
             val (arch, _) = detected.second
-            val preset = LocalAsrModelCatalog.getPresetById(rootDir, targetModelId)
-            val finalId = if (preset.architecture == arch || targetModelId.startsWith("custom-")) {
-                targetModelId
-            } else {
-                "custom-${arch.name.lowercase()}-${System.currentTimeMillis() % 10000}"
+            val finalId = when {
+                preset.architecture == arch || targetModelId.startsWith("custom-") -> targetModelId
+                else -> LocalAsrModelCatalog.findMatchingPreset(archiveName, arch)?.id
+                    ?: "custom-${arch.name.lowercase()}-${System.currentTimeMillis() % 10000}"
             }
 
             val finalDir = File(rootDir, "models/asr/$finalId")
@@ -79,19 +90,14 @@ object LocalAsrArchiveImporter {
             finalDir.mkdirs()
             val totalBytes = copyDirectoryContents(detected.first, finalDir)
 
-            if (finalId != targetModelId) {
-                val customName = archiveName
-                    .removeSuffix(".tar.gz")
-                    .removeSuffix(".tgz")
-                    .removeSuffix(".tar")
-                    .removeSuffix(".zip")
-                    .take(28)
+            if (finalId.startsWith("custom-") && LocalAsrModelCatalog.getCustomPresets(rootDir).none { it.id == finalId }) {
+                val customName = LocalAsrModelCatalog.cleanCustomDisplayName(archiveName)
                 LocalAsrModelCatalog.registerCustomModel(
                     rootDir,
                     LocalAsrModelPreset(
                         id = finalId,
                         name = "$customName (${arch.name})",
-                        shortName = customName.take(12),
+                        shortName = customName.take(16),
                         badgeText = "CUS",
                         brandColorLong = 0xFF6366F1,
                         badge = "自主导入",
@@ -118,6 +124,130 @@ object LocalAsrArchiveImporter {
             ModelImportResult.Failure("导入失败：${e.message ?: e.javaClass.simpleName}")
         } finally {
             staging.deleteRecursively()
+        }
+    }
+
+    private val WINDOWS_DRIVE_PREFIX_REGEX = Regex("""^[A-Za-z]:""")
+
+    private fun runTarCommand(args: List<String>, timeoutSeconds: Long): Pair<Int, String>? {
+        val proc = runCatching {
+            ProcessBuilder(args)
+                .redirectErrorStream(true)
+                .start()
+        }.getOrNull() ?: return null
+
+        val outBuf = StringBuilder()
+        val readerThread = Thread {
+            runCatching {
+                proc.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                    val chunk = CharArray(4096)
+                    while (true) {
+                        val n = reader.read(chunk)
+                        if (n <= 0) break
+                        if (outBuf.length < 2 * 1024 * 1024) {
+                            outBuf.append(chunk, 0, n)
+                        }
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val finished = runCatching { proc.waitFor(timeoutSeconds, TimeUnit.SECONDS) }.getOrDefault(false)
+        if (!finished) {
+            runCatching { proc.destroyForcibly() }
+            runCatching { readerThread.join(2000) }
+            return null
+        }
+        runCatching { readerThread.join(5000) }
+        return proc.exitValue() to outBuf.toString()
+    }
+
+    internal fun unpackTarBz2WithSystemTar(archiveFile: File, outputDir: File): Int? {
+        outputDir.mkdirs()
+        val canonicalOut = outputDir.canonicalFile
+
+        // 1. 提取前先列出详细条目元数据，拒绝任何符号链接、硬链接或特殊设备文件（防链接穿透写入外部路径）
+        val (verbCode, verbOut) = runTarCommand(listOf("tar", "-tvjf", archiveFile.absolutePath), 60) ?: return null
+        if (verbCode != 0) {
+            AppLog.w(TAG, "系统 tar 检查 .tar.bz2 条目类型失败 (code=$verbCode): ${verbOut.take(200)}")
+            return null
+        }
+        val verbLines = verbOut.lineSequence().map { it.trimEnd() }.filter { it.isNotBlank() }.toList()
+        if (verbLines.isEmpty()) return 0
+        for (line in verbLines) {
+            val modeChar = line.firstOrNull() ?: continue
+            if (modeChar != '-' && modeChar != 'd') {
+                AppLog.w(TAG, "拒绝解压含非普通文件/目录条目的 .tar.bz2 归档：$line")
+                return null
+            }
+        }
+
+        // 2. 提取前检查全部条目路径，杜绝绝对路径、盘符前缀与 .. 路径逃逸
+        val (listCode, listOut) = runTarCommand(listOf("tar", "-tjf", archiveFile.absolutePath), 60) ?: return null
+        if (listCode != 0) {
+            AppLog.w(TAG, "系统 tar 列出 .tar.bz2 路径失败 (code=$listCode): ${listOut.take(200)}")
+            return null
+        }
+        for (rawEntry in listOut.lineSequence()) {
+            val entry = rawEntry.trim()
+            if (entry.isEmpty()) continue
+            if (entry.startsWith("/") || entry.startsWith("\\") || WINDOWS_DRIVE_PREFIX_REGEX.containsMatchIn(entry)) {
+                AppLog.w(TAG, "拒绝含绝对路径的 .tar.bz2 条目：$entry")
+                return null
+            }
+            val segments = entry.split('/', '\\')
+            if (segments.any { it == ".." }) {
+                AppLog.w(TAG, "拒绝含越界路径的 .tar.bz2 条目：$entry")
+                return null
+            }
+            val targetCanon = runCatching { File(canonicalOut, entry).canonicalFile }.getOrNull()
+            if (targetCanon == null || (targetCanon != canonicalOut && !isSafeChild(canonicalOut, targetCanon))) {
+                AppLog.w(TAG, "拒绝越界目标路径：$entry")
+                return null
+            }
+        }
+
+        // 3. 所有条目均已验证安全，再并发消费输出执行解压
+        val (extCode, extOut) = runTarCommand(
+            listOf("tar", "-xjf", archiveFile.absolutePath, "-C", canonicalOut.absolutePath),
+            180,
+        ) ?: return null
+        if (extCode != 0) {
+            AppLog.w(TAG, "系统 tar 解压 .tar.bz2 失败 (code=$extCode): ${extOut.take(200)}")
+            return null
+        }
+
+        var count = 0
+        canonicalOut.walkTopDown().forEach { entry ->
+            if (entry == canonicalOut) return@forEach
+            if (Files.isSymbolicLink(entry.toPath())) {
+                entry.delete()
+                return@forEach
+            }
+            val canon = runCatching { entry.canonicalFile }.getOrNull()
+            if (canon == null || !isSafeChild(canonicalOut, canon)) {
+                entry.deleteRecursively()
+                return@forEach
+            }
+            if (entry.isFile) count++
+        }
+        return count
+    }
+
+    private fun diagnoseUnsupportedStaging(staging: File): String {
+        val allFiles = staging.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
+        return when {
+            allFiles.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) } ->
+                "检测到流式 Transducer / Zipformer 模型（含 joiner.onnx），当前双端暂不支持该架构，请导入 01～08 离线 ONNX 模型包。"
+            allFiles.any { it.extension.equals("safetensors", ignoreCase = true) } ->
+                "检测到原始 PyTorch 权重（.safetensors），离线引擎仅支持导出后的 ONNX 模型包（如网盘 01～08）。"
+            allFiles.any { it.extension.equals("nemo", ignoreCase = true) } ->
+                "检测到 NVIDIA NeMo 格式权重（.nemo），离线引擎无法直接加载，请导入网盘 01～08 ONNX 模型包。"
+            else ->
+                "压缩包内未检测到完整的 ONNX+tokens 模型包或 Whisper .bin/.gguf 权重（建议使用网盘 01～08 离线模型包）。"
         }
     }
 
@@ -229,10 +359,14 @@ object LocalAsrArchiveImporter {
         return count
     }
 
-    private fun findDetectedDir(root: File): Pair<File, Pair<LocalAsrArch, Map<String, File>>>? {
-        LocalAsrModelCatalog.detectArchitecture(root)?.let { return root to it }
-        root.walkTopDown().maxDepth(3).filter { it.isDirectory }.forEach { dir ->
-            LocalAsrModelCatalog.detectArchitecture(dir)?.let { return dir to it }
+    private fun findDetectedDir(
+        root: File,
+        nameHints: List<String> = emptyList(),
+        preferredArch: LocalAsrArch? = null,
+    ): Pair<File, Pair<LocalAsrArch, Map<String, File>>>? {
+        LocalAsrModelCatalog.detectArchitecture(root, nameHints = nameHints, preferredArch = preferredArch)?.let { return root to it }
+        root.walkTopDown().maxDepth(3).filter { it.isDirectory && it != root }.forEach { dir ->
+            LocalAsrModelCatalog.detectArchitecture(dir, nameHints = nameHints, preferredArch = preferredArch)?.let { return dir to it }
         }
         return null
     }

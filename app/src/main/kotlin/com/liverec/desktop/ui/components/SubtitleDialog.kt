@@ -27,8 +27,15 @@ import javax.swing.filechooser.FileNameExtensionFilter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, onChanged: () -> Unit = {}) {
+fun SubtitleDialog(
+    files: List<File>,
+    sessionDir: File?,
+    onDismiss: () -> Unit,
+    onChanged: () -> Unit = {},
+    onOpenSubtitleSettings: (() -> Unit)? = null,
+) {
     val config by MonitorHost.config.collectAsState()
+    val keyRevision by SubtitleKeys.revision.collectAsState()
     val language = LocalAppLanguage.current
     val videoFile = remember(files, sessionDir) { standaloneSubtitleTarget(sessionDir, files) }
     val targetSession = sessionDir.takeIf { videoFile == null }
@@ -40,7 +47,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
     var message by remember { mutableStateOf("") }
     var inspectTick by remember { mutableIntStateOf(0) }
     var inspecting by remember { mutableStateOf(true) }
-    var importingRuntime by remember { mutableStateOf(false) }
+    var importingAsset by remember { mutableStateOf(false) }
     var engineState by remember {
         mutableStateOf(
             BuiltInSubtitleState(
@@ -60,6 +67,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
         config.subtitleAllowNetwork,
         config.ffmpegPath,
         config.subtitleModel,
+        keyRevision,
         inspectTick,
     ) {
         inspecting = true
@@ -84,6 +92,11 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
         }
     }
     val completedState = state?.takeIf { !it.busy }
+    val authFailedAtRevision = remember(state) { if (isSubtitleAuthFailure(state)) keyRevision else null }
+    val activeAuthFailed = authFailedAtRevision != null &&
+        keyRevision == authFailedAtRevision &&
+        engineState.engineMode == "cloud" &&
+        engineState.ready
     LaunchedEffect(completedState, taskKey) {
         if (dir != null) {
             count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
@@ -91,37 +104,218 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
         }
     }
 
+    SubtitleDialogContent(
+        subtitleTitle = videoFile?.name ?: targetSession?.name,
+        config = config,
+        engineState = engineState,
+        inspecting = inspecting,
+        importingAsset = importingAsset,
+        taskState = state,
+        authFailedOverride = activeAuthFailed,
+        cueCount = count,
+        busy = busy,
+        launching = launching,
+        canGenerate = taskKey != null && files.isNotEmpty(),
+        canImportSrt = dir != null,
+        message = message,
+        onDismiss = onDismiss,
+        onGenerate = {
+            scope.launch {
+                launching = true
+                message = I18nCatalog.tr(language, "准备中…")
+                try {
+                    val started = if (videoFile != null) {
+                        SubtitleService.generateForFile(videoFile, config)
+                    } else {
+                        SubtitleService.generate(checkNotNull(targetSession), files, config)
+                    }
+                    message = if (started) "" else I18nCatalog.tr(language, "未能入队：文件正在使用或字幕队列已满")
+                    busy = SubtitleService.isBusyKey(taskKey!!)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = e.message ?: I18nCatalog.tr(language, "启动失败")
+                } finally {
+                    launching = false
+                }
+            }
+        },
+        onCancelTask = {
+            if (taskKey != null) {
+                SubtitleService.cancelKey(taskKey)
+                message = I18nCatalog.tr(language, "正在取消")
+            }
+        },
+        onImportSrt = {
+            val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "SRT 字幕"), "srt") }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                val file = chooser.selectedFile
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            SubtitleService.importSrt(dir!!, file.readText(Charsets.UTF_8), videoFile)
+                        }
+                        count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
+                        message = I18nCatalog.format(language, "已导入 {0} 句", count)
+                        onChanged()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        message = e.message ?: I18nCatalog.tr(language, "导入失败")
+                    }
+                }
+            }
+        },
+        onImportRuntime = {
+            val chooser = JFileChooser().apply {
+                dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)")
+                fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
+                fileFilter = FileNameExtensionFilter(
+                    I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
+                    "exe", "zip", "gz", "tgz", "tar", "bz2",
+                )
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                val chosen = chooser.selectedFile ?: return@SubtitleDialogContent
+                scope.launch {
+                    importingAsset = true
+                    try {
+                        val imported = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
+                        inspectTick++
+                        message = I18nCatalog.format(language, "已导入离线引擎：{0}", imported.name)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        message = I18nCatalog.format(language, "导入失败：{0}", e.message ?: I18nCatalog.tr(language, "未知错误"))
+                    } finally {
+                        importingAsset = false
+                    }
+                }
+            }
+        },
+        onImportModelArchive = {
+            val chooser = JFileChooser().apply {
+                dialogTitle = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)")
+                fileSelectionMode = JFileChooser.FILES_ONLY
+                fileFilter = FileNameExtensionFilter(
+                    I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
+                    "zip", "gz", "tgz", "tar", "bz2",
+                )
+            }
+            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
+                val chosen = chooser.selectedFile ?: return@SubtitleDialogContent
+                scope.launch {
+                    importingAsset = true
+                    message = I18nCatalog.tr(language, "正在解压导入模型压缩包…")
+                    try {
+                        val targetId = config.subtitleModel.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID }
+                        val res = LocalAsrArchiveImporter.importFromArchive(
+                            archiveFile = chosen,
+                            rootDir = BuiltInSubtitleRuntime.root(),
+                            targetModelId = targetId,
+                            onProgress = { msg -> message = I18nCatalog.tr(language, msg) },
+                        )
+                        when (res) {
+                            is ModelImportResult.Success -> {
+                                MonitorHost.store.updateConfig { cur ->
+                                    syncLegacySubtitleFields(
+                                        cur.copy(subtitleModel = cur.subtitleModel.copy(asrLocalModelId = res.modelId)),
+                                    )
+                                }
+                                inspectTick++
+                                message = I18nCatalog.format(language, "已导入模型：{0}", I18nCatalog.tr(language, res.modelName))
+                            }
+                            is ModelImportResult.Failure -> {
+                                message = I18nCatalog.format(language, "导入失败：{0}", I18nCatalog.tr(language, res.reason))
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } finally {
+                        importingAsset = false
+                    }
+                }
+            }
+        },
+        onOpenRuntimeDir = {
+            scope.launch(Dispatchers.IO) {
+                DesktopUtils.openDirectory(BuiltInSubtitleRuntime.runtimeDir(), createIfMissing = true)
+            }
+        },
+        onEnableNetwork = {
+            MonitorHost.store.updateConfig { cur -> cur.copy(subtitleAllowNetwork = true) }
+            inspectTick++
+        },
+        onEnableModule = {
+            MonitorHost.store.updateConfig { cur -> cur.copy(subtitleModuleEnabled = true) }
+            inspectTick++
+        },
+        onRefreshInspect = { inspectTick++ },
+        onOpenSubtitleSettings = onOpenSubtitleSettings?.let { open ->
+            {
+                onDismiss()
+                open()
+            }
+        },
+    )
+}
+
+internal fun isSubtitleAuthFailure(taskState: SubtitleTaskState?): Boolean {
+    if (taskState == null || taskState.phase != "失败") return false
+    val msg = taskState.message
+    return msg.contains("HTTP 401") ||
+        msg.contains("HTTP 403") ||
+        msg.contains("Token is invalid", ignoreCase = true) ||
+        msg.contains("invalid api key", ignoreCase = true) ||
+        msg.contains("Unauthorized", ignoreCase = true)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SubtitleDialogContent(
+    subtitleTitle: String?,
+    config: com.liverec.desktop.data.MonitorConfig,
+    engineState: BuiltInSubtitleState,
+    inspecting: Boolean,
+    importingAsset: Boolean,
+    taskState: SubtitleTaskState?,
+    authFailedOverride: Boolean? = null,
+    cueCount: Int,
+    busy: Boolean,
+    launching: Boolean,
+    canGenerate: Boolean,
+    canImportSrt: Boolean,
+    message: String,
+    onDismiss: () -> Unit,
+    onGenerate: () -> Unit,
+    onCancelTask: () -> Unit,
+    onImportSrt: () -> Unit,
+    onImportRuntime: () -> Unit,
+    onImportModelArchive: () -> Unit,
+    onOpenRuntimeDir: () -> Unit,
+    onEnableNetwork: () -> Unit,
+    onEnableModule: () -> Unit,
+    onRefreshInspect: () -> Unit,
+    onOpenSubtitleSettings: (() -> Unit)? = null,
+) {
+    val language = LocalAppLanguage.current
+    val authFailed = authFailedOverride ?: (
+        isSubtitleAuthFailure(taskState) &&
+            engineState.engineMode == "cloud" &&
+            engineState.ready
+        )
+
     DesktopModalDialog(
         onDismissRequest = onDismiss,
         title = tr("语音字幕"),
-        subtitle = videoFile?.name ?: targetSession?.name,
-        width = 480.dp,
+        subtitle = subtitleTitle,
+        width = 500.dp,
         confirmButton = {
             DesktopPrimaryButton(
-                enabled = taskKey != null && !busy && !launching && !inspecting && !importingRuntime && files.isNotEmpty() && engineState.ready,
-                onClick = {
-                    scope.launch {
-                        launching = true
-                        message = I18nCatalog.tr(language, "准备中…")
-                        try {
-                            val started = if (videoFile != null) {
-                                SubtitleService.generateForFile(videoFile, config)
-                            } else {
-                                SubtitleService.generate(checkNotNull(targetSession), files, config)
-                            }
-                            message = if (started) "" else I18nCatalog.tr(language, "未能入队：文件正在使用或字幕队列已满")
-                            busy = SubtitleService.isBusyKey(taskKey!!)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            message = e.message ?: I18nCatalog.tr(language, "启动失败")
-                        } finally {
-                            launching = false
-                        }
-                    }
-                },
+                enabled = canGenerate && !busy && !launching && !inspecting && !importingAsset && engineState.ready,
+                onClick = onGenerate,
             ) {
-                Text(if (count > 0) tr("重新生成") else tr("生成字幕"))
+                Text(if (cueCount > 0) tr("重新生成") else tr("生成字幕"))
             }
         },
         dismissButton = {
@@ -129,38 +323,15 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
         },
         extraFooterStart = {
             DesktopSecondaryButton(
-                enabled = dir != null && !busy && !launching,
-                onClick = {
-                    val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "SRT 字幕"), "srt") }
-                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                        val file = chooser.selectedFile
-                        scope.launch {
-                            try {
-                                withContext(Dispatchers.IO) {
-                                    SubtitleService.importSrt(
-                                        dir!!,
-                                        file.readText(Charsets.UTF_8),
-                                        videoFile,
-                                    )
-                                }
-                                count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
-                                message = I18nCatalog.format(language, "已导入 {0} 句", count)
-                                onChanged()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                message = e.message ?: I18nCatalog.tr(language, "导入失败")
-                            }
-                        }
-                    }
-                },
+                enabled = canImportSrt && !busy && !launching,
+                onClick = onImportSrt,
             ) {
                 Text(tr("导入 SRT"))
             }
-            if (busy && taskKey != null) {
+            if (busy) {
                 DesktopGhostButton(
                     danger = true,
-                    onClick = { SubtitleService.cancelKey(taskKey); message = I18nCatalog.tr(language, "正在取消") },
+                    onClick = onCancelTask,
                 ) {
                     Text(tr("取消任务"))
                 }
@@ -173,7 +344,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
             ) {
                 Text(
-                    text = tr("已有 {0} 句字幕", count),
+                    text = tr("已有 {0} 句字幕", cueCount),
                     style = TabularNumberStyle,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -185,82 +356,88 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 )
             }
             val showNotReadyWarning = !inspecting && !engineState.ready
+            val boxBorderColor = when {
+                authFailed -> AppleColors.DangerText.copy(alpha = 0.6f)
+                showNotReadyWarning -> AppleColors.WarningText.copy(alpha = 0.55f)
+                else -> AppleColors.HairlineBorder
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(AppleColors.SurfaceElevated.copy(alpha = 0.55f))
                     .border(
-                        width = if (showNotReadyWarning) 1.dp else 0.7.dp,
-                        color = if (showNotReadyWarning) AppleColors.WarningText.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                        width = if (showNotReadyWarning || authFailed) 1.dp else 0.7.dp,
+                        color = boxBorderColor,
                         shape = RoundedCornerShape(12.dp),
                     )
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
+                val engineHeaderText = when {
+                    inspecting -> tr("内置字幕引擎：检测字幕组件中…")
+                    authFailed -> tr("内置字幕引擎：云端鉴权失败（API Key 无效或站区不匹配）")
+                    else -> tr("内置字幕引擎：{0}", localizeBuiltInSubtitleMessage(language, engineState.message))
+                }
+                val engineHeaderColor = when {
+                    inspecting -> AppleColors.LabelSecondary
+                    authFailed -> AppleColors.DangerText
+                    engineState.ready -> AppleColors.LabelPrimary
+                    else -> AppleColors.WarningText
+                }
                 Text(
-                    text = if (inspecting) tr("内置字幕引擎：检测字幕组件中…") else tr("内置字幕引擎：{0}", localizeBuiltInSubtitleMessage(language, engineState.message)),
+                    text = engineHeaderText,
                     fontSize = 12.sp,
-                    color = when {
-                        inspecting -> AppleColors.LabelSecondary
-                        engineState.ready -> AppleColors.LabelPrimary
-                        else -> AppleColors.WarningText
-                    },
+                    color = engineHeaderColor,
                 )
-                if (showNotReadyWarning) {
+                if (showNotReadyWarning || authFailed) {
                     FlowRow(
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 2.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        if (authFailed && onOpenSubtitleSettings != null) {
+                            DesktopSecondaryButton(onClick = onOpenSubtitleSettings) {
+                                Text(tr("前往更换 API Key"))
+                            }
+                        }
                         if (engineState.status == BuiltInSubtitleStatus.RUNTIME_MISSING) {
                             DesktopSecondaryButton(
-                                enabled = !busy && !launching && !importingRuntime,
-                                onClick = {
-                                    val chooser = JFileChooser().apply {
-                                        dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe) 或引擎目录")
-                                        fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                                        fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "离线引擎 (.exe) 或引擎目录"), "exe")
-                                    }
-                                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                        val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
-                                        scope.launch {
-                                            importingRuntime = true
-                                            try {
-                                                val imported = withContext(Dispatchers.IO) {
-                                                    BuiltInSubtitleRuntime.importRuntime(chosen)
-                                                }
-                                                inspectTick++
-                                                message = I18nCatalog.format(language, "已导入离线引擎：{0}", imported.name)
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                message = I18nCatalog.format(language, "导入失败：{0}", e.message ?: I18nCatalog.tr(language, "未知错误"))
-                                            } finally {
-                                                importingRuntime = false
-                                            }
-                                        }
-                                    }
-                                },
+                                enabled = !busy && !launching && !importingAsset,
+                                onClick = onImportRuntime,
                             ) {
-                                Text(if (importingRuntime) tr("正在导入…") else tr("导入离线引擎 (.exe/目录)"))
+                                Text(if (importingAsset) tr("正在导入…") else tr("导入离线引擎 (.exe/.zip)"))
                             }
-                            DesktopSecondaryButton(
-                                onClick = {
-                                    scope.launch(Dispatchers.IO) {
-                                        DesktopUtils.openDirectory(
-                                            BuiltInSubtitleRuntime.runtimeDir(),
-                                            createIfMissing = true,
-                                        )
-                                    }
-                                },
-                            ) {
+                            DesktopSecondaryButton(onClick = onOpenRuntimeDir) {
                                 Text(tr("打开引擎目录"))
                             }
                         }
-                        DesktopSecondaryButton(
-                            enabled = !inspecting && !importingRuntime,
-                            onClick = { inspectTick++ },
+                        if (engineState.status == BuiltInSubtitleStatus.MODEL_MISSING) {
+                            DesktopSecondaryButton(
+                                enabled = !busy && !launching && !importingAsset,
+                                onClick = onImportModelArchive,
+                            ) {
+                                Text(if (importingAsset) tr("正在导入…") else tr("导入模型包 (.zip)"))
+                            }
+                        }
+                        if (engineState.status == BuiltInSubtitleStatus.CLOUD_CONFIG_MISSING && !config.subtitleAllowNetwork) {
+                            DesktopSecondaryButton(onClick = onEnableNetwork) {
+                                Text(tr("一键开启联网"))
+                            }
+                        }
+                        if (engineState.status == BuiltInSubtitleStatus.DISABLED) {
+                            DesktopSecondaryButton(onClick = onEnableModule) {
+                                Text(tr("重新启用字幕"))
+                            }
+                        }
+                        if (!authFailed && onOpenSubtitleSettings != null) {
+                            DesktopSecondaryButton(onClick = onOpenSubtitleSettings) {
+                                Text(tr("前往语音字幕设置"))
+                            }
+                        }
+                        DesktopGhostButton(
+                            enabled = !inspecting && !importingAsset,
+                            onClick = onRefreshInspect,
                         ) {
                             Text(tr("重新检测"))
                         }
@@ -283,7 +460,7 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                     color = AppleColors.LabelSecondary,
                 )
             }
-            state?.let {
+            taskState?.let {
                 val statusColor = when (it.phase) {
                     "失败" -> AppleColors.DangerText
                     "未完成", "部分完成", "无语音", "已取消" -> AppleColors.WarningText
@@ -313,11 +490,24 @@ fun SubtitleDialog(files: List<File>, sessionDir: File?, onDismiss: () -> Unit, 
                 val msgColor = if (message.contains("失败") || message.contains(failWord, ignoreCase = true)) AppleColors.DangerText else AppleColors.LabelSecondary
                 Text(message, fontSize = 12.sp, color = msgColor)
             }
-            Text(
-                text = tr("如需导入/更换模型或彻底卸载字幕组件释放空间，请前往「设置 → 语音字幕」。"),
-                fontSize = 11.5.sp,
-                color = AppleColors.LabelTertiary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = tr("如需导入/更换模型或调整语音识别与翻译，可进入「设置 → 语音字幕」。"),
+                    fontSize = 11.5.sp,
+                    color = AppleColors.LabelTertiary,
+                    modifier = Modifier.weight(1f),
+                )
+                if (onOpenSubtitleSettings != null && engineState.ready && !authFailed) {
+                    Spacer(Modifier.width(8.dp))
+                    DesktopGhostButton(onClick = onOpenSubtitleSettings) {
+                        Text(tr("语音字幕设置"), fontSize = 11.5.sp)
+                    }
+                }
+            }
         }
     }
 }

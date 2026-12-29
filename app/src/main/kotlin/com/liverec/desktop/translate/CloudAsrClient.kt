@@ -271,7 +271,12 @@ object CloudAsrClient {
             val statusPhrase = httpMessage.trim().ifBlank { "无响应体" }
             "服务端未返回详情（$statusPhrase）"
         }
-        return "云端识别请求失败（HTTP $statusCode$metaText）：$reason"
+        val authHint = if (statusCode == 401 || statusCode == 403) {
+            "；请检查 API Key 是否失效/停用，或是否混用了国内站(.cn)与国际站(.com)密钥，前往「设置 → 语音字幕」更新并测试连接"
+        } else {
+            ""
+        }
+        return "云端识别请求失败（HTTP $statusCode$metaText）：$reason$authHint"
     }
 
     private fun buildHttpException(
@@ -410,7 +415,8 @@ object CloudAsrClient {
                 AsrEngine.SILICONFLOW_ASR, AsrEngine.WHISPER_API -> {
                     val url = resolveAudioEndpoint(endpoint, engine)
                     val isLocal = EndpointUrlPolicy.isLocalOrPrivateUrl(url)
-                    if (!isLocal && apiKey.isBlank()) {
+                    val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
+                    if (!isLocal && cleanKey.isBlank()) {
                         throw IOException("请先填入 ${engine.displayName} API Key")
                     }
                     val chosenModel = model.trim().ifBlank {
@@ -426,7 +432,7 @@ object CloudAsrClient {
                     }
                     val req = Request.Builder()
                         .url(url)
-                        .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}") }
+                        .apply { if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey") }
                         .post(formBuilder.build())
                         .build()
                     val resp = executeAndReadPayload(req)
@@ -444,15 +450,17 @@ object CloudAsrClient {
                     "${engine.displayName} 连接成功（模型 $chosenModel，${elapsed}ms）"
                 }
                 AsrEngine.FUNASR_CLOUD -> {
-                    if (apiKey.isBlank()) throw IOException("请先填入阿里云百炼 DashScope API Key")
+                    val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
+                    if (cleanKey.isBlank()) throw IOException("请先填入阿里云百炼 DashScope API Key")
                     val chosenModel = model.trim().ifBlank { "fun-asr-realtime" }
                     val wsUrl = resolveDashScopeWs(endpoint, workspaceId)
-                    runDashScopeOneShot(wsUrl, apiKey.trim(), chosenModel, "auto", WavEncoder.toPcm16le(silence))
+                    runDashScopeOneShot(wsUrl, cleanKey, chosenModel, "auto", WavEncoder.toPcm16le(silence))
                     val elapsed = System.currentTimeMillis() - t0
                     "阿里云百炼 FunASR 握手成功（模型 $chosenModel，${elapsed}ms）"
                 }
                 AsrEngine.VOLCENGINE_ASR -> {
-                    if (appId.isBlank() || apiKey.isBlank()) {
+                    val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
+                    if (appId.isBlank() || cleanKey.isBlank()) {
                         throw IOException("请同时填入火山引擎 AppID 与 Access Token")
                     }
                     val url = endpoint.trim().ifBlank {
@@ -473,7 +481,7 @@ object CloudAsrClient {
                     val req = Request.Builder()
                         .url(url)
                         .header("X-Api-App-Key", appId.trim())
-                        .header("X-Api-Access-Key", apiKey.trim())
+                        .header("X-Api-Access-Key", cleanKey)
                         .header("X-Api-Resource-Id", "volc.bigasr.auc")
                         .header("X-Api-Request-Id", UUID.randomUUID().toString())
                         .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -520,9 +528,10 @@ object CloudAsrClient {
             }
         }
 
+        val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
         return Request.Builder()
             .url(endpoint)
-            .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}") }
+            .apply { if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey") }
             .post(oneShotBody)
             .build()
     }
@@ -712,9 +721,10 @@ object CloudAsrClient {
         val done = CompletableDeferred<Result<String?>>()
         val sentences = StringBuilder()
 
+        val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
         val req = Request.Builder()
             .url(wsUrl)
-            .header("Authorization", "Bearer $apiKey")
+            .header("Authorization", "Bearer $cleanKey")
             .header("X-DashScope-DataInspection", "enable")
             .build()
 

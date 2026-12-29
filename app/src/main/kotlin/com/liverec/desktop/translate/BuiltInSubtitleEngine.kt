@@ -98,12 +98,12 @@ object BuiltInSubtitleEngine {
             }
 
             if (!options.allowNetwork && !isLocalTranslationEndpoint(effectiveCfg)) {
-                warnings += "未开启「允许联网」，已跳过在线翻译并保留原文"
+                warnings += "未开启「允许联网（在线识别与翻译）」，已跳过在线翻译并保留原文"
                 return@withContext SubtitleResult(baseCues, warnings)
             }
             authorize()
 
-            val resolvedKey = options.translateApiKey.trim().ifBlank {
+            val resolvedKey = SubtitleKeyStore.sanitizeApiKey(options.translateApiKey).ifBlank {
                 SubtitleKeys.getTranslationKeyFor(canonicalProvider, canonicalProvider)
             }
 
@@ -173,7 +173,7 @@ object BuiltInSubtitleEngine {
             ?: error("未找到本地识别模型，请在「设置 -> 语音字幕 -> 语音识别 (ASR)」导入")
         val runtimeExe = binding.compatibleRuntime
             ?: error(
-                if (storage.runtimes.isEmpty()) {
+                if (storage.availableRuntimes.isEmpty()) {
                     "未找到本地识别引擎，请导入 ${binding.requiredRuntimeHint}"
                 } else {
                     "当前模型需要 ${binding.requiredRuntimeHint} 离线引擎，引擎目录中暂无兼容程序"
@@ -227,8 +227,8 @@ object BuiltInSubtitleEngine {
         val lang = language.trim().ifBlank { "auto" }
         if (exeLower.contains("sherpa")) {
             val modelDir = if (modelEntry.isDirectory) modelEntry else modelEntry.parentFile
-            val detected = LocalAsrModelCatalog.detectArchitecture(modelDir)
-            val resolvedArch = detected?.first ?: architecture
+            val detected = LocalAsrModelCatalog.detectArchitecture(modelDir, preferredArch = architecture)
+            val resolvedArch = if (archFiles.isNotEmpty()) architecture else (detected?.first ?: architecture)
             val files = archFiles.ifEmpty { detected?.second.orEmpty() }
             val tokens = files["tokens_file"] ?: File(modelDir, "tokens.txt")
 
@@ -312,7 +312,7 @@ object BuiltInSubtitleEngine {
         val slot = EngineCatalog.resolveAsrSlot(m, engine)
         val rawEndpoint = options.asrApiUrl.ifBlank { m.asrEndpoint.ifBlank { slot.endpoint } }
         val model = options.asrModel.ifBlank { m.asrModel.ifBlank { slot.model } }
-        val apiKey = options.asrApiKey.trim().ifBlank {
+        val apiKey = SubtitleKeyStore.sanitizeApiKey(options.asrApiKey).ifBlank {
             SubtitleKeys.getAsrKeyFor(engine.id, engine.id)
         }
         val workspaceId = slot.workspaceId.ifBlank { m.asrWorkspaceId }
@@ -320,7 +320,7 @@ object BuiltInSubtitleEngine {
         val allowPrivateLocal = engine in setOf(AsrEngine.WHISPER_API, AsrEngine.SILICONFLOW_ASR) &&
             rawEndpoint.isNotBlank() && EndpointUrlPolicy.isLocalOrPrivateUrl(rawEndpoint)
         if (!allowPrivateLocal) {
-            check(options.allowNetwork) { "未开启「允许联网」，无法使用在线语音识别" }
+            check(options.allowNetwork) { "未开启「允许联网（在线识别与翻译）」，无法使用在线语音识别" }
         }
         authorize()
 
@@ -378,7 +378,7 @@ object BuiltInSubtitleEngine {
         check(resolvedEndpoint.isNotBlank() && model.isNotBlank()) { "请先在设置中配置在线识别接口与模型名称" }
         val isResolvedLocal = EndpointUrlPolicy.isLocalOrPrivateUrl(resolvedEndpoint)
         if (!isResolvedLocal) {
-            check(options.allowNetwork) { "未开启「允许联网」，无法使用在线语音识别" }
+            check(options.allowNetwork) { "未开启「允许联网（在线识别与翻译）」，无法使用在线语音识别" }
         }
         if (engine == AsrEngine.SILICONFLOW_ASR && !isResolvedLocal) {
             check(apiKey.isNotBlank()) { "请先在「核心引擎配置 -> 语音识别 (ASR)」配置硅基流动 API Key" }

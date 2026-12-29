@@ -330,4 +330,207 @@ class BuiltInSubtitleCatalogAndStoreTest {
         assertEquals("", merged.subtitleTranslateApiKey)
         assertEquals("", merged.subtitleAsrApiKey)
     }
+
+    @Test
+    fun `importer routes flat paraformer and firered archives to built-in presets and rejects transducer joiner`() = runBlocking {
+        val tmpDir = Files.createTempDirectory("subtitle-arch-routing-test").toFile()
+        try {
+            val rootDir = File(tmpDir, "LiveRecSubtitle")
+
+            // 1. Flat 02_Paraformer zip imported while SenseVoice is targeted -> routes to built-in paraformer-zh (no custom 02_Paraforme)
+            val pfZip = File(tmpDir, "02_Paraformer_中文工业级会议_INT8(推荐).zip")
+            ZipOutputStream(pfZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("model.int8.onnx"))
+                zos.write(ByteArray(32) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("tokens.txt"))
+                zos.write("中\n".toByteArray())
+                zos.closeEntry()
+            }
+            val pfRes = LocalAsrArchiveImporter.importFromArchive(pfZip, rootDir, "sensevoice-small")
+            assertTrue("Expected Paraformer success, got $pfRes", pfRes is ModelImportResult.Success)
+            assertEquals("paraformer-zh", (pfRes as ModelImportResult.Success).modelId)
+            assertTrue(LocalAsrModelCatalog.getCustomPresets(rootDir).isEmpty())
+            assertTrue(LocalAsrModelCatalog.probe(rootDir, "paraformer-zh").isReady)
+
+            // 2. Flat 07_FireRedASR zip -> routes to built-in fire-red-asr AND hyphenated fire-red-asr dir probes ready
+            val frZip = File(tmpDir, "07_FireRedASR_小红书工业级中文低错率_INT8.zip")
+            ZipOutputStream(frZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("encoder.int8.onnx"))
+                zos.write(ByteArray(32) { 3 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("decoder.int8.onnx"))
+                zos.write(ByteArray(32) { 4 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("tokens.txt"))
+                zos.write("红\n".toByteArray())
+                zos.closeEntry()
+            }
+            val frRes = LocalAsrArchiveImporter.importFromArchive(frZip, rootDir, "sensevoice-small")
+            assertTrue("Expected FireRed success, got $frRes", frRes is ModelImportResult.Success)
+            assertEquals("fire-red-asr", (frRes as ModelImportResult.Success).modelId)
+            val frProbe = LocalAsrModelCatalog.probe(rootDir, "fire-red-asr")
+            assertTrue("fire-red-asr preset directory must probe ready", frProbe.isReady)
+
+            // 3. Zipformer Transducer with joiner.onnx -> rejected cleanly instead of misclassified as Whisper
+            val zipformerZip = File(tmpDir, "09_X_ASR_中英双语流式_Zipformer_ONNX.zip")
+            ZipOutputStream(zipformerZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("encoder.onnx"))
+                zos.write(ByteArray(16) { 1 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("decoder.onnx"))
+                zos.write(ByteArray(16) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("joiner.onnx"))
+                zos.write(ByteArray(16) { 3 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("tokens.txt"))
+                zos.write("a\n".toByteArray())
+                zos.closeEntry()
+            }
+            val zfRes = LocalAsrArchiveImporter.importFromArchive(zipformerZip, rootDir, "sensevoice-small")
+            assertTrue("Transducer must fail cleanly, got $zfRes", zfRes is ModelImportResult.Failure)
+            assertTrue((zfRes as ModelImportResult.Failure).reason.contains("joiner.onnx"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `subtitle key store shares paired siliconflow and dashscope keys strips bearer prefix and bumps revision`() {
+        val tmpDir = Files.createTempDirectory("subtitle-shared-key-test").toFile()
+        try {
+            val keyFile = File(tmpDir, "subtitle-keys.json")
+            val store = SubtitleKeyStore(keyFile)
+            SubtitleKeys.init(store)
+            val rev0 = SubtitleKeys.revision.value
+
+            // Setting SiliconFlow translation key with accidental Bearer prefix -> sanitized & shared with siliconflow_asr
+            assertTrue(SubtitleKeys.setTranslationKeyFor("SILICONFLOW", "  Bearer sk-sf-shared  ", syncLegacy = true))
+            assertTrue(SubtitleKeys.revision.value > rev0)
+            assertEquals("sk-sf-shared", SubtitleKeys.getTranslationKeyFor("SILICONFLOW"))
+            assertEquals("sk-sf-shared", SubtitleKeys.getAsrKeyFor(AsrEngine.SILICONFLOW_ASR.id))
+            assertTrue(SubtitleKeys.isUsingSharedAsrKey(AsrEngine.SILICONFLOW_ASR.id))
+            // Unrelated ASR engine stays isolated
+            assertEquals("", SubtitleKeys.getAsrKeyFor(AsrEngine.WHISPER_API.id))
+
+            // Setting DashScope ASR key -> shared with ALIDASHSCOPE translation
+            assertTrue(SubtitleKeys.setAsrKeyFor(AsrEngine.FUNASR_CLOUD.id, "Bearer sk-ali-999", syncLegacy = true))
+            assertEquals("sk-ali-999", SubtitleKeys.getTranslationKeyFor("ALIDASHSCOPE"))
+            assertTrue(SubtitleKeys.isUsingSharedTranslationKey("ALIDASHSCOPE"))
+
+            // Explicit override on ASR side takes precedence without wiping translation key
+            assertTrue(SubtitleKeys.setAsrKeyFor(AsrEngine.SILICONFLOW_ASR.id, "sk-sf-asr-own", syncLegacy = true))
+            assertEquals("sk-sf-asr-own", SubtitleKeys.getAsrKeyFor(AsrEngine.SILICONFLOW_ASR.id))
+            assertFalse(SubtitleKeys.isUsingSharedAsrKey(AsrEngine.SILICONFLOW_ASR.id))
+            assertEquals("sk-sf-shared", SubtitleKeys.getTranslationKeyFor("SILICONFLOW"))
+
+            // HTTP 401 diagnostic includes actionable guidance
+            val msg401 = CloudAsrClient.formatHttpError(
+                statusCode = 401,
+                httpMessage = "Unauthorized",
+                rawBody = """{"message":"Token is invalid."}""",
+                model = "Qwen/Qwen3-ASR-1.7B",
+                audioBytes = 92_000,
+                durationMillis = 2_900L,
+            )
+            assertTrue(msg401.contains("HTTP 401"))
+            assertTrue(msg401.contains("Token is invalid."))
+            assertTrue(msg401.contains("设置 → 语音字幕"))
+        } finally {
+            SubtitleKeys.resetForTest()
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `runtime supports bundled read-only discovery zip import validation and companion dll copy`() = runBlocking {
+        val tmpDir = Files.createTempDirectory("subtitle-runtime-hybrid-test").toFile()
+        try {
+            val rootDir = File(tmpDir, "LiveRecSubtitle")
+            val bundledDir = File(tmpDir, "bundled-sherpa").apply { mkdirs() }
+            val bundledExe = File(bundledDir, "sherpa-onnx-offline.exe").apply { writeBytes(ByteArray(64) { 1 }) }
+
+            // Create valid SenseVoice weights
+            val svDir = File(rootDir, "models/asr/sensevoice-small").apply { mkdirs() }
+            File(svDir, "model.int8.onnx").writeBytes(ByteArray(32) { 2 })
+            File(svDir, "tokens.txt").writeText("a\n")
+
+            // 1. Bundled runtime discovered read-only: READY, runtimeIsBundled=true, runtimeBytes=0, preserved on uninstall
+            val bundledState = BuiltInSubtitleRuntime.inspect(
+                config = MonitorConfig(subtitleModuleEnabled = true, subtitleEngineMode = "local"),
+                rootDir = rootDir,
+                ffmpegAvailable = { true },
+                bundledRuntimeDirs = listOf(bundledDir),
+            )
+            assertEquals(BuiltInSubtitleStatus.READY, bundledState.status)
+            assertTrue(bundledState.runtimeIsBundled)
+            assertEquals(0L, bundledState.storage.runtimeBytes)
+            assertEquals(bundledExe.canonicalFile, bundledState.selectedRuntime?.canonicalFile)
+
+            val uninstallReport = BuiltInSubtitleRuntime.uninstallAndRelease(rootDir) {}
+            assertTrue(uninstallReport.success)
+            assertTrue("Bundled read-only runtime must never be deleted", bundledExe.isFile)
+
+            // 2. Runtime zip import validates executable inside nested folder
+            val validRtZip = File(tmpDir, "00_Windows_sherpa-onnx.zip")
+            ZipOutputStream(validRtZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("sherpa-onnx-win/bin/sherpa-onnx-offline.exe"))
+                zos.write(ByteArray(128) { 5 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("sherpa-onnx-win/bin/onnxruntime.dll"))
+                zos.write(ByteArray(64) { 6 })
+                zos.closeEntry()
+            }
+            val importedExe = BuiltInSubtitleRuntime.importRuntime(validRtZip, rootDir)
+            assertEquals("sherpa-onnx-offline.exe", importedExe.name)
+            assertTrue(File(importedExe.parentFile, "onnxruntime.dll").isFile)
+
+            // 3. Invalid zip without supported runtime exe fails cleanly without polluting runtime/
+            val badRtZip = File(tmpDir, "not-a-runtime.zip")
+            ZipOutputStream(badRtZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("readme.txt"))
+                zos.write("empty".toByteArray())
+                zos.closeEntry()
+            }
+            val badErr = runCatching { BuiltInSubtitleRuntime.importRuntime(badRtZip, rootDir) }.exceptionOrNull()
+            assertTrue("Expected IllegalArgumentException, got $badErr", badErr is IllegalArgumentException)
+
+            // 4. Single .exe import automatically brings companion DLLs (including MSVC/sentencepiece) and re-import is idempotent
+            val standaloneSrc = File(tmpDir, "standalone-bin").apply { mkdirs() }
+            val singleExe = File(standaloneSrc, "sherpa-onnx-offline.exe").apply { writeBytes(ByteArray(96) { 7 }) }
+            File(standaloneSrc, "onnxruntime.dll").writeBytes(ByteArray(48) { 8 })
+            File(standaloneSrc, "ssentencepiece_core.dll").writeBytes(ByteArray(32) { 9 })
+            val rootDir2 = File(tmpDir, "LiveRecSubtitle2")
+            val copiedExe = BuiltInSubtitleRuntime.importRuntime(singleExe, rootDir2)
+            assertTrue(copiedExe.isFile)
+            assertTrue("Companion onnxruntime.dll should be copied alongside exe", File(copiedExe.parentFile, "onnxruntime.dll").isFile)
+            assertTrue("Companion ssentencepiece_core.dll should be copied alongside exe", File(copiedExe.parentFile, "ssentencepiece_core.dll").isFile)
+            // Idempotent re-import of already-managed exe & directory
+            assertEquals(copiedExe.canonicalFile, BuiltInSubtitleRuntime.importRuntime(copiedExe, rootDir2).canonicalFile)
+            assertEquals(copiedExe.canonicalFile, BuiltInSubtitleRuntime.importRuntime(copiedExe.parentFile, rootDir2).canonicalFile)
+
+            // 5. Deeply nested archive (>3 levels) unwraps so inspectStorage() still discovers it within maxDepth(4)
+            val deepZip = File(tmpDir, "deep-sherpa.zip")
+            ZipOutputStream(deepZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("a/b/c/d/sherpa-onnx-offline.exe"))
+                zos.write(ByteArray(64) { 4 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("a/b/c/d/onnxruntime.dll"))
+                zos.write(ByteArray(32) { 5 })
+                zos.closeEntry()
+            }
+            val rootDir3 = File(tmpDir, "LiveRecSubtitle3")
+            val deepImported = BuiltInSubtitleRuntime.importRuntime(deepZip, rootDir3)
+            assertTrue(deepImported.isFile)
+            assertTrue(
+                "inspectStorage must discover imported exe from deeply nested zip",
+                BuiltInSubtitleRuntime.inspectStorage(rootDir3, bundledRuntimeDirs = emptyList()).runtimes.any {
+                    it.canonicalFile == deepImported.canonicalFile
+                },
+            )
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
 }

@@ -94,6 +94,7 @@ class SubtitleSettingsTest {
                     ),
                 )
                 var importsRuntime = 0
+                var importsModelArchive = 0
                 var importsModelFile = 0
                 var importsModelDir = 0
                 var opensDir = 0
@@ -101,7 +102,7 @@ class SubtitleSettingsTest {
                 var clearsCache = 0
                 var uninstalls = 0
 
-                val scene = SnapshotScene(760, 720) {
+                val scene = SnapshotScene(760, 860) {
                     LiveRecDesktopTheme(dark) {
                         Column(
                             Modifier.fillMaxSize().background(AppleColors.WindowBackground)
@@ -113,6 +114,7 @@ class SubtitleSettingsTest {
                                 onChange = { config = it },
                                 onRefresh = { refreshes++ },
                                 onImportRuntime = { importsRuntime++ },
+                                onImportModelArchive = { importsModelArchive++ },
                                 onImportModelFile = { importsModelFile++ },
                                 onImportModelDir = { importsModelDir++ },
                                 onOpenStorageDir = { opensDir++ },
@@ -125,10 +127,12 @@ class SubtitleSettingsTest {
                 try {
                     render(scene)
                     val allTexts = nodes(scene).map(::text)
+                    assertTrue(allTexts.any { it.contains("快速上手引导") })
                     assertTrue(allTexts.containsAll(listOf("内置字幕引擎与组件", "字幕生成", "字幕导出")))
                     assertFalse(allTexts.any { it.contains("打开西瓜翻译") || it.contains("下载电脑版") })
 
                     click(scene, "导入离线引擎")
+                    click(scene, "导入模型压缩包")
                     click(scene, "导入模型文件")
                     click(scene, "导入模型目录")
                     click(scene, "打开组件目录")
@@ -136,6 +140,7 @@ class SubtitleSettingsTest {
                     click(scene, "清理缓存")
                     click(scene, "卸载字幕组件并释放内存")
                     assertEquals(1, importsRuntime)
+                    assertEquals(1, importsModelArchive)
                     assertEquals(1, importsModelFile)
                     assertEquals(1, importsModelDir)
                     assertEquals(1, opensDir)
@@ -143,8 +148,9 @@ class SubtitleSettingsTest {
                     assertEquals(1, clearsCache)
                     assertEquals(1, uninstalls)
 
-                    click(scene, "在线 Whisper API")
+                    click(scene, "云端 API 识别")
                     assertEquals("cloud", config.subtitleEngineMode)
+                    assertEquals(com.liverec.desktop.data.AsrEngine.SILICONFLOW_ASR, config.subtitleModel.asrEngine)
 
                     // Simulate uninstalled state and re-enable button
                     config = config.copy(subtitleModuleEnabled = false, autoSubtitle = false)
@@ -209,9 +215,11 @@ class SubtitleSettingsTest {
                         it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
                     }
                     assertTrue(allPieces.containsAll(listOf(
-                        "核心引擎配置", "翻译大模型", "其他引擎",
-                        "语音识别 (ASR)", "其他语音识别引擎", "专业术语库", "音视频字幕仅识别不翻译",
+                        "核心引擎配置", "语音识别 (ASR)", "翻译大模型",
+                        "专业术语库", "音视频字幕仅识别不翻译",
                     )))
+                    assertFalse(allPieces.contains("其他引擎"))
+                    assertFalse(allPieces.contains("其他语音识别引擎"))
                 } finally {
                     hubScene.close()
                 }
@@ -289,10 +297,12 @@ class SubtitleSettingsTest {
                     render(asrScene)
                     val localTexts = nodes(asrScene).map(::text)
                     assertTrue(localTexts.any { it == "本地开源模型 (8)" })
+                    assertTrue(localTexts.any { it.contains("离线推理引擎") })
                     assertTrue(localTexts.any { it == "最小静音停顿切分时长" })
                     assertTrue(localTexts.any { it == "单句最长强制截断上限" })
                     click(asrScene, "云端 API (4)")
                     assertTrue(nodes(asrScene).any { text(it).contains("硅基流动") })
+                    assertTrue(nodes(asrScene).any { text(it) == "保存并启用" })
                 } finally {
                     asrScene.close()
                 }

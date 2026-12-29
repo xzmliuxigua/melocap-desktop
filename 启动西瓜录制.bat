@@ -55,10 +55,23 @@ if exist "%~dp0packaging\libmpv\libmpv-2.dll" (
     set "MPV_OPT=-Dmelocap.libmpv=E:\AI\toolchain\libmpv\libmpv-2.dll"
 )
 
+set "SHERPA_OPT="
+if exist "%~dp0packaging\sherpa-onnx" (
+    set "SHERPA_OPT=-Dmelocap.subtitleRuntime=%~dp0packaging\sherpa-onnx"
+) else if exist "E:\AI\toolchain\sherpa-onnx" (
+    set "SHERPA_OPT=-Dmelocap.subtitleRuntime=E:\AI\toolchain\sherpa-onnx"
+)
+
 set "JVM_GC_OPTS=-XX:+IgnoreUnrecognizedVMOptions -XX:+UseZGC -XX:+ZGenerational"
 echo [INFO] Starting MeloCap Desktop...
 if defined MPV_OPT (
-    start "" "%JAVA_EXE%" %JVM_GC_OPTS% "%MPV_OPT%" -jar "%RUN_JAR%"
+    if defined SHERPA_OPT (
+        start "" "%JAVA_EXE%" %JVM_GC_OPTS% "%MPV_OPT%" "%SHERPA_OPT%" -jar "%RUN_JAR%"
+    ) else (
+        start "" "%JAVA_EXE%" %JVM_GC_OPTS% "%MPV_OPT%" -jar "%RUN_JAR%"
+    )
+) else if defined SHERPA_OPT (
+    start "" "%JAVA_EXE%" %JVM_GC_OPTS% "%SHERPA_OPT%" -jar "%RUN_JAR%"
 ) else (
     start "" "%JAVA_EXE%" %JVM_GC_OPTS% -jar "%RUN_JAR%"
 )

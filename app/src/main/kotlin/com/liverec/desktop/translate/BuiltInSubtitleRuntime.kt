@@ -29,9 +29,24 @@ data class SubtitleStorageUsage(
     val models: List<File>,
     val glossaryBytes: Long = 0L,
     val glossaryTermCount: Int = 0,
+    val bundledRuntimes: List<File> = emptyList(),
 ) {
     val totalBytes: Long get() = runtimeBytes + modelsBytes + cacheBytes
     val totalWithGlossaryBytes: Long get() = totalBytes + glossaryBytes
+    val availableRuntimes: List<File>
+        get() = (runtimes + bundledRuntimes).distinctBy {
+            runCatching { it.canonicalPath.lowercase() }.getOrDefault(it.absolutePath.lowercase())
+        }
+
+    fun isBundledRuntime(file: File?): Boolean {
+        if (file == null) return false
+        val target = runCatching { file.canonicalPath.lowercase() }.getOrDefault(file.absolutePath.lowercase())
+        return bundledRuntimes.any {
+            runCatching { it.canonicalPath.lowercase() }.getOrDefault(it.absolutePath.lowercase()) == target
+        } && runtimes.none {
+            runCatching { it.canonicalPath.lowercase() }.getOrDefault(it.absolutePath.lowercase()) == target
+        }
+    }
 }
 
 data class BuiltInSubtitleState(
@@ -41,6 +56,7 @@ data class BuiltInSubtitleState(
     val storage: SubtitleStorageUsage,
     val selectedRuntime: File? = null,
     val selectedModel: File? = null,
+    val runtimeIsBundled: Boolean = false,
 ) {
     val ready: Boolean get() = status == BuiltInSubtitleStatus.READY
 }
@@ -79,6 +95,45 @@ object BuiltInSubtitleRuntime {
     )
 
     private val MODEL_EXTENSIONS = setOf("bin", "gguf", "onnx", "pt", "pth")
+    private val RUNTIME_ARCHIVE_SUFFIXES = listOf(".tar.bz2", ".tbz2", ".tar.gz", ".tgz", ".tar", ".zip")
+    private val COMPANION_DLL_PREFIXES = listOf(
+        "sherpa-onnx",
+        "onnxruntime",
+        "kaldi",
+        "cargs",
+        "ggml",
+        "whisper",
+        "openblas",
+        "cublas",
+        "cudart",
+        "cudnn",
+        "directml",
+    )
+
+    fun discoverBundledRuntimeDirs(): List<File> {
+        val dirs = linkedSetOf<File>()
+        val prop = System.getProperty("melocap.subtitleRuntime")?.trim().orEmpty()
+        if (prop.isNotEmpty()) {
+            val f = File(prop).absoluteFile
+            when {
+                f.isDirectory -> dirs += f
+                f.isFile -> f.parentFile?.takeIf { it.isDirectory }?.let { dirs += it }
+            }
+        }
+        FFmpegEngine.discoverBundledToolDirs().forEach { base ->
+            listOf(
+                File(base, "bin/sherpa-onnx"),
+                File(base, "sherpa-onnx"),
+                File(base, "subtitle-runtime"),
+                File(base, "bin/subtitle-runtime"),
+            ).forEach { cand ->
+                if (cand.isDirectory) {
+                    dirs += cand.absoluteFile.toPath().normalize().toFile()
+                }
+            }
+        }
+        return dirs.toList()
+    }
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File {
         val abs = recordingsRoot.absoluteFile
@@ -89,11 +144,17 @@ object BuiltInSubtitleRuntime {
     fun modelsDir(rootDir: File = root()): File = File(rootDir, "models")
     fun cacheDir(rootDir: File = root()): File = File(rootDir, "cache")
 
-    fun inspectStorage(rootDir: File = root()): SubtitleStorageUsage {
+    fun inspectStorage(
+        rootDir: File = root(),
+        bundledRuntimeDirs: List<File> = discoverBundledRuntimeDirs(),
+    ): SubtitleStorageUsage {
         val rtDir = runtimeDir(rootDir)
         val mdDir = modelsDir(rootDir)
         val chDir = cacheDir(rootDir)
         val terms = SubtitleGlossary.entriesFlow().value
+        val bundled = bundledRuntimeDirs
+            .flatMap { discoverRuntimes(it) }
+            .distinctBy { runCatching { it.canonicalPath.lowercase() }.getOrDefault(it.absolutePath.lowercase()) }
         return SubtitleStorageUsage(
             rootDir = rootDir,
             runtimeBytes = directoryBytes(rtDir),
@@ -103,6 +164,7 @@ object BuiltInSubtitleRuntime {
             models = discoverModels(mdDir),
             glossaryBytes = SubtitleGlossary.storageBytes(),
             glossaryTermCount = terms.size,
+            bundledRuntimes = bundled,
         )
     }
 
@@ -111,10 +173,11 @@ object BuiltInSubtitleRuntime {
         rootDir: File = root(),
         ffmpegAvailable: (String) -> Boolean = ::defaultFfmpegAvailable,
         asrKeyLookup: (AsrEngine) -> String = { eng ->
-            SubtitleKeys.getAsrKeyFor(eng.id, eng.id).ifBlank { config.subtitleAsrApiKey }
+            SubtitleKeys.getAsrKeyFor(eng.id, eng.id).ifBlank { SubtitleKeyStore.sanitizeApiKey(config.subtitleAsrApiKey) }
         },
+        bundledRuntimeDirs: List<File> = discoverBundledRuntimeDirs(),
     ): BuiltInSubtitleState {
-        val usage = inspectStorage(rootDir)
+        val usage = inspectStorage(rootDir, bundledRuntimeDirs)
         val modelCfg = config.subtitleModel
         val asrEngine = modelCfg.asrEngine
         val isCloud = config.subtitleEngineMode == "cloud" || asrEngine != AsrEngine.SENSEVOICE_LOCAL
@@ -150,7 +213,7 @@ object BuiltInSubtitleRuntime {
                 return BuiltInSubtitleState(
                     status = BuiltInSubtitleStatus.CLOUD_CONFIG_MISSING,
                     engineMode = mode,
-                    message = "在线语音识别需先开启「允许字幕模块联网」开关",
+                    message = "在线语音识别需先开启「允许联网（在线识别与翻译）」开关",
                     storage = usage,
                 )
             }
@@ -195,7 +258,8 @@ object BuiltInSubtitleRuntime {
         }
 
         val binding = resolveLocalBinding(rootDir, modelCfg, config.subtitleAsrModel, usage)
-        if (usage.runtimes.isEmpty()) {
+        val allRuntimes = usage.availableRuntimes
+        if (allRuntimes.isEmpty()) {
             val needMsg = if (binding.modelEntry != null) {
                 "（当前模型需要 ${binding.requiredRuntimeHint}）"
             } else {
@@ -212,12 +276,14 @@ object BuiltInSubtitleRuntime {
 
         val modelEntry = binding.modelEntry
         if (modelEntry == null) {
+            val pickedRt = allRuntimes.firstOrNull()
             return BuiltInSubtitleState(
                 status = BuiltInSubtitleStatus.MODEL_MISSING,
                 engineMode = mode,
                 message = "未导入本地识别模型（推荐 ${binding.preset.shortName}，支持 .zip/.tar.gz 或模型文件/目录导入）",
                 storage = usage,
-                selectedRuntime = usage.runtimes.firstOrNull(),
+                selectedRuntime = pickedRt,
+                runtimeIsBundled = usage.isBundledRuntime(pickedRt),
             )
         }
         val modelLabel = if (binding.probed.isReady) binding.preset.shortName else modelEntry.name
@@ -226,18 +292,25 @@ object BuiltInSubtitleRuntime {
             return BuiltInSubtitleState(
                 status = BuiltInSubtitleStatus.RUNTIME_MISSING,
                 engineMode = mode,
-                message = "当前模型（$modelLabel）需要 ${binding.requiredRuntimeHint} 离线引擎，已导入程序（${usage.runtimes.joinToString { it.name }}）不兼容",
+                message = "当前模型（$modelLabel）需要 ${binding.requiredRuntimeHint} 离线引擎，已导入程序（${allRuntimes.joinToString { it.name }}）不兼容",
                 storage = usage,
                 selectedModel = modelEntry,
             )
         }
+        val fromBundled = usage.isBundledRuntime(rt)
+        val readyMessage = if (fromBundled) {
+            "内置本地语音识别已就绪（随包引擎：${rt.name} · 模型：$modelLabel）"
+        } else {
+            "内置本地语音识别已就绪（引擎：${rt.name} · 模型：$modelLabel）"
+        }
         return BuiltInSubtitleState(
             status = BuiltInSubtitleStatus.READY,
             engineMode = mode,
-            message = "内置本地语音识别已就绪（引擎：${rt.name} · 模型：$modelLabel）",
+            message = readyMessage,
             storage = usage,
             selectedRuntime = rt,
             selectedModel = modelEntry,
+            runtimeIsBundled = fromBundled,
         )
     }
 
@@ -264,6 +337,15 @@ object BuiltInSubtitleRuntime {
                 !lower.contains("quantize") &&
                 (lower.contains("whisper-cli") || lower == "whisper.exe" || lower == "main.exe" || lower.startsWith("faster-whisper"))
         }
+
+    internal fun isSupportedRuntimeExe(runtimeExe: File): Boolean =
+        isSherpaRuntime(runtimeExe) || isWhisperRuntime(runtimeExe)
+
+    internal fun isRuntimeArchiveFile(file: File): Boolean {
+        if (!file.isFile) return false
+        val lower = file.name.lowercase()
+        return RUNTIME_ARCHIVE_SUFFIXES.any { lower.endsWith(it) }
+    }
 
     internal fun requiredRuntimeHint(
         architecture: LocalAsrArch,
@@ -340,7 +422,7 @@ object BuiltInSubtitleRuntime {
             modelEntry = modelEntry,
             architecture = arch,
             archFiles = archFiles,
-            compatibleRuntime = selectCompatibleRuntime(usage.runtimes, arch, archFiles, modelEntry),
+            compatibleRuntime = selectCompatibleRuntime(usage.availableRuntimes, arch, archFiles, modelEntry),
             requiredRuntimeHint = requiredRuntimeHint(arch, archFiles, modelEntry),
         )
     }
@@ -356,8 +438,145 @@ object BuiltInSubtitleRuntime {
         return matchModel(validCandidates, configuredName)
     }
 
-    fun importRuntime(source: File, rootDir: File = root()): File =
-        copyIntoManagedDir(source, runtimeDir(rootDir))
+    /**
+     * 导入离线识别引擎：支持单 `.exe`（若同目录含配套运行库 `.dll` 一并带入）、引擎目录，或 `.zip`/`.tar.gz`/`.tar.bz2` 压缩包自动解压并校验可执行文件。
+     */
+    fun importRuntime(source: File, rootDir: File = root()): File {
+        require(source.exists()) { "所选路径不存在：${source.name}" }
+        val rtRoot = runtimeDir(rootDir)
+
+        if (isRuntimeArchiveFile(source)) {
+            val staging = File(cacheDir(rootDir).apply { mkdirs() }, ".staging-rt-${java.util.UUID.randomUUID()}")
+            try {
+                val lower = source.name.lowercase()
+                val unpacked = if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) {
+                    LocalAsrArchiveImporter.unpackTarBz2WithSystemTar(source, staging)
+                        ?: throw IllegalArgumentException("当前系统无法自动解压 ${source.name}，请先手工解压后导入引擎目录")
+                } else {
+                    source.inputStream().use { stream ->
+                        LocalAsrArchiveImporter.unpackStream(stream, source.name, staging)
+                    }
+                }
+                require(unpacked > 0) { "引擎压缩包为空：${source.name}" }
+                val payloadDir = unwrapRuntimePayloadDir(staging)
+                val found = discoverRuntimes(payloadDir, maxDepth = 3).filter { isSupportedRuntimeExe(it) }
+                require(found.isNotEmpty()) {
+                    "压缩包内未检测到受支持的离线引擎（需包含 sherpa-onnx-offline.exe 或 whisper-cli.exe，且目录嵌套不超过 3 层）"
+                }
+                val folderName = LocalAsrModelCatalog.cleanCustomDisplayName(source.name)
+                    .replace(Regex("""[\\/:*?"<>|]"""), "_")
+                    .ifBlank { "sherpa-onnx" }
+                val copied = copyIntoManagedDir(payloadDir, rtRoot, explicitTargetName = folderName)
+                return discoverRuntimes(copied, maxDepth = 3).firstOrNull { isSupportedRuntimeExe(it) } ?: copied
+            } finally {
+                runCatching { staging.deleteRecursively() }
+            }
+        }
+
+        if (source.isDirectory) {
+            val target = File(rtRoot, source.name.trim())
+            val srcCanon = source.canonicalFile
+            val dstCanon = target.canonicalFile
+            if (srcCanon == dstCanon) {
+                val existing = discoverRuntimes(source, maxDepth = 3).firstOrNull { isSupportedRuntimeExe(it) }
+                    ?: throw IllegalArgumentException("所选目录中未找到受支持的离线引擎（需包含 sherpa-onnx-offline.exe 或 whisper-cli.exe）")
+                return existing
+            }
+            val srcPath = srcCanon.toPath().normalize()
+            val dstPath = dstCanon.toPath().normalize()
+            require(!dstPath.startsWith(srcPath) && !srcPath.startsWith(dstPath)) {
+                "不能将目录复制到自身、子目录或父目录中：${source.name}"
+            }
+            val found = discoverRuntimes(source, maxDepth = 3).filter { isSupportedRuntimeExe(it) }
+            require(found.isNotEmpty()) {
+                "所选目录中未找到受支持的离线引擎（需包含 sherpa-onnx-offline.exe 或 whisper-cli.exe，且嵌套不超过 3 层）"
+            }
+            val copied = copyIntoManagedDir(source, rtRoot)
+            return discoverRuntimes(copied, maxDepth = 3).firstOrNull { isSupportedRuntimeExe(it) } ?: copied
+        }
+
+        require(source.isFile && source.length() > 0L) { "所选引擎文件为空或不可读：${source.name}" }
+        require(source.extension.equals("exe", ignoreCase = true) && isSupportedRuntimeExe(source)) {
+            "所选文件不是受支持的离线识别引擎（支持 sherpa-onnx-offline.exe、whisper-cli.exe 或对应的 .zip/.tar.gz/.tar.bz2 引擎压缩包）"
+        }
+
+        // 若所选 .exe 已位于托管 runtime 目录中，直接幂等返回，避免自覆盖或重复拷贝
+        val srcPath = source.canonicalFile.toPath().normalize()
+        val rtRootPath = rtRoot.canonicalFile.toPath().normalize()
+        if (srcPath.startsWith(rtRootPath)) {
+            return source
+        }
+
+        val companionDlls = findCompanionRuntimeDlls(source)
+        if (companionDlls.isNotEmpty()) {
+            val stageDir = Files.createTempDirectory(rtRoot.apply { mkdirs() }.toPath(), ".stage-").toFile()
+            try {
+                Files.copy(source.toPath(), File(stageDir, source.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+                companionDlls.forEach { dll ->
+                    Files.copy(dll.toPath(), File(stageDir, dll.name).toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                val bundleName = source.nameWithoutExtension.ifBlank { "runtime" }
+                val copied = copyIntoManagedDir(stageDir, rtRoot, explicitTargetName = bundleName)
+                return File(copied, source.name)
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
+            }
+        }
+        return copyIntoManagedDir(source, rtRoot)
+    }
+
+    private fun unwrapRuntimePayloadDir(staging: File): File {
+        var current = staging
+        repeat(6) {
+            val children = current.listFiles()?.filterNot { it.name.startsWith(".") }.orEmpty()
+            val singleDir = children.singleOrNull { it.isDirectory }
+            if (children.size == 1 && singleDir != null) {
+                current = singleDir
+                return@repeat
+            }
+            if (discoverRuntimes(current, maxDepth = 3).any { isSupportedRuntimeExe(it) }) {
+                return current
+            }
+            // 若深层存在引擎，定位其所在的最近容器目录以保证复制进 runtime/<name>/ 后仍位于 maxDepth(4) 内
+            val deepExe = discoverRuntimes(current, maxDepth = 8).firstOrNull { isSupportedRuntimeExe(it) }
+            if (deepExe != null) {
+                return deepExe.parentFile ?: current
+            }
+            return current
+        }
+        val deepExe = discoverRuntimes(current, maxDepth = 8).firstOrNull { isSupportedRuntimeExe(it) }
+        return if (discoverRuntimes(current, maxDepth = 3).any { isSupportedRuntimeExe(it) }) {
+            current
+        } else {
+            deepExe?.parentFile ?: current
+        }
+    }
+
+    private fun findCompanionRuntimeDlls(exeFile: File): List<File> {
+        val parent = exeFile.parentFile ?: return emptyList()
+        if (!parent.isDirectory) return emptyList()
+        val parentLower = parent.name.lowercase()
+        val userHome = System.getProperty("user.home")?.let { runCatching { File(it).canonicalFile }.getOrNull() }
+        val parentCanon = runCatching { parent.canonicalFile }.getOrNull()
+        val isSharedBroadDir = parentLower in setOf("windows", "system32", "syswow64", "downloads", "desktop", "documents") ||
+            (userHome != null && parentCanon == userHome)
+        val allDlls = parent.listFiles().orEmpty().filter { f ->
+            f.isFile && f.extension.equals("dll", ignoreCase = true)
+        }
+        if (allDlls.isEmpty()) return emptyList()
+        val hasKnownRuntimeDll = allDlls.any { f ->
+            val lower = f.name.lowercase()
+            COMPANION_DLL_PREFIXES.any { lower.startsWith(it) }
+        }
+        return if (!isSharedBroadDir && (hasKnownRuntimeDll || allDlls.size <= 40)) {
+            allDlls
+        } else {
+            allDlls.filter { f ->
+                val lower = f.name.lowercase()
+                COMPANION_DLL_PREFIXES.any { lower.startsWith(it) }
+            }
+        }
+    }
 
     fun importPresetModelDir(sourceDir: File, preset: LocalAsrModelPreset, rootDir: File = root()): File {
         require(sourceDir.isDirectory) { "所选路径不是目录：${sourceDir.name}" }
@@ -376,9 +595,12 @@ object BuiltInSubtitleRuntime {
                 "不能将目录复制到自身、子目录或父目录中：${sourceDir.name}"
             }
         }
-        val valid = LocalAsrModelCatalog.checkFilesForArch(sourceDir, preset.architecture) != null ||
-            (preset.architecture == LocalAsrArch.WHISPER &&
-                LocalAsrModelCatalog.detectArchitecture(sourceDir)?.first == LocalAsrArch.WHISPER)
+        val valid = LocalAsrModelCatalog.checkFilesForArch(
+            dir = sourceDir,
+            arch = preset.architecture,
+            allowFireRedWithoutMarker = (preset.architecture == LocalAsrArch.FIRE_RED_ASR),
+        ) != null || (preset.architecture == LocalAsrArch.WHISPER &&
+            LocalAsrModelCatalog.detectArchitecture(sourceDir, preferredArch = LocalAsrArch.WHISPER)?.first == LocalAsrArch.WHISPER)
         require(valid) { "所选目录未包含完整的 ${preset.shortName} 权重文件，已保留原有模型" }
         if (srcCanon == dstCanon) return target
         return copyIntoManagedDir(sourceDir, asrParent, explicitTargetName = cleanId)
@@ -408,9 +630,9 @@ object BuiltInSubtitleRuntime {
     fun importModel(source: File, rootDir: File = root()): File {
         require(source.exists()) { "所选路径不存在：${source.name}" }
         if (source.isDirectory) {
-            val arch = LocalAsrModelCatalog.detectArchitecture(source)
+            val arch = LocalAsrModelCatalog.detectArchitecture(source, nameHints = listOf(source.name))
                 ?: throw IllegalArgumentException("所选目录未包含完整且非空的识别模型文件：${source.name}，已保留原有模型")
-            val matching = LocalAsrModelCatalog.PRESETS.firstOrNull { it.architecture == arch.first }
+            val matching = LocalAsrModelCatalog.findMatchingPreset(source.name, arch.first)
             val dst = if (matching != null) {
                 File(modelsDir(rootDir), "asr/${matching.id}")
             } else {
@@ -558,10 +780,10 @@ object BuiltInSubtitleRuntime {
     private fun isInternalTempName(name: String): Boolean =
         name.startsWith(".staging-") || name.startsWith(".backup-") || name.startsWith(".stage-")
 
-    private fun discoverRuntimes(dir: File): List<File> {
+    private fun discoverRuntimes(dir: File, maxDepth: Int = 4): List<File> {
         if (!dir.isDirectory) return emptyList()
         val candidates = dir.walkTopDown()
-            .maxDepth(4)
+            .maxDepth(maxDepth)
             .onEnter { !isInternalTempName(it.name) }
             .filter {
                 !isInternalTempName(it.name) &&

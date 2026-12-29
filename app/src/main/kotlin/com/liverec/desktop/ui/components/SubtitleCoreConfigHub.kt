@@ -45,6 +45,8 @@ import com.liverec.desktop.data.AsrEngine
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SubtitleModelConfig
 import com.liverec.desktop.translate.BuiltInSubtitleRuntime
+import com.liverec.desktop.translate.BuiltInSubtitleState
+import com.liverec.desktop.translate.BuiltInSubtitleStatus
 import com.liverec.desktop.translate.EngineCatalog
 import com.liverec.desktop.translate.LocalAsrModelCatalog
 import com.liverec.desktop.translate.ModelPresets
@@ -53,13 +55,15 @@ import com.liverec.desktop.translate.SubtitleKeys
 import com.liverec.desktop.translate.subtitleTranslationEnabled
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.AppleColors
+import com.liverec.desktop.ui.theme.StatusColors
 
 /**
- * 语音与字幕二级主控面板（「核心引擎配置」），与移动端 6 行核心架构 1:1 对齐。
+ * 语音与字幕二级主控面板（「核心引擎配置」），聚焦语音识别、翻译大模型、术语库与仅识别模式。
  */
 @Composable
 internal fun SubtitleCoreConfigHub(
     config: MonitorConfig,
+    engineState: BuiltInSubtitleState? = null,
     onOpenEnginePicker: () -> Unit,
     onOpenAsrPicker: () -> Unit,
     onOpenGlossary: () -> Unit,
@@ -68,34 +72,60 @@ internal fun SubtitleCoreConfigHub(
 ) {
     val sub: SubtitleModelConfig = config.subtitleModel
     val terms by SubtitleGlossary.entriesFlow().collectAsState()
+    val keyRevision by SubtitleKeys.revision.collectAsState()
 
     val recognizeOnly = !subtitleTranslationEnabled(config)
     val canonicalProvider = if (recognizeOnly) "NONE" else ModelPresets.canonicalTranslationId(sub.translationProvider)
     val providerName = tr(EngineCatalog.translationDisplayName(canonicalProvider))
     val providerColor = Color(EngineCatalog.translationBrandColor(canonicalProvider))
-    val activeKey = SubtitleKeys.getTranslationKeyFor(canonicalProvider, sub.translationProvider)
+    val activeKey = remember(canonicalProvider, sub.translationProvider, keyRevision) {
+        SubtitleKeys.getTranslationKeyFor(canonicalProvider, sub.translationProvider)
+    }
+    val usingSharedTransKey = remember(canonicalProvider, keyRevision) {
+        SubtitleKeys.isUsingSharedTranslationKey(canonicalProvider)
+    }
     val activeSlot = EngineCatalog.resolveTranslationSlot(sub, canonicalProvider)
     val transSummary = when {
-        recognizeOnly || canonicalProvider == "NONE" -> tr("已开启仅识别模式，不调用翻译引擎 · 点击调整")
-        EngineCatalog.isKeylessTranslation(canonicalProvider) -> tr("{0}免密通道已就绪 · 点击切换/配置", providerName)
+        recognizeOnly || canonicalProvider == "NONE" -> tr("已开启仅识别模式，不调用翻译引擎 · 点击切换或配置")
+        EngineCatalog.isKeylessTranslation(canonicalProvider) -> tr("{0}免密通道已就绪 · 点击切换免费通道、API 或局域网模型", providerName)
+        activeKey.isNotBlank() && usingSharedTransKey ->
+            tr("{0}（已自动复用 ASR Key）· 点击切换或配置", activeSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(canonicalProvider) })
         activeKey.isNotBlank() || EngineCatalog.isOpenSourceTranslation(canonicalProvider) ->
-            tr("{0} · 点击切换/配置", activeSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(canonicalProvider) })
+            tr("{0} · 点击切换商业 API、局域网模型或免密通道", activeSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(canonicalProvider) })
         else -> tr("尚未填写 Key · 点击挑选引擎或切换免密通道")
     }
 
-    val isLocalAsr = sub.asrEngine == AsrEngine.SENSEVOICE_LOCAL
+    val isLocalAsr = config.subtitleEngineMode != "cloud" && sub.asrEngine == AsrEngine.SENSEVOICE_LOCAL
     val localPreset = remember(sub.asrLocalModelId) {
         LocalAsrModelCatalog.getPresetById(
             BuiltInSubtitleRuntime.root(),
             sub.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID },
         )
     }
-    val cloudAsrSpec = remember(sub.asrEngine) { EngineCatalog.findCloudAsr(sub.asrEngine) }
-    val asrPillLabel = tr(if (isLocalAsr) localPreset.shortName else (cloudAsrSpec?.shortName ?: sub.asrEngine.displayName))
+    val resolvedCloud = remember(config.subtitleModel, config.subtitleAsrApiUrl, config.subtitleAsrModel) {
+        EngineCatalog.resolveEffectiveCloudAsr(config)
+    }
+    val asrBaseLabel = tr(if (isLocalAsr) localPreset.shortName else (resolvedCloud.spec?.shortName ?: resolvedCloud.engine.displayName))
+    val asrReadyTint = when (engineState?.status) {
+        null, BuiltInSubtitleStatus.READY -> AppleColors.SystemGreen
+        BuiltInSubtitleStatus.FFMPEG_MISSING -> AppleColors.DangerText
+        BuiltInSubtitleStatus.DISABLED -> AppleColors.LabelSecondary
+        else -> StatusColors.Queued
+    }
+    val asrPillLabel = when (engineState?.status) {
+        BuiltInSubtitleStatus.RUNTIME_MISSING -> tr("{0} · 缺引擎", asrBaseLabel)
+        BuiltInSubtitleStatus.MODEL_MISSING -> tr("{0} · 待导入模型", asrBaseLabel)
+        BuiltInSubtitleStatus.CLOUD_CONFIG_MISSING -> tr("{0} · 待配置", asrBaseLabel)
+        else -> asrBaseLabel
+    }
     val asrSummary = if (isLocalAsr) {
-        tr("本地离线模型 ({0}) · 零流量 · VAD {1}s 切分", localPreset.architecture.name, sub.vadMaxSpeechSec)
+        tr("本地离线 8 套模型（与手机版通用）· VAD {0}s 切分 · 点击下载/导入", sub.vadMaxSpeechSec)
     } else {
-        tr("{0} · 云端 API · VAD {1}s", sub.asrModel.ifBlank { cloudAsrSpec?.defaultModel.orEmpty() }, sub.vadMaxSpeechSec)
+        val usingSharedAsrKey = remember(resolvedCloud.engine.id, keyRevision) {
+            SubtitleKeys.isUsingSharedAsrKey(resolvedCloud.engine.id)
+        }
+        val keyHint = if (usingSharedAsrKey) tr("（已复用翻译 Key）") else ""
+        tr("{0}{1} · 云端 API · VAD {2}s · 点击切换或测试连接", resolvedCloud.model, keyHint, sub.vadMaxSpeechSec)
     }
     val enabledTermsCount = terms.count { it.enabled }
 
@@ -105,7 +135,7 @@ internal fun SubtitleCoreConfigHub(
     ) {
         SubtitleSubPageHeader(
             title = tr("核心引擎配置"),
-            subtitle = tr("应用内自建语音识别与翻译 · 安装包不预装模型权重"),
+            subtitle = tr("先配语音识别 (ASR)，按需开启双语翻译与术语校正"),
             onBack = onBack,
             trailing = {
                 SubtitlePillBadge(text = tr("应用内自建"), tint = AppleColors.Accent)
@@ -115,7 +145,19 @@ internal fun SubtitleCoreConfigHub(
         SubtitleSectionLabel(tr("核心引擎"))
 
         SubtitleGroupedCard {
-            // 1. 翻译大模型
+            // 1. 语音识别 (ASR)
+            CoreHubNavigationRow(
+                icon = Icons.Outlined.Mic,
+                iconTint = asrReadyTint,
+                title = tr("语音识别 (ASR)"),
+                pillText = asrPillLabel,
+                pillColor = asrReadyTint,
+                subtitle = asrSummary,
+                onClick = onOpenAsrPicker,
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+            // 2. 翻译大模型
             CoreHubNavigationRow(
                 icon = Icons.Outlined.Language,
                 iconTint = providerColor,
@@ -127,43 +169,7 @@ internal fun SubtitleCoreConfigHub(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-            // 2. 其他引擎
-            CoreHubNavigationRow(
-                icon = Icons.Outlined.SwapHoriz,
-                iconTint = AppleColors.Accent,
-                title = tr("其他引擎"),
-                pillText = tr("切换 / 配置"),
-                pillColor = AppleColors.Accent,
-                subtitle = tr("免费通道、云端 API 与局域网模型"),
-                onClick = onOpenEnginePicker,
-            )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-            // 3. 语音识别 (ASR)
-            CoreHubNavigationRow(
-                icon = Icons.Outlined.Mic,
-                iconTint = AppleColors.SystemGreen,
-                title = tr("语音识别 (ASR)"),
-                pillText = asrPillLabel,
-                pillColor = AppleColors.SystemGreen,
-                subtitle = asrSummary,
-                onClick = onOpenAsrPicker,
-            )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-            // 4. 其他语音识别引擎
-            CoreHubNavigationRow(
-                icon = Icons.Outlined.SwapHoriz,
-                iconTint = AppleColors.SystemGreen,
-                title = tr("其他语音识别引擎"),
-                pillText = tr("切换 / 配置"),
-                pillColor = AppleColors.SystemGreen,
-                subtitle = tr("本地离线模型、百炼、硅基流动与兼容接口"),
-                onClick = onOpenAsrPicker,
-            )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
-
-            // 5. 专业术语库
+            // 3. 专业术语库
             CoreHubNavigationRow(
                 icon = Icons.AutoMirrored.Outlined.MenuBook,
                 iconTint = AppleColors.Accent,
@@ -175,7 +181,7 @@ internal fun SubtitleCoreConfigHub(
             )
             HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-            // 6. 音视频字幕仅识别不翻译
+            // 4. 音视频字幕仅识别不翻译
             val toggleInteraction = remember { MutableInteractionSource() }
             val toggleHovered by toggleInteraction.collectIsHoveredAsState()
             val toggleBg = animateHoverWash(hovered = toggleHovered)

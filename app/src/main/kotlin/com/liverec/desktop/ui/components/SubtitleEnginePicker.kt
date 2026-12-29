@@ -23,6 +23,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -94,9 +95,22 @@ internal fun SubtitleEnginePicker(
         EngineCatalog.resolveTranslationSlot(modelConfig, activeTileId)
     }
 
-    var draftKey by remember(activeTileId) {
-        mutableStateOf(SubtitleKeys.getTranslationKeyFor(activeTileId, modelConfig.translationProvider))
+    val keyRevision by SubtitleKeys.revision.collectAsState()
+    val resolvedKey = remember(activeTileId, modelConfig.translationProvider, keyRevision) {
+        SubtitleKeys.getTranslationKeyFor(activeTileId, modelConfig.translationProvider)
     }
+    var draftKey by remember(activeTileId, keyRevision) {
+        mutableStateOf(resolvedKey)
+    }
+    var keyEdited by remember(activeTileId, keyRevision) { mutableStateOf(false) }
+    val usingSharedTransKey = remember(activeTileId, keyRevision) {
+        SubtitleKeys.isUsingSharedTranslationKey(activeTileId)
+    }
+    val hasSharedAsrPartner = remember(activeTileId) {
+        com.liverec.desktop.translate.SubtitleKeyStore.sharedPartnerAsrForTranslation(activeTileId) != null
+    }
+    fun keyToPersist(): String =
+        if (usingSharedTransKey && !keyEdited) "" else draftKey
     var draftModel by remember(activeTileId, resolvedSlot.model) {
         mutableStateOf(resolvedSlot.model.ifBlank { EngineCatalog.defaultModelForTranslation(activeTileId) })
     }
@@ -366,12 +380,28 @@ internal fun SubtitleEnginePicker(
                     val keyUrl = if (categoryTab == 0) selectedApiSpec.keyUrl else ""
                     SubtitleSecretField(
                         value = draftKey,
-                        onValueChange = { draftKey = it },
-                        label = if (isOllamaLan) tr("访问密钥 / Bearer Token (本地局域网可留空)") else tr("API Key (仅保存给当前引擎)"),
+                        onValueChange = {
+                            draftKey = it
+                            keyEdited = true
+                        },
+                        label = if (isOllamaLan) tr("访问密钥 / Bearer Token (本地局域网可留空)") else tr("API Key (按引擎保存)"),
                         placeholder = if (isOllamaLan) tr("本地部署通常无需填写") else tr("粘贴 API Key…"),
                         actionLabel = if (keyUrl.isNotBlank()) tr("官网获取 Key") else null,
                         onActionClick = { DesktopUtils.openUrl(keyUrl) },
                     )
+                    if (usingSharedTransKey) {
+                        Text(
+                            text = tr("已自动复用「语音识别 (ASR)」中保存的同服务商 Key；如需单独指定请在此直接覆盖保存。"),
+                            fontSize = 11.5.sp,
+                            color = AppleColors.SuccessText,
+                        )
+                    } else if (hasSharedAsrPartner) {
+                        Text(
+                            text = tr("此服务商支持与「语音识别 (ASR)」共用同一把 Key，任填一处即可生效。"),
+                            fontSize = 11.5.sp,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
 
                     SubtitleFieldHeader(label = tr("模型名称（点击进入三级模型选择器）"))
                     Row(
@@ -382,7 +412,7 @@ internal fun SubtitleEnginePicker(
                             .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable {
-                                onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, draftKey, draftThinking, false)
+                                onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, keyToPersist(), draftThinking, false)
                                 onOpenModelPicker(activeTileId, draftModel, draftBaseUrl, draftKey)
                             }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -453,9 +483,9 @@ internal fun SubtitleEnginePicker(
                     )
 
                     SubtitleActionPair(
-                        secondaryLabel = tr("仅保存配置"),
+                        secondaryLabel = tr("保存并启用"),
                         onSecondary = {
-                            onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, draftKey, draftThinking, true)
+                            onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, keyToPersist(), draftThinking, true)
                             testBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已保存并启用 {0}（{1}）", displayName, draftModel)
                         },
                         primaryLabel = tr("保存并测试连接"),
@@ -475,7 +505,7 @@ internal fun SubtitleEnginePicker(
                                 }
                                 isTesting = false
                                 res.onSuccess { msg ->
-                                    onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, draftKey, draftThinking, true)
+                                    onSaveEngineConfig(activeTileId, draftModel, draftBaseUrl, keyToPersist(), draftThinking, true)
                                     testBanner = SubtitleBannerTone.SUCCESS to msg
                                 }.onFailure { err ->
                                     testBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "连接失败：{0}", err.message.orEmpty())

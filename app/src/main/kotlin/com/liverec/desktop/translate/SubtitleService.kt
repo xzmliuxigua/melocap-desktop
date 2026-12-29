@@ -270,7 +270,7 @@ object SubtitleService {
             val endpoint = options.asrApiUrl.ifBlank { resolvedCloud.endpoint }
             val isLocal = endpoint.isNotBlank() && EndpointUrlPolicy.isLocalOrPrivateUrl(endpoint)
             if (!isLocal) {
-                throw java.io.IOException("已关闭「允许字幕模块联网」，已中止后续云端识别上传")
+                throw java.io.IOException("已关闭「允许联网（在线识别与翻译）」，已中止后续云端识别上传")
             }
         }
     }

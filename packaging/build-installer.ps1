@@ -7,6 +7,7 @@ param(
     [string]$InnoCompiler = "E:\AI\toolchain\inno-setup\ISCC.exe",
     [string]$FfmpegSourceDir = "",
     [string]$LibMpvSourceDir = "",
+    [string]$SherpaOnnxSourceDir = "",
     [switch]$SkipGradleBuild,
     [switch]$SkipVersionCheck,
     [string]$WorkDir = "E:\AI\toolchain\_melocap_build"
@@ -270,6 +271,50 @@ try {
         }
     }
 
+    # 可选捆绑 sherpa-onnx-offline.exe 及配套 DLL（离线语音字幕运行引擎，严格不预装模型权重）
+    $ExplicitSherpa = -not [string]::IsNullOrWhiteSpace($SherpaOnnxSourceDir)
+    $SherpaExePath = ""
+    $SherpaResolvedDir = ""
+    if (-not $ExplicitSherpa) {
+        $SherpaCandidates = @(
+            (Join-Path $ProjectRoot "packaging\sherpa-onnx"),
+            "E:\AI\toolchain\sherpa-onnx"
+        )
+        foreach ($Candidate in $SherpaCandidates) {
+            if (Test-Path -LiteralPath $Candidate -PathType Container) {
+                $ExeHit = Get-ChildItem -LiteralPath $Candidate -Recurse -Depth 3 -Filter "sherpa-onnx-offline.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+                if ($null -ne $ExeHit) {
+                    $SherpaOnnxSourceDir = $Candidate
+                    break
+                }
+            }
+        }
+    }
+    elseif (-not [System.IO.Path]::IsPathRooted($SherpaOnnxSourceDir)) {
+        $SherpaOnnxSourceDir = Join-Path $ProjectRoot $SherpaOnnxSourceDir
+    }
+    if (-not [string]::IsNullOrWhiteSpace($SherpaOnnxSourceDir)) {
+        $SherpaOnnxSourceDir = [System.IO.Path]::GetFullPath((Resolve-Path -LiteralPath $SherpaOnnxSourceDir).ProviderPath)
+        if (Test-PathWithinDirectory -Path $SherpaOnnxSourceDir -Directory $WorkDir) {
+            throw "sherpa-onnx 来源目录不能等于 WorkDir 或位于其下，请使用 -SherpaOnnxSourceDir 指定独立目录：$SherpaOnnxSourceDir"
+        }
+        Assert-PlainDirectoryPath -Path $SherpaOnnxSourceDir -Label "sherpa-onnx 来源目录"
+        $ExeHit = Get-ChildItem -LiteralPath $SherpaOnnxSourceDir -Recurse -Depth 3 -Filter "sherpa-onnx-offline.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $ExeHit) {
+            if ($ExplicitSherpa) {
+                throw "指定的 -SherpaOnnxSourceDir 中缺少 sherpa-onnx-offline.exe：$SherpaOnnxSourceDir"
+            }
+        }
+        else {
+            if ($ExeHit.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                throw "sherpa-onnx-offline.exe 必须使用实际文件，不能使用符号链接：$($ExeHit.FullName)"
+            }
+            $SherpaExePath = $ExeHit.FullName
+            $SherpaResolvedDir = $ExeHit.DirectoryName
+            Assert-PlainDirectoryPath -Path $SherpaResolvedDir -Label "sherpa-onnx 运行目录"
+        }
+    }
+
     foreach ($Dir in $WorkSubdirs) {
         Assert-PlainDirectoryPath -Path $Dir -Label "打包工作目录"
         if ((Test-PathWithinDirectory -Path $JavaHome -Directory $Dir) -or
@@ -376,6 +421,33 @@ try {
                 Copy-Item -LiteralPath $LibMpvLicensePath -Destination (Join-Path $StageDir "libmpv-LICENSE.txt") -Force
             }
         }
+        $SherpaOnnxSha256 = $null
+        if (-not [string]::IsNullOrWhiteSpace($SherpaExePath) -and -not [string]::IsNullOrWhiteSpace($SherpaResolvedDir)) {
+            $StageSherpaDir = Join-Path $StageDir "bin\sherpa-onnx"
+            [void][System.IO.Directory]::CreateDirectory($StageSherpaDir)
+            Copy-Item -LiteralPath $SherpaExePath -Destination $StageSherpaDir -Force
+            Get-ChildItem -LiteralPath $SherpaResolvedDir -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+                if (-not ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+                    Copy-Item -LiteralPath $_.FullName -Destination $StageSherpaDir -Force
+                }
+            }
+            $LicCopied = $false
+            foreach ($LicName in @("LICENSE", "LICENSE.txt", "sherpa-onnx-LICENSE.txt")) {
+                if ($LicCopied) { break }
+                foreach ($LicBase in @($SherpaResolvedDir, $SherpaOnnxSourceDir)) {
+                    $LicCandidate = Join-Path $LicBase $LicName
+                    if (Test-Path -LiteralPath $LicCandidate -PathType Leaf) {
+                        if ((Get-Item -LiteralPath $LicCandidate -Force).Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+                            throw "sherpa-onnx 许可证必须使用实际文件，不能使用符号链接：$LicCandidate"
+                        }
+                        Copy-Item -LiteralPath $LicCandidate -Destination (Join-Path $StageSherpaDir "sherpa-onnx-LICENSE.txt") -Force
+                        $LicCopied = $true
+                        break
+                    }
+                }
+            }
+            $SherpaOnnxSha256 = (Get-FileHash -LiteralPath (Join-Path $StageSherpaDir "sherpa-onnx-offline.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
         $StageJar = Join-Path $StageDir "app\$JarName"
         Assert-RequiredFile -Path $StageJar -Label "待打包的 UberJar"
 
@@ -391,6 +463,7 @@ try {
             ffmpeg_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffmpeg.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
             ffprobe_sha256 = (Get-FileHash -LiteralPath (Join-Path $StageDir "ffprobe.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
             libmpv_sha256 = $LibMpvSha256
+            sherpa_onnx_sha256 = $SherpaOnnxSha256
             runtime_modules = $RuntimeModules
         }
         $Utf8WithoutBom = New-Object System.Text.UTF8Encoding($false)

@@ -227,6 +227,7 @@ fun PlayerScreen(
     windowState: WindowState? = null,
     initialMarker: PlaybackMarkerTarget? = null,
     onBack: () -> Unit,
+    onOpenSubtitleSettings: (() -> Unit)? = null,
 ) {
     val config by MonitorHost.config.collectAsState()
     val language = LocalAppLanguage.current
@@ -1924,8 +1925,13 @@ fun PlayerScreen(
             }
         }
 
-        if (allowSubtitleTools && subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(files, sessionDir,
-            onDismiss = { subtitleOpen = false }, onChanged = { subtitleRevision++ })
+        if (allowSubtitleTools && subtitleOpen) com.liverec.desktop.ui.components.SubtitleDialog(
+            files = files,
+            sessionDir = sessionDir,
+            onDismiss = { subtitleOpen = false },
+            onChanged = { subtitleRevision++ },
+            onOpenSubtitleSettings = onOpenSubtitleSettings,
+        )
 
         if (mediaInfoOpen) {
             PlayerMediaInfoDialogSlot(

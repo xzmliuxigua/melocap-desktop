@@ -380,6 +380,7 @@ internal fun SessionDetailSheet(
     onPlaySegment: ((File) -> Unit)? = null,
     segmentsOverride: List<File>? = null,
     onRefreshLibrary: () -> Unit = {},
+    onOpenSubtitleSettings: (() -> Unit)? = null,
     externalChildOverlayOpen: Boolean = false,
 ) {
     val strings = LocalAppStrings.current
@@ -392,6 +393,13 @@ internal fun SessionDetailSheet(
             sessionDir = summary.dir,
             onDismiss = { subtitleFiles = null },
             onChanged = onRefreshLibrary,
+            onOpenSubtitleSettings = onOpenSubtitleSettings?.let { open ->
+                {
+                    subtitleFiles = null
+                    onDismiss()
+                    open()
+                }
+            },
         )
     }
     var highlightsFiles by remember(summary.dir.absolutePath) { mutableStateOf<List<File>?>(null) }

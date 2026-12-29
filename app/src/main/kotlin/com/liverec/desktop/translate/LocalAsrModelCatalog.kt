@@ -46,6 +46,7 @@ object LocalAsrModelCatalog {
     const val BACKUP_QUARK_URL = "https://pan.quark.cn/s/9384054ab880"
     const val BACKUP_BAIDU_URL = "https://pan.baidu.com/s/1-AbTHM6BJnjf8zqVF3flwg?pwd=mich"
     const val BACKUP_BAIDU_PWD = "mich"
+    const val RUNTIME_RELEASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases"
 
     val PRESETS: List<LocalAsrModelPreset> = listOf(
         LocalAsrModelPreset(
@@ -372,8 +373,9 @@ object LocalAsrModelCatalog {
                 return LocalAsrProbeResult(isReady = true, modelDir = dir, files = direct)
             }
             val subdirs = dir.listFiles { f -> f.isDirectory } ?: emptyArray()
+            val parentHasFireRed = architecture == LocalAsrArch.FIRE_RED_ASR && isFireRedName(dir.name)
             for (sub in subdirs) {
-                val subFiles = checkFilesForArch(sub, architecture)
+                val subFiles = checkFilesForArch(sub, architecture, allowFireRedWithoutMarker = parentHasFireRed)
                 if (subFiles != null) {
                     return LocalAsrProbeResult(isReady = true, modelDir = sub, files = subFiles)
                 }
@@ -382,32 +384,97 @@ object LocalAsrModelCatalog {
         return LocalAsrProbeResult(isReady = false, modelDir = null, files = emptyMap())
     }
 
-    fun detectArchitecture(dir: File): Pair<LocalAsrArch, Map<String, File>>? {
+    private val LEADING_INDEX_REGEX = Regex("""^\d+[_\-\s]+""")
+
+    private fun isFireRedName(raw: String): Boolean =
+        raw.contains("firered", ignoreCase = true) ||
+            raw.contains("fire-red", ignoreCase = true) ||
+            raw.contains("fire_red", ignoreCase = true)
+
+    fun hasTransducerJoiner(dir: File): Boolean {
+        if (!dir.isDirectory) return false
+        val files = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return false
+        return files.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+    }
+
+    fun findMatchingPreset(archiveOrDirName: String, arch: LocalAsrArch): LocalAsrModelPreset? {
+        if (arch == LocalAsrArch.WHISPER) {
+            val lower = archiveOrDirName.lowercase()
+            return when {
+                lower.contains("turbo") || lower.contains("large") -> PRESETS.firstOrNull { it.id == "whisper-large-v3-turbo" }
+                lower.contains("small") -> PRESETS.firstOrNull { it.id == "whisper-small" }
+                lower.contains("tiny") -> PRESETS.firstOrNull { it.id == "whisper-tiny" }
+                else -> PRESETS.firstOrNull { it.architecture == arch }
+            }
+        }
+        return PRESETS.firstOrNull { it.architecture == arch }
+    }
+
+    private val ARCHIVE_SUFFIX_REGEX = Regex("""(?i)\.(tar\.bz2|tbz2|tar\.gz|tgz|tar|zip)$""")
+
+    fun cleanCustomDisplayName(rawArchiveName: String): String {
+        val base = rawArchiveName.trim().replace(ARCHIVE_SUFFIX_REGEX, "").trim()
+        val stripped = base.replace(LEADING_INDEX_REGEX, "").trim()
+        return stripped.ifBlank { base }.take(28)
+    }
+
+    fun detectArchitecture(
+        dir: File,
+        nameHints: List<String> = emptyList(),
+        preferredArch: LocalAsrArch? = null,
+    ): Pair<LocalAsrArch, Map<String, File>>? {
         if (!dir.isDirectory) return null
         val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
-        val hasParaformer = allFiles.any { it.name.contains("paraformer", ignoreCase = true) } ||
-            dir.name.contains("paraformer", ignoreCase = true)
-        val order = if (hasParaformer) {
-            listOf(
-                LocalAsrArch.PARAFORMER,
-                LocalAsrArch.MOONSHINE,
-                LocalAsrArch.QWEN3_ASR,
-                LocalAsrArch.FIRE_RED_ASR,
-                LocalAsrArch.WHISPER,
-                LocalAsrArch.SENSE_VOICE,
-            )
-        } else {
-            listOf(
-                LocalAsrArch.MOONSHINE,
-                LocalAsrArch.QWEN3_ASR,
-                LocalAsrArch.FIRE_RED_ASR,
-                LocalAsrArch.WHISPER,
-                LocalAsrArch.SENSE_VOICE,
-                LocalAsrArch.PARAFORMER,
-            )
+        val hasJoiner = allFiles.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+        if (hasJoiner) return null
+
+        val combinedHints = buildList {
+            add(dir.name)
+            addAll(nameHints)
+            allFiles.forEach { add(it.name) }
+        }.joinToString(" ")
+
+        val hasParaformer = combinedHints.contains("paraformer", ignoreCase = true)
+        val hasFireRed = isFireRedName(combinedHints)
+        val hasSenseVoice = combinedHints.contains("sensevoice", ignoreCase = true) ||
+            combinedHints.contains("sense_voice", ignoreCase = true) ||
+            combinedHints.contains("sense-voice", ignoreCase = true)
+        val hasWhisper = combinedHints.contains("whisper", ignoreCase = true) ||
+            allFiles.any { f ->
+                val lower = f.name.lowercase()
+                lower.endsWith(".onnx") && (
+                    lower.startsWith("tiny-") || lower.startsWith("small-") || lower.startsWith("turbo-") ||
+                        lower.startsWith("base-") || lower.startsWith("medium-") || lower.startsWith("large-")
+                    )
+            }
+
+        val preferFireRed = hasFireRed || (!hasWhisper && preferredArch == LocalAsrArch.FIRE_RED_ASR)
+        val preferParaformer = hasParaformer || (!hasSenseVoice && preferredArch == LocalAsrArch.PARAFORMER)
+
+        val order = buildList {
+            add(LocalAsrArch.MOONSHINE)
+            add(LocalAsrArch.QWEN3_ASR)
+            if (preferFireRed) {
+                add(LocalAsrArch.FIRE_RED_ASR)
+                add(LocalAsrArch.WHISPER)
+            } else {
+                add(LocalAsrArch.WHISPER)
+                add(LocalAsrArch.FIRE_RED_ASR)
+            }
+            if (preferParaformer) {
+                add(LocalAsrArch.PARAFORMER)
+                add(LocalAsrArch.SENSE_VOICE)
+            } else {
+                add(LocalAsrArch.SENSE_VOICE)
+                add(LocalAsrArch.PARAFORMER)
+            }
         }
         for (arch in order) {
-            val matched = checkFilesForArch(dir, arch)
+            val matched = checkFilesForArch(
+                dir = dir,
+                arch = arch,
+                allowFireRedWithoutMarker = (arch == LocalAsrArch.FIRE_RED_ASR && preferFireRed),
+            )
             if (matched != null) return arch to matched
         }
         val ggml = allFiles.firstOrNull {
@@ -419,15 +486,20 @@ object LocalAsrModelCatalog {
         return null
     }
 
-    fun checkFilesForArch(dir: File, arch: LocalAsrArch): Map<String, File>? {
+    fun checkFilesForArch(
+        dir: File,
+        arch: LocalAsrArch,
+        allowFireRedWithoutMarker: Boolean = false,
+    ): Map<String, File>? {
         if (!dir.isDirectory) return null
         val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
+        val hasJoiner = allFiles.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
 
         when (arch) {
             LocalAsrArch.SENSE_VOICE, LocalAsrArch.PARAFORMER -> {
                 val hasEncDec = allFiles.any { it.name.contains("encoder", ignoreCase = true) } &&
                     allFiles.any { it.name.contains("decoder", ignoreCase = true) }
-                if (hasEncDec) return null
+                if (hasEncDec || hasJoiner) return null
                 val modelFile = allFiles.firstOrNull { it.name == "model.int8.onnx" }
                     ?: allFiles.firstOrNull { it.name == "model.onnx" }
                     ?: allFiles.firstOrNull { it.name.endsWith(".onnx") && !it.name.contains("vad") }
@@ -438,6 +510,7 @@ object LocalAsrModelCatalog {
                 }
             }
             LocalAsrArch.WHISPER -> {
+                if (hasJoiner) return null
                 val encFiles = allFiles.filter { it.name.contains("encoder", ignoreCase = true) && it.name.endsWith(".onnx") }
                 val decFiles = allFiles.filter { it.name.contains("decoder", ignoreCase = true) && it.name.endsWith(".onnx") }
                 val tokensFile = allFiles.firstOrNull { it.name.contains("tokens", ignoreCase = true) && it.name.endsWith(".txt") }
@@ -479,8 +552,10 @@ object LocalAsrModelCatalog {
                 }
             }
             LocalAsrArch.FIRE_RED_ASR -> {
-                val hasFireRedMarker = allFiles.any { it.name.contains("firered", ignoreCase = true) } ||
-                    dir.name.contains("firered", ignoreCase = true)
+                if (hasJoiner) return null
+                val hasFireRedMarker = allowFireRedWithoutMarker ||
+                    allFiles.any { isFireRedName(it.name) } ||
+                    isFireRedName(dir.name)
                 if (!hasFireRedMarker) return null
                 val encFiles = allFiles.filter { it.name.contains("encoder", ignoreCase = true) && it.name.endsWith(".onnx") }
                 val decFiles = allFiles.filter { it.name.contains("decoder", ignoreCase = true) && it.name.endsWith(".onnx") }

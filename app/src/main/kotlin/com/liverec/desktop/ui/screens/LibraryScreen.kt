@@ -224,6 +224,7 @@ fun LibraryScreen(
     targetRoomKey: String? = null,
     targetRoomNonce: Int = 0,
     onTargetRoomConsumed: () -> Unit = {},
+    onOpenSubtitleSettings: (() -> Unit)? = null,
 ) {
     val config by MonitorHost.store.config.collectAsState()
     val keepForeverRoomKeys by remember {
@@ -266,6 +267,7 @@ fun LibraryScreen(
         targetRoomKey = targetRoomKey,
         targetRoomNonce = targetRoomNonce,
         onTargetRoomConsumed = onTargetRoomConsumed,
+        onOpenSubtitleSettings = onOpenSubtitleSettings,
     )
 }
 
@@ -284,6 +286,7 @@ internal fun LibraryWorkbench(
     targetRoomKey: String? = null,
     targetRoomNonce: Int = 0,
     onTargetRoomConsumed: () -> Unit = {},
+    onOpenSubtitleSettings: (() -> Unit)? = null,
 ) {
     val strings = LocalAppStrings.current
     val ls = strings.library
@@ -1173,6 +1176,7 @@ internal fun LibraryWorkbench(
                     visible = detailVisible,
                     allowMotion = allowMotion && !isWindowResizing,
                     onRefreshLibrary = { refreshTrigger++ },
+                    onOpenSubtitleSettings = onOpenSubtitleSettings,
                     externalChildOverlayOpen = inspectingDanmakuSession != null ||
                         burnOptionsDialog != null ||
                         propertiesDialogTarget != null ||
@@ -1312,6 +1316,7 @@ internal fun LibraryWorkbench(
                 sessionDir = session.dir,
                 onDismiss = { subtitleDialogTarget = null },
                 onChanged = { refreshTrigger++ },
+                onOpenSubtitleSettings = onOpenSubtitleSettings,
             )
         }
 

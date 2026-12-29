@@ -259,8 +259,9 @@ object SubtitleTranslator {
         val rawEndpoint = resolveTranslationEndpoint(canonical, cfg.translationBaseUrl.ifBlank { slot.baseUrl })
         val endpoint = validateEndpointSafe(rawEndpoint, EngineCatalog.translationDisplayName(canonical))
             ?: return cues to listOf("翻译服务地址校验失败，已保留原文")
+        val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
         val needKey = !EngineCatalog.isKeyOptionalTranslation(canonical) && !EndpointUrlPolicy.isLocalOrPrivateUrl(endpoint)
-        if (needKey && apiKey.isBlank()) {
+        if (needKey && cleanKey.isBlank()) {
             val msg = "未填写 ${EngineCatalog.translationDisplayName(canonical)} API Key，保留原文字幕"
             AppLog.w(TAG, msg)
             return cues to listOf(msg)
@@ -338,10 +339,11 @@ object SubtitleTranslator {
                 }
             }.toString()
 
+            val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
             val request = Request.Builder()
                 .url(endpoint)
                 .apply {
-                    if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}")
+                    if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey")
                 }
                 .post(bodyJson.toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
@@ -405,7 +407,8 @@ object SubtitleTranslator {
                         displayName,
                     )
                     val isLocal = EndpointUrlPolicy.isLocalOrPrivateUrl(endpoint)
-                    if (!EngineCatalog.isKeyOptionalTranslation(canonical) && !isLocal && apiKey.isBlank()) {
+                    val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
+                    if (!EngineCatalog.isKeyOptionalTranslation(canonical) && !isLocal && cleanKey.isBlank()) {
                         throw IOException("请先填写 $displayName API Key")
                     }
                     val chosenModel = model.trim().ifBlank { defaultModelFor(canonical) }
@@ -424,7 +427,7 @@ object SubtitleTranslator {
                     val req = Request.Builder()
                         .url(endpoint)
                         .apply {
-                            if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}")
+                            if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey")
                         }
                         .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
@@ -472,9 +475,10 @@ object SubtitleTranslator {
             if (modelsEndpoint.isBlank()) {
                 emptyList()
             } else {
+                val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
                 val req = Request.Builder()
                     .url(modelsEndpoint)
-                    .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}") }
+                    .apply { if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey") }
                     .get()
                     .build()
                 probeClient.newCall(req).execute().use { resp ->
@@ -517,9 +521,10 @@ object SubtitleTranslator {
                     "messages",
                     JSONArray().put(JSONObject().put("role", "user").put("content", "ping")),
                 )
+            val cleanKey = SubtitleKeyStore.sanitizeApiKey(apiKey)
             val req = Request.Builder()
                 .url(chatEndpoint)
-                .apply { if (apiKey.isNotBlank()) header("Authorization", "Bearer ${apiKey.trim()}") }
+                .apply { if (cleanKey.isNotBlank()) header("Authorization", "Bearer $cleanKey") }
                 .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             client.newCall(req).execute().use { resp ->

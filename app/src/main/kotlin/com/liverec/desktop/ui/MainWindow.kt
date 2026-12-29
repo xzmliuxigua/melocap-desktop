@@ -288,6 +288,16 @@ fun MainWindow(
     }
 
     val scope = rememberCoroutineScope()
+    var settingsInitialTab by remember { mutableStateOf(SettingsTab.RECORDING) }
+    var settingsTabNonce by remember { mutableIntStateOf(0) }
+    val openSubtitleSettings: () -> Unit = {
+        playback = null
+        usageOpen = false
+        navChangedByKeyboard = false
+        settingsInitialTab = SettingsTab.SUBTITLE
+        settingsTabNonce++
+        selectedNav = NavItem.SETTINGS
+    }
     var isDraggingExternal by remember { mutableStateOf(false) }
     var droppedRoomPrefill by remember { mutableStateOf<String?>(null) }
     var droppedConfigImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
@@ -494,6 +504,9 @@ fun MainWindow(
                     val onSelectNav = remember {
                         { nav: NavItem ->
                             navChangedByKeyboard = false
+                            if (nav == NavItem.SETTINGS) {
+                                settingsInitialTab = SettingsTab.RECORDING
+                            }
                             selectedNav = nav
                             usageOpen = false
                         }
@@ -613,6 +626,7 @@ fun MainWindow(
                                             targetRoomKey = libraryTargetRoomKey,
                                             targetRoomNonce = libraryTargetNonce,
                                             onTargetRoomConsumed = { libraryTargetRoomKey = null },
+                                            onOpenSubtitleSettings = openSubtitleSettings,
                                         )
                                         NavItem.EDITING -> {
                                             EditingScreen(
@@ -644,7 +658,8 @@ fun MainWindow(
                                                 navChangedByKeyboard = false
                                                 usageOpen = true
                                             },
-                                            initialTab = SettingsTab.RECORDING,
+                                            initialTab = settingsInitialTab,
+                                            initialTabNonce = settingsTabNonce,
                                             hotkeyStatusFlow = hotkeyStatusFlow,
                                         )
                                         NavItem.ABOUT -> AboutScreen(onOpenUsage = {
@@ -698,6 +713,7 @@ fun MainWindow(
                                     allowSubtitleTools = current.allowSubtitleTools,
                                     windowState = windowState,
                                     onBack = { playback = null },
+                                    onOpenSubtitleSettings = openSubtitleSettings,
                                 )
                             }
                         }
