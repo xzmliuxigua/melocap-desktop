@@ -738,7 +738,8 @@ internal fun <T, K : Any> DraggableCardGrid(
                 val accent = itemBorderColor(item)
                 val itemModifier = Modifier
                     .animateItem(
-                        fadeInSpec = if (effectiveItemMotion) tween(AppMotion.PageEnterMs) else null,
+                        // 禁用网格项默认淡入，避免保活切页或列表重挂载时全部卡片首帧透明度归零闪黑
+                        fadeInSpec = null,
                         placementSpec = if (effectiveItemMotion) AppMotion.PlacementSpring else null,
                         fadeOutSpec = if (effectiveItemMotion) tween(AppMotion.QuickDurationMs) else null,
                     )

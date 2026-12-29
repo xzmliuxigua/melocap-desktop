@@ -469,8 +469,12 @@ object EditingExportController {
                                 )
                             }
                             runCatching {
-                                if (outcome.output.parentFile?.canonicalFile == ExportLibrary.root().canonicalFile) {
+                                val outCanonical = outcome.output.canonicalFile
+                                if (outCanonical.parentFile == ExportLibrary.root().canonicalFile) {
                                     ExportLibrary.notifyChanged()
+                                }
+                                if (outCanonical.toPath().startsWith(RecordingStorage.root().canonicalFile.toPath())) {
+                                    RecordingStorage.notifyChanged()
                                 }
                             }
                         }

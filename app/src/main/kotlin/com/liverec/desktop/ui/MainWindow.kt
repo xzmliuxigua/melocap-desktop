@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -38,8 +39,10 @@ import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
@@ -61,14 +64,20 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
@@ -81,14 +90,22 @@ import androidx.compose.ui.window.WindowState
 import androidx.compose.ui.zIndex
 import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.core.HotkeyStatus
+import com.liverec.desktop.data.AvatarCache
 import com.liverec.desktop.data.ConfigTransfer
 import com.liverec.desktop.data.ImportedConfig
 import com.liverec.desktop.data.MergeOutcome
+import com.liverec.desktop.editing.ClipProject
+import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSourceKind
 import com.liverec.desktop.editing.EditingExportController
+import com.liverec.desktop.editing.EditingStorage
+import com.liverec.desktop.export.ExportLibrary
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
+import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.playbackRequestForTarget
 import com.liverec.desktop.postprocess.ConversionController
+import com.liverec.desktop.postprocess.FFmpegEngine
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
@@ -100,6 +117,7 @@ import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.AvatarPaletteCache
 import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopDropOverlay
@@ -112,6 +130,12 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import com.liverec.desktop.ui.components.LocalCardAmbientPhase
 import com.liverec.desktop.ui.components.LocalIsWindowDragging
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
+import com.liverec.desktop.ui.components.LocalRecordingPulseAllowed
+import com.liverec.desktop.ui.components.LocalTabActive
+import com.liverec.desktop.ui.components.MediaViewSelector
+import com.liverec.desktop.ui.components.StreamerAvatar
+import com.liverec.desktop.ui.components.ThumbnailCache
+import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalThemeTransitionController
@@ -125,8 +149,12 @@ import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.WindowEdgeResizeHandles
 import com.liverec.desktop.ui.components.WindowResizeFreezeHost
 import com.liverec.desktop.ui.components.animateHoverWash
+import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.luminous3dCard
+import com.liverec.desktop.ui.components.prewarmAvatarMoodGlow
+import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.AppStrings
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -143,7 +171,9 @@ import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -189,6 +219,7 @@ private class OffsetHolder(var value: Offset? = null)
 var onNavRequested: ((NavItem) -> Unit)? = null
 var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
 
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 fun MainWindow(
     windowState: WindowState? = null,
@@ -212,6 +243,157 @@ fun MainWindow(
     var replaySaveEvent by remember { mutableStateOf<ReplaySaveEvent?>(null) }
     LaunchedEffect(Unit) {
         ReplayController.saveEvents.collect { replaySaveEvent = it }
+    }
+
+    // 真实桌面窗口启动稳定 350ms 后阶段 1 后台 IO 静默预热：
+    // 预解析 FFmpeg + 预扫录播/剪辑/作品列表 + 最多 24 房磁盘头像/色板/柔光底图 + 录播前 3 房与剪辑前 6 草稿的已有本地封面（零 ffmpeg 子进程）。
+    var stage1PrewarmDone by remember { mutableStateOf(false) }
+    var stage2PrewarmDone by remember { mutableStateOf(false) }
+    LaunchedEffect(windowScope != null, showcasePreview) {
+        if (windowScope == null || showcasePreview) return@LaunchedEffect
+        delay(PREWARM_STARTUP_DELAY_MS)
+        try {
+            withContext(Dispatchers.IO) {
+                val resolvedFfmpeg = runCatching {
+                    FFmpegEngine.resolveFfmpegPath(MonitorHost.config.value.ffmpegPath)
+                }.getOrDefault(MonitorHost.config.value.ffmpegPath)
+
+                val recRoot = RecordingStorage.root()
+                val recRootPath = recRoot.absolutePath
+                val prewarmedSessions = if (!MediaScreenCache.librarySessionsByRoot.containsKey(recRootPath)) {
+                    val revAtStart = RecordingStorage.revision.value
+                    runCatching { RecordingStorage.sessions(recRoot) }.getOrNull()?.also { list ->
+                        if (RecordingStorage.root().absolutePath == recRootPath &&
+                            RecordingStorage.revision.value == revAtStart
+                        ) {
+                            MediaScreenCache.putLibrarySessions(recRootPath, list, revAtStart, onlyIfAbsent = true)
+                        }
+                    }
+                } else {
+                    MediaScreenCache.librarySessionsByRoot[recRootPath]
+                }
+
+                currentCoroutineContext().ensureActive()
+                val projectsRoot = EditingStorage.projectsRoot(recRoot)
+                val projectsRootKey = MediaScreenCache.rootKeyFor(projectsRoot)
+                val prewarmedProjects = if (!MediaScreenCache.editingProjectsByRoot.containsKey(projectsRootKey)) {
+                    val editRevAtStart = EditingStorage.revision.value
+                    runCatching { EditingStorage.projects(recRoot).list() }.getOrNull()?.also { list ->
+                        if (EditingStorage.revision.value == editRevAtStart) {
+                            MediaScreenCache.putEditingProjects(projectsRootKey, list, editRevAtStart, onlyIfAbsent = true)
+                        }
+                    }
+                } else {
+                    MediaScreenCache.editingProjectsByRoot[projectsRootKey]
+                }
+
+                currentCoroutineContext().ensureActive()
+                val exportRoot = ExportLibrary.root(recRoot)
+                val exportRootPath = exportRoot.absolutePath
+                if (!MediaScreenCache.exportItemsByRoot.containsKey(exportRootPath)) {
+                    runCatching { ExportLibrary.items(exportRoot) }.getOrNull()?.let { list ->
+                        MediaScreenCache.exportItemsByRoot.putIfAbsent(exportRootPath, list)
+                    }
+                }
+
+                // 仅从磁盘预热最多 24 个已关注/历史房间的头像主色与 72×72 柔光底图（零网络请求、全覆盖监控 + 录播库常见房间）
+                val candidateRooms = LinkedHashMap<String, String>(PREWARM_MAX_AVATAR_ROOMS + 4)
+                val directory = RoomDirectory.entries.value
+                val streamerBudget = PREWARM_MAX_AVATAR_ROOMS - 10
+                for (streamer in MonitorHost.streamers.value) {
+                    if (candidateRooms.size >= streamerBudget) break
+                    val key = "${streamer.platform.key}:${streamer.roomId}"
+                    val name = streamer.displayName.takeIf { it.isNotBlank() }
+                        ?: directory[key]?.anchorName?.takeIf { it.isNotBlank() }
+                        ?: streamer.roomId
+                    candidateRooms.putIfAbsent(key, name)
+                }
+                if (!prewarmedSessions.isNullOrEmpty() && candidateRooms.size < PREWARM_MAX_AVATAR_ROOMS) {
+                    for (session in prewarmedSessions) {
+                        if (candidateRooms.size >= PREWARM_MAX_AVATAR_ROOMS) break
+                        val platformKey = session.platformKey.takeIf { it.isNotBlank() } ?: continue
+                        val roomId = session.roomId.takeIf { it.isNotBlank() } ?: continue
+                        val key = "$platformKey:$roomId"
+                        if (key !in candidateRooms) {
+                            val name = directory[key]?.anchorName?.takeIf { it.isNotBlank() }
+                                ?: session.meta?.anchorName?.takeIf { it.isNotBlank() }
+                                ?: session.meta?.displayName?.takeIf { it.isNotBlank() }
+                                ?: roomId
+                            candidateRooms[key] = name
+                        }
+                    }
+                }
+                for ((roomKey, name) in candidateRooms) {
+                    currentCoroutineContext().ensureActive()
+                    val revBefore = AvatarCache.revisionOf(roomKey)
+                    var bmp = AvatarCache.cachedSync(roomKey) ?: AvatarCache.loadCachedOrDisk(roomKey) ?: continue
+                    var rev = AvatarCache.revisionOf(roomKey)
+                    if (rev != revBefore) {
+                        val refreshed = AvatarCache.cachedSync(roomKey) ?: continue
+                        bmp = refreshed
+                        rev = AvatarCache.revisionOf(roomKey)
+                    }
+                    val paletteKey = "$roomKey#$rev"
+                    val fallback = AvatarTones[avatarChipOf(name).toneIndex]
+                    AvatarPaletteCache.dominantColorOf(paletteKey, bmp, fallback)
+                    prewarmAvatarMoodGlow(paletteKey, bmp)
+                }
+
+                // 预热录播库最新 3 位主播的前 6 场已有本地封面（上限 14 张，零 ffmpeg 子进程），点进主播首帧直出
+                if (!prewarmedSessions.isNullOrEmpty()) {
+                    val mediaCache = MediaScreenCache.libraryMediaCacheFor(recRootPath)
+                    val topGroups = groupSessions(prewarmedSessions).take(PREWARM_LIBRARY_TOP_ROOMS)
+                    var prewarmedCovers = 0
+                    val hadFfmpeg = resolvedFfmpeg.isNotBlank()
+                    outer@ for (group in topGroups) {
+                        for (session in group.sessions.take(PREWARM_LIBRARY_COVERS_PER_ROOM)) {
+                            if (prewarmedCovers >= PREWARM_LIBRARY_MAX_COVERS) break@outer
+                            currentCoroutineContext().ensureActive()
+                            val cover = session.existingCoverFile ?: continue
+                            if (ThumbnailCache.load(cover) != null) {
+                                prewarmedCovers++
+                            }
+                            val metaDuration = session.meta?.durationMillis ?: 0L
+                            if (metaDuration > 0L) {
+                                mediaCache.putIfAbsent(
+                                    session.dir.absolutePath,
+                                    SessionMedia(
+                                        thumbnail = cover,
+                                        durationMillis = metaDuration,
+                                        thumbnailVersion = session.existingCoverLastModifiedMillis,
+                                        stamp = SessionMediaStamp(
+                                            lastModifiedMillis = session.lastModifiedMillis,
+                                            occupiedBytes = session.occupiedBytes,
+                                            segmentCount = session.segmentCount,
+                                            metaDurationMillis = metaDuration,
+                                            hadFfmpeg = hadFfmpeg,
+                                        ),
+                                        hasDanmaku = session.hasDanmaku,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 预热剪辑专区前 6 个草稿的已有本地封面（仅读已存在图片，绝不拉起 ffmpeg）
+                if (!prewarmedProjects.isNullOrEmpty()) {
+                    val projectStore = EditingStorage.projects(recRoot)
+                    for (entry in prewarmedProjects.take(PREWARM_EDITING_MAX_COVERS)) {
+                        currentCoroutineContext().ensureActive()
+                        val previewKey = MediaScreenCache.editingPreviewKey(projectsRootKey, entry)
+                        if (MediaScreenCache.editingPreviewPathsByKey.containsKey(previewKey)) continue
+                        val projectDir = projectStore.dirOf(entry.id)
+                        val coverFile = resolveExistingProjectCoverNoFfmpeg(recRoot, projectDir, entry.project) ?: continue
+                        if (ThumbnailCache.load(coverFile) != null) {
+                            MediaScreenCache.editingPreviewPathsByKey.putIfAbsent(previewKey, coverFile.absolutePath)
+                        }
+                    }
+                }
+            }
+        } finally {
+            stage1PrewarmDone = true
+        }
     }
 
     // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
@@ -347,7 +529,23 @@ fun MainWindow(
         },
     )
 
+    var navTransitionSettling by remember { mutableStateOf(false) }
+    var settledNavSeen by remember { mutableStateOf(false) }
+    LaunchedEffect(selectedNav, usageOpen) {
+        if (!settledNavSeen) {
+            settledNavSeen = true
+            return@LaunchedEffect
+        }
+        navTransitionSettling = true
+        try {
+            delay(160L)
+        } finally {
+            navTransitionSettling = false
+        }
+    }
+
     LiveRecDesktopTheme(isDark = isDark, language = currentLanguage) {
+        RecordingPulseAllowedHost {
         CompositionLocalProvider(
             LocalModalBlurTracker provides modalBlurTracker,
             LocalWindowDragScope provides windowScope,
@@ -369,9 +567,20 @@ fun MainWindow(
             ) {
                 WindowResizeFreezeHost(modifier = Modifier.fillMaxSize()) {
                 WindowAmbientPhaseHost(
-                    active = selectedNav != NavItem.MULTIVIEW && playback == null && !isEditorActive,
+                    active = windowVisible &&
+                        !onboardingVisible &&
+                        !usageOpen &&
+                        !navTransitionSettling &&
+                        selectedNav in AMBIENT_SHOWCASE_TABS &&
+                        playback == null &&
+                        !isEditorActive,
                 ) {
                 val shellFocusRequester = remember { FocusRequester() }
+                val focusManager = LocalFocusManager.current
+                LaunchedEffect(selectedNav, usageOpen) {
+                    // 切页瞬间强制清理旧页（含保活隐藏页）的键盘焦点，杜绝按键仍落入隐藏槽位搜索框或按钮
+                    runCatching { focusManager.clearFocus(force = true) }
+                }
                 LaunchedEffect(onboardingVisible) {
                     if (!onboardingVisible) runCatching { shellFocusRequester.requestFocus() }
                 }
@@ -381,6 +590,7 @@ fun MainWindow(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(AppleColors.WindowBackground)
                         .focusRequester(shellFocusRequester)
                         .focusable()
                         .onKeyEvent { event ->
@@ -576,82 +786,290 @@ fun MainWindow(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
+                                .clipToBounds()
                                 .background(AppleColors.WindowBackground)
                                 .desktopCanvasAtmosphere(),
                         ) {
-                            AnimatedContent(
-                                targetState = usageOpen to selectedNav,
-                                transitionSpec = {
-                                    when {
-                                        navChangedByKeyboard ->
-                                            EnterTransition.None togetherWith ExitTransition.None
-                                        initialState.first != targetState.first ->
-                                            AppMotion.drillTransitionSpec(isForward = targetState.first)
-                                        else -> {
-                                            val dir = if (targetState.second.ordinal >= initialState.second.ordinal) 1 else -1
-                                            AppMotion.pageTransitionSpec(direction = dir)
+                            // 高频 3 页（主播监控 / 录播媒体库 / 剪辑专区）条件保活 + 启动空闲阶段 2 底层 1 帧实绘热身：
+                            // 仅保活 3 个轻工作区，非活跃槽位跳过 measure/place（0 GPU 绘制、0 焦点、0 轮询），
+                            // 首次打开后底层静默实绘 1 帧预编译 D3D12 PSO / 内部类 / 字形，彻底消除首点卡顿。
+                            val initialKeepTab = remember {
+                                if (!usageOpen && selectedNav in KEEP_ALIVE_TABS) selectedNav else NavItem.MONITOR
+                            }
+                            var mountedKeepAliveTabs by remember { mutableStateOf(setOf(initialKeepTab)) }
+                            var prewarmPaintingTab by remember { mutableStateOf<NavItem?>(null) }
+                            var showPrewarmProbe by remember { mutableStateOf(false) }
+                            if (!usageOpen && selectedNav in KEEP_ALIVE_TABS && selectedNav !in mountedKeepAliveTabs) {
+                                mountedKeepAliveTabs = mountedKeepAliveTabs + selectedNav
+                            }
+
+                            val windowRecordingPulseAllowed = rememberRecordingPulseAllowed()
+                            val isWindowResizingNow = LocalIsWindowResizing.current
+                            val isWindowDraggingNow = LocalIsWindowDragging.current
+                            val latestWindowVisible by rememberUpdatedState(windowVisible)
+                            val latestIsResizing by rememberUpdatedState(isWindowResizingNow)
+                            val latestIsDragging by rememberUpdatedState(isWindowDraggingNow)
+                            val latestPlayback by rememberUpdatedState(playback)
+                            val latestIsEditorActive by rememberUpdatedState(isEditorActive)
+                            val latestUsageOpen by rememberUpdatedState(usageOpen)
+                            val latestOnboarding by rememberUpdatedState(onboardingVisible)
+                            val latestNavTransitionSettling by rememberUpdatedState(navTransitionSettling)
+                            val latestModalCount by rememberUpdatedState(modalBlurTracker.activeCount)
+                            val latestMountedTabs by rememberUpdatedState(mountedKeepAliveTabs)
+
+                            LaunchedEffect(stage1PrewarmDone, stage2PrewarmDone, windowScope != null, showcasePreview) {
+                                if (stage2PrewarmDone || !stage1PrewarmDone || windowScope == null || showcasePreview) {
+                                    return@LaunchedEffect
+                                }
+                                suspend fun awaitIdleWindow() {
+                                    while (
+                                        !latestWindowVisible ||
+                                        latestIsResizing ||
+                                        latestIsDragging ||
+                                        latestPlayback != null ||
+                                        latestIsEditorActive ||
+                                        latestUsageOpen ||
+                                        latestOnboarding ||
+                                        latestNavTransitionSettling ||
+                                        latestModalCount > 0
+                                    ) {
+                                        delay(200L)
+                                    }
+                                }
+                                try {
+                                    // 步 A：底层静默实绘录播媒体库 1~2 帧，预编译 131 个类、DirectWrite 字形与 RoomGroupRow D3D12 PSO
+                                    awaitIdleWindow()
+                                    if (NavItem.LIBRARY !in latestMountedTabs) {
+                                        mountedKeepAliveTabs = mountedKeepAliveTabs + NavItem.LIBRARY
+                                        prewarmPaintingTab = NavItem.LIBRARY
+                                        withFrameNanos { }
+                                        withFrameNanos { }
+                                        prewarmPaintingTab = null
+                                        delay(PREWARM_STAGE2_STEP_GAP_MS)
+                                    }
+
+                                    // 步 B：底层静默实绘剪辑专区 1~2 帧，预编译 71 个类及全应用 luminous3dCard / VideoDurationBadge PSO
+                                    awaitIdleWindow()
+                                    if (NavItem.EDITING !in latestMountedTabs) {
+                                        mountedKeepAliveTabs = mountedKeepAliveTabs + NavItem.EDITING
+                                        prewarmPaintingTab = NavItem.EDITING
+                                        withFrameNanos { }
+                                        withFrameNanos { }
+                                        prewarmPaintingTab = null
+                                        delay(PREWARM_STAGE2_STEP_GAP_MS)
+                                    }
+
+                                    // 步 C：底层 1~2 帧轻量探针（画完即销毁、0 MB 常驻），预编译主播抽屉与录播二级专属组件 PSO 与冷图标
+                                    awaitIdleWindow()
+                                    showPrewarmProbe = true
+                                    withFrameNanos { }
+                                    withFrameNanos { }
+                                    showPrewarmProbe = false
+                                    stage2PrewarmDone = true
+                                } finally {
+                                    prewarmPaintingTab = null
+                                    showPrewarmProbe = false
+                                }
+                            }
+
+                            // 保活页签互切：零全屏 fadeIn saveLayer、零首帧坐标回跳、且永久挂载 graphicsLayer 避免切页拆装 RenderNodeLayer
+                            val keepAliveOffsetY = remember { Animatable(0f) }
+                            var prevKeepAliveNav by remember {
+                                mutableStateOf(if (!usageOpen && selectedNav in KEEP_ALIVE_TABS) selectedNav else null)
+                            }
+                            var keepAliveAnimSeq by remember { mutableIntStateOf(0) }
+                            var settledKeepAliveAnimSeq by remember { mutableIntStateOf(0) }
+                            var pendingKeepAliveStartY by remember { mutableFloatStateOf(0f) }
+                            val densityPx = androidx.compose.ui.platform.LocalDensity.current.density
+                            val currentKeepAliveNav = if (!usageOpen && selectedNav in KEEP_ALIVE_TABS) selectedNav else null
+                            if (currentKeepAliveNav != prevKeepAliveNav) {
+                                val prev = prevKeepAliveNav
+                                prevKeepAliveNav = currentKeepAliveNav
+                                if (currentKeepAliveNav != null &&
+                                    prev != null &&
+                                    !navChangedByKeyboard &&
+                                    !isWindowResizingNow &&
+                                    windowRecordingPulseAllowed
+                                ) {
+                                    val dir = if (currentKeepAliveNav.ordinal >= prev.ordinal) 1f else -1f
+                                    pendingKeepAliveStartY = 6f * densityPx * dir
+                                    keepAliveAnimSeq++
+                                } else {
+                                    pendingKeepAliveStartY = 0f
+                                    settledKeepAliveAnimSeq = keepAliveAnimSeq
+                                }
+                            }
+                            LaunchedEffect(keepAliveAnimSeq, currentKeepAliveNav) {
+                                if (keepAliveAnimSeq == settledKeepAliveAnimSeq) {
+                                    if (abs(keepAliveOffsetY.value) > 0.05f) keepAliveOffsetY.snapTo(0f)
+                                    return@LaunchedEffect
+                                }
+                                val startY = pendingKeepAliveStartY
+                                keepAliveOffsetY.snapTo(startY)
+                                settledKeepAliveAnimSeq = keepAliveAnimSeq
+                                keepAliveOffsetY.animateTo(
+                                    targetValue = 0f,
+                                    animationSpec = tween(105, easing = AppMotion.EaseOutFluid),
+                                )
+                            }
+
+                            val transientVisible = usageOpen || selectedNav !in KEEP_ALIVE_TABS
+                            Layout(
+                                modifier = Modifier.fillMaxSize(),
+                                content = {
+                                    for (keepTab in KEEP_ALIVE_TABS_ORDER) {
+                                        if (keepTab in mountedKeepAliveTabs) {
+                                            key(keepTab) {
+                                                val isActiveSlot = !usageOpen && selectedNav == keepTab
+                                                val isPrewarmPaintSlot = !isActiveSlot && prewarmPaintingTab == keepTab
+                                                CompositionLocalProvider(LocalTabActive provides isActiveSlot) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .layoutId(KeepAliveSlotTag(active = isActiveSlot, prewarmPaint = isPrewarmPaintSlot))
+                                                            .fillMaxSize()
+                                                            .background(AppleColors.WindowBackground)
+                                                            .desktopCanvasAtmosphere()
+                                                            .focusProperties {
+                                                                canFocus = isActiveSlot
+                                                                enter = { if (isActiveSlot) FocusRequester.Default else FocusRequester.Cancel }
+                                                            }
+                                                            .then(if (isActiveSlot) Modifier else Modifier.clearAndSetSemantics {})
+                                                            .graphicsLayer {
+                                                                if (isActiveSlot && !isWindowResizingNow && windowRecordingPulseAllowed) {
+                                                                    val dy = if (keepAliveAnimSeq != settledKeepAliveAnimSeq) {
+                                                                        pendingKeepAliveStartY
+                                                                    } else {
+                                                                        keepAliveOffsetY.value
+                                                                    }
+                                                                    if (abs(dy) > 0.05f) translationY = dy
+                                                                }
+                                                            },
+                                                    ) {
+                                                        when (keepTab) {
+                                                            NavItem.MONITOR -> MonitorScreen(
+                                                                viewState = monitorView,
+                                                                onRequestPlay = { playback = it },
+                                                                hotkeyStatusFlow = hotkeyStatusFlow,
+                                                                showcasePreview = showcasePreview,
+                                                            )
+                                                            NavItem.LIBRARY -> LibraryScreen(
+                                                                onRequestPlay = { playback = it },
+                                                                targetRoomKey = libraryTargetRoomKey,
+                                                                targetRoomNonce = libraryTargetNonce,
+                                                                onTargetRoomConsumed = { libraryTargetRoomKey = null },
+                                                            )
+                                                            NavItem.EDITING -> EditingScreen(
+                                                                onOpenEditor = { editingProjectId = it },
+                                                                onNavigateToExports = {
+                                                                    navChangedByKeyboard = false
+                                                                    selectedNav = NavItem.EXPORT
+                                                                },
+                                                                onNavigateToQueue = {
+                                                                    navChangedByKeyboard = false
+                                                                    selectedNav = NavItem.CONVERSION
+                                                                },
+                                                            )
+                                                            else -> Unit
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (showPrewarmProbe) {
+                                        Box(
+                                            modifier = Modifier
+                                                .layoutId(KeepAliveSlotTag(active = false, prewarmPaint = true))
+                                                .fillMaxSize()
+                                                .focusProperties {
+                                                    canFocus = false
+                                                    enter = { FocusRequester.Cancel }
+                                                }
+                                                .clearAndSetSemantics {},
+                                        ) {
+                                            FirstClickGpuWarmupProbe()
+                                        }
+                                    }
+
+                                    if (transientVisible) {
+                                        Box(
+                                            modifier = Modifier
+                                                .layoutId(KeepAliveSlotTag(active = true, prewarmPaint = false))
+                                                .fillMaxSize()
+                                                .background(AppleColors.WindowBackground)
+                                                .desktopCanvasAtmosphere(),
+                                        ) {
+                                            AnimatedContent(
+                                                targetState = usageOpen to selectedNav,
+                                                transitionSpec = {
+                                                    when {
+                                                        navChangedByKeyboard ->
+                                                            EnterTransition.None togetherWith ExitTransition.None
+                                                        initialState.first != targetState.first ->
+                                                            AppMotion.drillTransitionSpec(isForward = targetState.first)
+                                                        else -> {
+                                                            val dir = if (targetState.second.ordinal >= initialState.second.ordinal) 1 else -1
+                                                            AppMotion.pageTransitionSpec(direction = dir)
+                                                        }
+                                                    }
+                                                },
+                                                label = "main_nav_transition",
+                                            ) { (isUsage, nav) ->
+                                                if (isUsage) {
+                                                    UsageScreen(onBack = {
+                                                        navChangedByKeyboard = false
+                                                        usageOpen = false
+                                                    })
+                                                } else {
+                                                    when (nav) {
+                                                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                                                        NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
+                                                        NavItem.MULTIVIEW -> MultiViewScreen(
+                                                            isPopoutWindow = false,
+                                                            hostVisible = windowVisible && playback == null && !usageOpen,
+                                                            onRequestPlay = { playback = it },
+                                                            onOpenEditor = { projectId ->
+                                                                editingProjectId = projectId
+                                                                navChangedByKeyboard = false
+                                                                selectedNav = NavItem.EDITING
+                                                            },
+                                                        )
+                                                        NavItem.SETTINGS -> SettingsScreen(
+                                                            onOpenUsage = {
+                                                                navChangedByKeyboard = false
+                                                                usageOpen = true
+                                                            },
+                                                            initialTab = SettingsTab.RECORDING,
+                                                            hotkeyStatusFlow = hotkeyStatusFlow,
+                                                        )
+                                                        NavItem.ABOUT -> AboutScreen(onOpenUsage = {
+                                                            navChangedByKeyboard = false
+                                                            usageOpen = true
+                                                        })
+                                                        else -> Unit
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 },
-                                label = "main_nav_transition",
-                            ) { (isUsage, nav) ->
-                                if (isUsage) {
-                                    UsageScreen(onBack = {
-                                        navChangedByKeyboard = false
-                                        usageOpen = false
-                                    })
-                                } else {
-                                    when (nav) {
-                                        NavItem.MONITOR -> MonitorScreen(
-                                            viewState = monitorView,
-                                            onRequestPlay = { playback = it },
-                                            hotkeyStatusFlow = hotkeyStatusFlow,
-                                            showcasePreview = showcasePreview,
-                                        )
-                                        NavItem.LIBRARY -> LibraryScreen(
-                                            onRequestPlay = { playback = it },
-                                            targetRoomKey = libraryTargetRoomKey,
-                                            targetRoomNonce = libraryTargetNonce,
-                                            onTargetRoomConsumed = { libraryTargetRoomKey = null },
-                                        )
-                                        NavItem.EDITING -> {
-                                            EditingScreen(
-                                                onOpenEditor = { editingProjectId = it },
-                                                onNavigateToExports = {
-                                                    navChangedByKeyboard = false
-                                                    selectedNav = NavItem.EXPORT
-                                                },
-                                                onNavigateToQueue = {
-                                                    navChangedByKeyboard = false
-                                                    selectedNav = NavItem.CONVERSION
-                                                },
-                                            )
-                                        }
-                                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                                        NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
-                                        NavItem.MULTIVIEW -> MultiViewScreen(
-                                            isPopoutWindow = false,
-                                            hostVisible = windowVisible && playback == null && !usageOpen,
-                                            onRequestPlay = { playback = it },
-                                            onOpenEditor = { projectId ->
-                                                editingProjectId = projectId
-                                                navChangedByKeyboard = false
-                                                selectedNav = NavItem.EDITING
-                                            },
-                                        )
-                                        NavItem.SETTINGS -> SettingsScreen(
-                                            onOpenUsage = {
-                                                navChangedByKeyboard = false
-                                                usageOpen = true
-                                            },
-                                            initialTab = SettingsTab.RECORDING,
-                                            hotkeyStatusFlow = hotkeyStatusFlow,
-                                        )
-                                        NavItem.ABOUT -> AboutScreen(onOpenUsage = {
-                                            navChangedByKeyboard = false
-                                            usageOpen = true
-                                        })
+                            ) { measurables, constraints ->
+                                val w = constraints.maxWidth
+                                val h = constraints.maxHeight
+                                val full = Constraints.fixed(w, h)
+                                val activePlaceables = ArrayList<Placeable>(1)
+                                val prewarmPlaceables = ArrayList<Placeable>(1)
+                                for (measurable in measurables) {
+                                    val tag = measurable.layoutId as? KeepAliveSlotTag ?: continue
+                                    when {
+                                        tag.active -> activePlaceables += measurable.measure(full)
+                                        tag.prewarmPaint -> prewarmPlaceables += measurable.measure(full)
                                     }
+                                }
+                                layout(w, h) {
+                                    for (p in prewarmPlaceables) p.placeRelative(0, 0, zIndex = 0f)
+                                    for (p in activePlaceables) p.placeRelative(0, 0, zIndex = 2f)
                                 }
                             }
                         }
@@ -812,7 +1230,18 @@ fun MainWindow(
                 }
             }
         }
+        }
     }
+}
+
+/** 独立作用域宿主：把 `LocalWindowInfo.isWindowFocused` 订阅隔离在此，避免失焦/获焦触发 `MainWindow` 根部重组。 */
+@Composable
+private fun RecordingPulseAllowedHost(content: @Composable () -> Unit) {
+    val allowed = rememberRecordingPulseAllowed()
+    CompositionLocalProvider(
+        LocalRecordingPulseAllowed provides allowed,
+        content = content,
+    )
 }
 
 /**
@@ -856,33 +1285,119 @@ private fun WindowAmbientPhaseDriver(
         windowAmbientSystemOk
 
     val hasRealWindow = LocalWindowDragScope.current != null
+
     LaunchedEffect(shouldAnimateAmbient, hasRealWindow) {
         if (!shouldAnimateAmbient) return@LaunchedEffect
         var lastFrameNanos = 0L
         while (true) {
             withFrameNanos { frameNanos ->
-                if (lastFrameNanos == 0L) {
-                    lastFrameNanos = frameNanos
-                } else {
-                    val elapsedNanos = frameNanos - lastFrameNanos
-                    if (elapsedNanos >= AMBIENT_TICK_MIN_INTERVAL_NANOS) {
-                        val dtSec = (elapsedNanos / 1_000_000_000f).coerceIn(0f, 0.1f)
-                        phaseState.floatValue = (phaseState.floatValue + dtSec / 7.2f) % 1f
-                        lastFrameNanos = frameNanos
-                    }
+                if (lastFrameNanos != 0L) {
+                    val dtSec = ((frameNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                    phaseState.floatValue = (phaseState.floatValue + dtSec / 7.2f) % 1f
                 }
+                lastFrameNanos = frameNanos
             }
-            // 真实桌面窗休眠 33ms（~30Hz），彻底消除 180Hz 屏幕空闲时每秒 180 次全窗重绘风暴；
-            // 7.2s 慢周期流光在 30Hz 下观感完全丝滑，离线虚拟帧时钟单测则直接按 frameNanos 步进。
+            // 真窗口下主动休眠 14ms，让 frameClock.hasAwaiters 在间隔期归零，真正跳过高刷屏中间 VSync（180Hz 屏 ~60Hz 步进、3× 降载；60Hz 屏不掉半帧）
             if (hasRealWindow) {
-                kotlinx.coroutines.delay(AMBIENT_TICK_DELAY_MS)
+                delay(AMBIENT_TICK_DELAY_MS)
             }
         }
     }
 }
 
-private const val AMBIENT_TICK_DELAY_MS = 33L
-private const val AMBIENT_TICK_MIN_INTERVAL_NANOS = 30_000_000L
+private val AMBIENT_SHOWCASE_TABS = setOf(
+    NavItem.MONITOR,
+    NavItem.LIBRARY,
+    NavItem.EDITING,
+    NavItem.EXPORT,
+    NavItem.CONVERSION,
+)
+private val KEEP_ALIVE_TABS_ORDER = listOf(
+    NavItem.MONITOR,
+    NavItem.LIBRARY,
+    NavItem.EDITING,
+)
+private val KEEP_ALIVE_TABS = KEEP_ALIVE_TABS_ORDER.toSet()
+
+private data class KeepAliveSlotTag(
+    val active: Boolean,
+    val prewarmPaint: Boolean,
+)
+
+private const val AMBIENT_TICK_DELAY_MS = 14L
+private const val PREWARM_STARTUP_DELAY_MS = 350L
+private const val PREWARM_STAGE2_STEP_GAP_MS = 220L
+private const val PREWARM_MAX_AVATAR_ROOMS = 24
+private const val PREWARM_LIBRARY_TOP_ROOMS = 3
+private const val PREWARM_LIBRARY_COVERS_PER_ROOM = 6
+private const val PREWARM_LIBRARY_MAX_COVERS = 14
+private const val PREWARM_EDITING_MAX_COVERS = 6
+
+/** 仅读取磁盘已落盘的草稿封面图片，绝不拉起 ffmpeg 子进程。 */
+private fun resolveExistingProjectCoverNoFfmpeg(
+    recordingsRoot: java.io.File,
+    projectDir: java.io.File,
+    project: ClipProject,
+): java.io.File? {
+    val first = project.segments.firstOrNull { !it.disabled }
+        ?: project.segments.firstOrNull()
+        ?: return null
+    return when (first) {
+        is ClipSegment.Still -> RecordingStorage.resolveRelative(projectDir, first.source.ref)
+            ?.takeIf { it.isFile && it.length() > 0L }
+        is ClipSegment.Video -> when (first.source.kind) {
+            ClipSourceKind.SESSION -> {
+                val sessionDir = RecordingStorage.resolveRelative(recordingsRoot, first.source.ref) ?: return null
+                RecordingStorage.coverJpgIn(sessionDir).takeIf { it.isFile && it.length() > 0L }
+            }
+            ClipSourceKind.FILE -> null
+        }
+    }
+}
+
+/**
+ * 启动阶段 2 底层一次性 GPU/类预热探针（画完 1~2 帧立即销毁，0 MB 常驻）：
+ * 覆盖主播详情抽屉与录播二级页首次绘制才会触发的 Skia D3D12 PSO、TextMeasurer 及高频矢量图标。
+ */
+@Composable
+private fun FirstClickGpuWarmupProbe() {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(160.dp, 72.dp).appleCardSurface(AppDimens.RadiusCard))
+            Box(
+                Modifier.size(160.dp, 72.dp).luminous3dCard(
+                    shape = AppDimens.RadiusCard,
+                    accentColor = AppleColors.Accent,
+                    allowMotion = false,
+                ),
+            )
+            StreamerAvatar(name = "A", size = 40.dp)
+            MediaViewSelector(mode = MediaViewMode.Grid, onChange = {})
+            VideoDurationBadge(text = "00:00", onImage = true)
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Folder, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Movie, null, Modifier.size(16.dp))
+            Icon(Icons.Default.ContentCut, null, Modifier.size(16.dp))
+            Icon(Icons.Default.DeleteOutline, null, Modifier.size(16.dp))
+            Icon(Icons.Default.MoreVert, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Check, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Close, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Edit, null, Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Filled.OpenInNew, null, Modifier.size(16.dp))
+            Icon(Icons.Default.ContentCopy, null, Modifier.size(16.dp))
+            Icon(Icons.Default.BookmarkAdd, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Subtitles, null, Modifier.size(16.dp))
+            Icon(Icons.Default.Info, null, Modifier.size(16.dp))
+        }
+    }
+}
 
 internal fun formatReplaySavedToastMessage(
     event: ReplaySaveEvent.Saved,

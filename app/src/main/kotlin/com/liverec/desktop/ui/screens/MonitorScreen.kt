@@ -161,6 +161,7 @@ fun MonitorScreen(
     val hotkeyStatus = hotkeyStatusFlow?.collectAsState()?.value
     val coroutineScope = rememberCoroutineScope()
 
+    val tabActive = LocalTabActive.current
     var showAddDialog by remember { mutableStateOf(false) }
     var showManualRecordDialog by remember { mutableStateOf(false) }
     var showSnifferDialog by remember { mutableStateOf(false) }
@@ -168,6 +169,17 @@ fun MonitorScreen(
     var editingStreamer by remember { mutableStateOf<Streamer?>(null) }
     var streamerToDelete by remember { mutableStateOf<Streamer?>(null) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+
+    // 切离保活页签时收起窗口级模态弹窗，防止跨页悬浮
+    LaunchedEffect(tabActive) {
+        if (!tabActive) {
+            showAddDialog = false
+            showManualRecordDialog = false
+            showSnifferDialog = false
+            editingStreamer = null
+            streamerToDelete = null
+        }
+    }
 
     fun <T : Any> showMarkerResult(
         request: kotlinx.coroutines.Deferred<T?>?,
@@ -426,6 +438,7 @@ fun MonitorScreen(
             onReorderStreamers = MonitorHost::reorderStreamers,
         )
 
+        if (tabActive) {
         if (showAddDialog) AddStreamerDialog(onDismissRequest = { showAddDialog = false })
         if (showManualRecordDialog) {
             ManualRecordDialog(
@@ -493,6 +506,7 @@ fun MonitorScreen(
                     streamerToDelete = null
                 },
             )
+        }
         }
         AppFeedbackToastHost(
             feedback = feedback,
@@ -813,8 +827,9 @@ private fun MonitorWorkbenchBody(
     fun replayFor(row: MonitorRowModel): ReplaySession? =
         replaySessionsByKey[row.streamer.sessionKey]?.takeUnless { row.activeRecording && it.phase == ReplayPhase.STOPPING }
 
-    LaunchedEffect(restoreFocusTo, restoreIndex, streamers.isEmpty()) {
-        if (restoreFocusTo == null) return@LaunchedEffect
+    val wbTabActive = LocalTabActive.current
+    LaunchedEffect(restoreFocusTo, restoreIndex, streamers.isEmpty(), wbTabActive) {
+        if (!wbTabActive || restoreFocusTo == null) return@LaunchedEffect
         if (restoreIndex < 0) {
             // The room could have been removed or filtered out by a phase update while the dialog was open.
             withFrameNanos { }
@@ -914,11 +929,18 @@ private fun MonitorWorkbenchBody(
                 }
             }
             val drawerProgress = if (wide) drawerAnim.value.coerceIn(0f, 1f) else 0f
+            val drawerTarget = if (inspectorTargetVisible) 1f else 0f
+            val isDrawerAnimating = wide &&
+                (drawerAnim.isRunning || kotlin.math.abs(drawerAnim.value - drawerTarget) > 0.001f)
             val animatedReservedEndDp = inspectorTotalSlotWidth * drawerProgress
             var drawerWasVisible by remember { mutableStateOf(inspectorTargetVisible) }
             SideEffect { drawerWasVisible = inspectorTargetVisible }
 
             Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                // 抽屉 260ms 推拉期间宽度每帧变化，临时对左侧卡片启用轻量缩放态，杜绝 12 卡×5=60 个原生 Shader 每帧反复重建；落定即恢复完整质感
+                CompositionLocalProvider(
+                    LocalIsWindowResizing provides (isWindowResizing || isDrawerAnimating),
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -1053,6 +1075,7 @@ private fun MonitorWorkbenchBody(
                             )
                         }
                     }
+                }
                 }
 
                 // 右侧检视抽屉：与左侧列边距共用 drawerAnim，自带渐隐边界投射与纯 GPU 平滑推拉，刚开启时不叠内部水平位移

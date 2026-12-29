@@ -130,6 +130,7 @@ import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
+import com.liverec.desktop.ui.components.LocalTabActive
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.animateHoverWash
@@ -165,13 +166,17 @@ fun EditingScreen(
     val strings = LocalAppStrings.current
     val es = strings.editing
     val scope = rememberCoroutineScope()
+    val tabActive = LocalTabActive.current
+    val recordingRevision by RecordingStorage.revision.collectAsState()
+    val editingRevision by EditingStorage.revision.collectAsState()
 
-    val recordingsRoot = RecordingStorage.root()
+    val recordingsRoot = remember(recordingRevision) { RecordingStorage.root() }
     val projectsRootDir = remember(recordingsRoot) { EditingStorage.projectsRoot(recordingsRoot) }
     val projectsRootKey = remember(projectsRootDir) { MediaScreenCache.rootKeyFor(projectsRootDir) }
     val initialSnapshot = remember(projectsRootKey) { MediaScreenCache.editingProjectsByRoot[projectsRootKey] }
 
     var refreshToken by remember { mutableIntStateOf(0) }
+    var handledRefreshToken by remember(projectsRootKey) { mutableIntStateOf(0) }
     var projects by remember(projectsRootKey) { mutableStateOf(initialSnapshot.orEmpty()) }
     var initialLoaded by remember(projectsRootKey) { mutableStateOf(initialSnapshot != null) }
     var refreshing by remember(projectsRootKey) { mutableStateOf(false) }
@@ -190,17 +195,28 @@ fun EditingScreen(
     // 提升到加载态分支外，从工作台返回、刷新或重命名后保留滚动位置不闪跳
     val gridState = rememberLazyGridState()
 
-    LaunchedEffect(refreshToken, projectsRootKey) {
+    LaunchedEffect(refreshToken, projectsRootKey, editingRevision, tabActive) {
+        if (!tabActive) return@LaunchedEffect
+        val manualRefresh = refreshToken != handledRefreshToken
+        val cacheFresh = !manualRefresh &&
+            initialLoaded &&
+            MediaScreenCache.isEditingCacheFresh(projectsRootKey, editingRevision)
+        if (cacheFresh) {
+            MediaScreenCache.editingProjectsByRoot[projectsRootKey]?.let { projects = it }
+            return@LaunchedEffect
+        }
+        handledRefreshToken = refreshToken
         refreshing = true
         loadError = null
         try {
             // 若刚从 ClipEditorScreen 退出，先等待内存/异步落盘收尾再读取磁盘列表，避免显示旧时长
             MediaScreenCache.awaitPendingProjectSaves(projectsRootKey)
+            val revAtStart = EditingStorage.revision.value
             val loaded = withContext(Dispatchers.IO) {
                 requireReadableMediaDirectory(projectsRootDir)
                 EditingStorage.projects(recordingsRoot).list()
             }
-            MediaScreenCache.editingProjectsByRoot[projectsRootKey] = loaded
+            MediaScreenCache.putEditingProjects(projectsRootKey, loaded, revAtStart)
             projects = loaded
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -208,6 +224,15 @@ fun EditingScreen(
         } finally {
             initialLoaded = true
             refreshing = false
+        }
+    }
+
+    // 切离保活页签时收起临时弹窗，防止窗口级 Dialog 跨页悬浮
+    LaunchedEffect(tabActive) {
+        if (!tabActive) {
+            if (!creatingProject) showNewDialog = false
+            if (!renamingBusy) renaming = null
+            if (!deletingBusy) deletingProject = null
         }
     }
 
@@ -389,7 +414,9 @@ fun EditingScreen(
                                     columns = columns,
                                     filteredProjects = filteredProjects,
                                     jobs = jobs,
+                                    recordingsRoot = recordingsRoot,
                                     projectsRootKey = projectsRootKey,
+                                    previewRefreshVersion = refreshToken,
                                     gridState = gridState,
                                     isWindowResizing = isWindowResizing,
                                     onOpenProject = onOpenProject,
@@ -412,7 +439,7 @@ fun EditingScreen(
         )
     }
 
-    if (showNewDialog) {
+    if (tabActive && showNewDialog) {
         val suggestedName = remember(projects, es.defaultProjectBaseName) {
             suggestNextUntitledName(projects, es.defaultProjectBaseName)
         }
@@ -455,6 +482,7 @@ fun EditingScreen(
         )
     }
 
+    if (tabActive) {
     renaming?.let { entry ->
         RenameProjectDialog(
             es = es,
@@ -575,6 +603,7 @@ fun EditingScreen(
             },
         )
     }
+    }
 }
 
 @Composable
@@ -582,7 +611,9 @@ private fun EditingProjectsGridBody(
     columns: Int,
     filteredProjects: List<ClipProjectEntry>,
     jobs: List<ExportJob>,
+    recordingsRoot: File,
     projectsRootKey: String,
+    previewRefreshVersion: Int,
     gridState: LazyGridState,
     isWindowResizing: Boolean,
     onOpenProject: (String) -> Unit,
@@ -608,7 +639,7 @@ private fun EditingProjectsGridBody(
                 val isExporting = projectJob?.phase == ExportPhase.RUNNING
                 Box(
                     modifier = Modifier.animateItem(
-                        fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                        fadeInSpec = null,
                         placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
                         fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
                     ),
@@ -617,7 +648,9 @@ private fun EditingProjectsGridBody(
                         entry = entry,
                         exporting = isExporting,
                         exportJob = projectJob,
+                        recordingsRootOverride = recordingsRoot,
                         projectsRootKey = projectsRootKey,
+                        previewRefreshVersion = previewRefreshVersion,
                         onOpen = { onOpenProject(entry.id) },
                         onRename = { onRenameProject(entry) },
                         onDelete = { onDeleteProject(entry) },
@@ -713,7 +746,9 @@ internal fun EditingProjectCard(
     previewBitmap: ImageBitmap? = null,
     allowDiskPreview: Boolean = true,
     exportJob: ExportJob? = null,
+    recordingsRootOverride: File? = null,
     projectsRootKey: String? = null,
+    previewRefreshVersion: Int = 0,
     onNavigateToExports: () -> Unit = { onNavRequested?.invoke(NavItem.EXPORT) },
     onNavigateToQueue: () -> Unit = { onNavRequested?.invoke(NavItem.CONVERSION) },
 ) {
@@ -733,14 +768,18 @@ internal fun EditingProjectCard(
         label = "project_card_border_alpha",
     )
 
-    val recordingsRoot = remember { RecordingStorage.root() }
+    val recordingsRoot = recordingsRootOverride ?: remember(projectsRootKey) { RecordingStorage.root() }
     val resolvedRootKey = projectsRootKey ?: remember(recordingsRoot) {
         MediaScreenCache.rootKeyFor(EditingStorage.projectsRoot(recordingsRoot))
     }
+    val tabActive = LocalTabActive.current
     val previewKey = MediaScreenCache.editingPreviewKey(resolvedRootKey, entry)
     val hasEnabledSegment = remember(entry.project.segments) { entry.project.segments.any { !it.disabled } }
-    val peekedBitmap = remember(previewKey, previewBitmap) {
-        previewBitmap ?: MediaScreenCache.editingPreviewPathsByKey[previewKey]?.let(ThumbnailCache::peek)
+    val peekedPath = remember(previewKey, previewRefreshVersion) {
+        MediaScreenCache.editingPreviewPathsByKey[previewKey]
+    }
+    val peekedBitmap = remember(previewKey, previewBitmap, peekedPath) {
+        previewBitmap ?: peekedPath?.let(ThumbnailCache::peek)
     }
     // 按项目 ID 保留已加载封面，仅在完全未拿过图时才显示加载态，避免重刷时先闪回空白
     var loadedPreview by remember(entry.id) { mutableStateOf(peekedBitmap) }
@@ -748,7 +787,7 @@ internal fun EditingProjectCard(
         mutableStateOf(peekedBitmap == null && allowDiskPreview && hasEnabledSegment)
     }
 
-    LaunchedEffect(previewKey, previewBitmap, allowDiskPreview, hasEnabledSegment) {
+    LaunchedEffect(previewKey, previewBitmap, allowDiskPreview, hasEnabledSegment, tabActive, previewRefreshVersion) {
         if (previewBitmap != null) {
             loadedPreview = previewBitmap
             previewLoading = false
@@ -759,11 +798,26 @@ internal fun EditingProjectCard(
             previewLoading = false
             return@LaunchedEffect
         }
-        peekedBitmap?.let {
-            loadedPreview = it
+        val cachedPath = MediaScreenCache.editingPreviewPathsByKey[previewKey]
+        val cachedHit = cachedPath?.let(ThumbnailCache::peek)
+        if (cachedHit != null) {
+            loadedPreview = cachedHit
             previewLoading = false
-        } ?: run {
-            if (loadedPreview == null) previewLoading = true
+        } else if (loadedPreview == null) {
+            previewLoading = true
+        }
+        // 阶段 2 底层预热期间不拉起 ffmpeg 抽帧子进程，等用户真正切入剪辑专区再按需抽帧或做轻量磁盘校验
+        if (!tabActive) {
+            return@LaunchedEffect
+        }
+        if (cachedPath != null) {
+            val verified = withContext(Dispatchers.IO) { ThumbnailCache.load(File(cachedPath)) }
+            if (verified != null) {
+                loadedPreview = verified
+                previewLoading = false
+                return@LaunchedEffect
+            }
+            MediaScreenCache.editingPreviewPathsByKey.remove(previewKey, cachedPath)
         }
         val resolved = withContext(Dispatchers.IO) {
             val projectDir = EditingStorage.projects(recordingsRoot).dirOf(entry.id)

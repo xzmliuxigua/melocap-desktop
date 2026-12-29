@@ -336,8 +336,14 @@ try {
         "--input", $InputDir, "--main-jar", $JarName, "--main-class", "com.liverec.desktop.MainKt"
         "--runtime-image", $RuntimeDir, "--icon", $WorkIcon
         "--java-options", "-Dfile.encoding=UTF-8"
+        "--java-options", "-XX:+IgnoreUnrecognizedVMOptions"
         "--java-options", "-XX:+UseZGC"
         "--java-options", "-XX:+ZGenerational"
+        "--java-options", "-Xms64m"
+        "--java-options", "-Xmx768m"
+        "--java-options", "-XX:SoftMaxHeapSize=256m"
+        "--java-options", "-XX:ZUncommitDelay=15"
+        "--java-options", "-XX:MaxDirectMemorySize=1024m"
         "--java-options", "-Dcompose.application.configure.swing.globals=true"
         "--dest", $AppImageRoot
     )

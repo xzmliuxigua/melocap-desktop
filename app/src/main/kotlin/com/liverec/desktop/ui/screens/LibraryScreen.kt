@@ -139,6 +139,7 @@ import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.DraggableCardGrid
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
+import com.liverec.desktop.ui.components.LocalTabActive
 import com.liverec.desktop.ui.components.MediaListItem
 import com.liverec.desktop.ui.components.MediaLoadKind
 import com.liverec.desktop.ui.components.MediaLoadPanel
@@ -178,8 +179,12 @@ import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -192,10 +197,7 @@ import java.io.File
 import java.io.IOException
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.PI
-import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 private data class PendingBilibiliUploadTarget(
     val session: SessionSummary,
@@ -287,6 +289,7 @@ internal fun LibraryWorkbench(
 ) {
     val strings = LocalAppStrings.current
     val ls = strings.library
+    val tabActive = LocalTabActive.current
     val isWindowResizing = LocalIsWindowResizing.current
     val normalizedActiveRecordingPaths = remember(activeRecordingPaths) {
         if (activeRecordingPaths.isEmpty()) {
@@ -302,13 +305,15 @@ internal fun LibraryWorkbench(
     val coroutineScope = rememberCoroutineScope()
     val reloadMutex = remember { Mutex() }
     var refreshTrigger by remember { mutableIntStateOf(0) }
-    val initialRootKey = remember { RecordingStorage.root().absolutePath }
     val storageRevision by RecordingStorage.revision.collectAsState()
+    val initialRootKey = remember(storageRevision) { RecordingStorage.root().absolutePath }
     val cachedSessions = remember(initialRootKey) { MediaScreenCache.librarySessionsByRoot[initialRootKey] }
-    var sessions by remember { mutableStateOf(cachedSessions.orEmpty()) }
-    var loaded by remember { mutableStateOf(cachedSessions != null) }
+    var sessions by remember(initialRootKey) { mutableStateOf(cachedSessions.orEmpty()) }
+    var loaded by remember(initialRootKey) { mutableStateOf(cachedSessions != null) }
     var scanning by remember { mutableStateOf(false) }
-    var scanError by remember { mutableStateOf<Throwable?>(null) }
+    var scanError by remember(initialRootKey) { mutableStateOf<Throwable?>(null) }
+    var handledRefreshTrigger by remember(initialRootKey) { mutableIntStateOf(0) }
+    val latestTabActive by rememberUpdatedState(tabActive)
     var viewMode by remember { mutableStateOf(MediaViewMode.Grid) }
     var sortMode by remember { mutableStateOf(LibrarySessionSort.RECENT) }
 
@@ -316,12 +321,37 @@ internal fun LibraryWorkbench(
     var openRoomKey by remember { mutableStateOf<String?>(null) }
     var pendingTargetRoomKey by remember { mutableStateOf<String?>(null) }
 
-    // 提升至 LibraryWorkbench 生命周期：仅按根目录建表，避免 ffmpeg 异步解析后丢弃已有本地封面缓存
-    val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
+    // 提升至进程级 MediaScreenCache 按根目录保留：首帧同步命中已预热 FFmpeg 路径，避免初值翻转引发整屏卡片二次重探
+    val initialFfmpegPath = remember(config.ffmpegPath) {
+        FFmpegEngine.peekCachedFfmpegPath(config.ffmpegPath) ?: config.ffmpegPath
+    }
+    val ffmpegPath by produceState(initialValue = initialFfmpegPath, key1 = config.ffmpegPath) {
         value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
     }
-    val mediaCache = remember(initialRootKey) { ConcurrentHashMap<String, SessionMedia>() }
+    val mediaCache = remember(initialRootKey) { MediaScreenCache.libraryMediaCacheFor(initialRootKey) }
     var mediaDurationRevision by remember(initialRootKey) { mutableIntStateOf(0) }
+    val durationResolveSignal = remember(initialRootKey) {
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    }
+    val latestSortMode by rememberUpdatedState(sortMode)
+    LaunchedEffect(durationResolveSignal) {
+        durationResolveSignal.collect {
+            if (latestSortMode != LibrarySessionSort.DURATION) return@collect
+            // 120ms 合批防抖：避免一屏 8~12 张卡并发解析完时长时连环重排 10 次
+            delay(120L)
+            if (latestSortMode == LibrarySessionSort.DURATION) {
+                mediaDurationRevision++
+            }
+        }
+    }
+    val onMediaDurationResolved = remember(durationResolveSignal) {
+        {
+            if (latestSortMode == LibrarySessionSort.DURATION) {
+                durationResolveSignal.tryEmit(Unit)
+            }
+            Unit
+        }
+    }
 
     val roomGridState = rememberLazyGridState()
     val sessionGridState = rememberLazyGridState()
@@ -394,14 +424,14 @@ internal fun LibraryWorkbench(
     fun openPropertiesAsync(summary: SessionSummary) {
         coroutineScope.launch {
             val files = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
-            propertiesDialogTarget = summary to files
+            if (latestTabActive) propertiesDialogTarget = summary to files
         }
     }
 
     fun openSubtitlesAsync(summary: SessionSummary) {
         coroutineScope.launch {
             val files = withContext(Dispatchers.IO) { playbackRequestOf(summary).files }
-            subtitleDialogTarget = summary to files
+            if (latestTabActive) subtitleDialogTarget = summary to files
         }
     }
 
@@ -430,6 +460,7 @@ internal fun LibraryWorkbench(
                     ls.deleteCheckPermissionError
                 }
             }
+            if (!latestTabActive) return@launch
             if (blocked != null) {
                 feedback = FeedbackMessage(DesktopFeedbackTone.Warning, blocked)
             } else {
@@ -449,18 +480,24 @@ internal fun LibraryWorkbench(
                     superChat = items.count { it.kind == DanmakuKind.SUPER_CHAT },
                 )
             }
-            burnOptionsDialog = BurnDanmakuDialogState(summary, counts)
+            if (latestTabActive) burnOptionsDialog = BurnDanmakuDialogState(summary, counts)
         }
     }
 
     val markerRevision by SessionMarkerStore.revision.collectAsState()
 
-    // 异步构建每场打点标签检索索引，支持搜索打点词且零主线程卡顿
+    // 按需异步构建每场打点标签检索索引：仅用户输入搜索词时才读取各场 markers.json，杜绝切回媒体库空搜时扫描数百文件
     var markerSearchIndex by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    LaunchedEffect(sessions, markerRevision) {
+    var markerIndexKey by remember { mutableStateOf<Pair<List<SessionSummary>, Long>?>(null) }
+    val searchActive = debouncedQuery.isNotBlank()
+    LaunchedEffect(sessions, markerRevision, searchActive) {
+        if (!searchActive) return@LaunchedEffect
         val snapshot = sessions
+        val desiredKey = snapshot to markerRevision
+        if (markerIndexKey == desiredKey) return@LaunchedEffect
         if (snapshot.isEmpty()) {
             markerSearchIndex = emptyMap()
+            markerIndexKey = desiredKey
         } else {
             markerSearchIndex = withContext(Dispatchers.IO) {
                 buildMap(snapshot.size) {
@@ -474,6 +511,7 @@ internal fun LibraryWorkbench(
                     }
                 }
             }
+            markerIndexKey = desiredKey
         }
     }
 
@@ -516,15 +554,22 @@ internal fun LibraryWorkbench(
         scanning = true
         scanError = null
         try {
-            val fresh = withContext(Dispatchers.IO) {
+            val revAtStart = RecordingStorage.revision.value
+            val (scannedRootPath, fresh) = withContext(Dispatchers.IO) {
                 val root = RecordingStorage.root()
                 requireReadableMediaDirectory(root, ls)
-                val list = RecordingStorage.sessions()
-                MediaScreenCache.librarySessionsByRoot[root.absolutePath] = list
-                list
+                val list = RecordingStorage.sessions(root)
+                currentCoroutineContext().ensureActive()
+                val rootPath = root.absolutePath
+                if (RecordingStorage.root().absolutePath == rootPath) {
+                    MediaScreenCache.putLibrarySessions(rootPath, list, revAtStart)
+                }
+                rootPath to list
             }
-            sessions = fresh
-            loaded = true
+            if (scannedRootPath == RecordingStorage.root().absolutePath) {
+                sessions = fresh
+                loaded = true
+            }
             scanFinished = true
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -577,14 +622,40 @@ internal fun LibraryWorkbench(
         }
     }
 
-    LaunchedEffect(refreshTrigger, storageRevision) { reload(force = true) }
+    LaunchedEffect(refreshTrigger, storageRevision, tabActive, initialRootKey) {
+        if (!tabActive) return@LaunchedEffect
+        val rootPath = RecordingStorage.root().absolutePath
+        val manualRefresh = refreshTrigger != handledRefreshTrigger
+        val cacheFresh = !manualRefresh &&
+            loaded &&
+            MediaScreenCache.isLibraryCacheFresh(rootPath, storageRevision)
+        if (!cacheFresh) {
+            handledRefreshTrigger = refreshTrigger
+            reload(force = true)
+        }
+    }
 
-    LaunchedEffect(activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty()) {
-        if (activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty()) {
+    LaunchedEffect(tabActive, initialRootKey, activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty()) {
+        if (tabActive && (activeSessionKeys.isNotEmpty() || normalizedActiveRecordingPaths.isNotEmpty())) {
             while (true) {
                 delay(15_000)
                 reload()
             }
+        }
+    }
+
+    // 切离保活页时收起本页临时弹窗，防止窗口级 Dialog 跨页悬浮在新页签上方
+    LaunchedEffect(tabActive) {
+        if (!tabActive) {
+            detailVisible = false
+            detailPath = null
+            sessionToDelete = null
+            batchDeleteConfirming = null
+            burnOptionsDialog = null
+            inspectingDanmakuSession = null
+            propertiesDialogTarget = null
+            subtitleDialogTarget = null
+            uploadBilibiliTarget = null
         }
     }
 
@@ -617,8 +688,10 @@ internal fun LibraryWorkbench(
                 (markerSearchIndex[s.dir.absolutePath]?.contains(trimmed, ignoreCase = true) == true)
         }
     }
-    val rawGroups = remember(visibleSessions) { groupSessions(visibleSessions) }
     val rawAllGroups = remember(sessions) { groupSessions(sessions) }
+    val rawGroups = remember(visibleSessions, rawAllGroups, platform, debouncedQuery) {
+        if (platform == null && debouncedQuery.isBlank()) rawAllGroups else groupSessions(visibleSessions)
+    }
     val groups = remember(rawGroups, config.libraryRoomOrder) {
         applyRoomGroupOrder(rawGroups, config.libraryRoomOrder)
     }
@@ -645,7 +718,8 @@ internal fun LibraryWorkbench(
     // 切换主播房间时回到顶部并清理多选状态；同时把键盘焦点引回工作台以便 Esc 返回
     val workbenchFocusRequester = remember { FocusRequester() }
     var hadBlockingOverlay by remember { mutableStateOf(false) }
-    LaunchedEffect(hasBlockingOverlay) {
+    LaunchedEffect(hasBlockingOverlay, tabActive) {
+        if (!tabActive) return@LaunchedEffect
         if (hasBlockingOverlay) {
             hadBlockingOverlay = true
         } else if (hadBlockingOverlay) {
@@ -660,14 +734,16 @@ internal fun LibraryWorkbench(
             }
         }
     }
-    LaunchedEffect(openRoomKey) {
+    LaunchedEffect(openRoomKey, tabActive) {
         selectionMode = false
         selectedSessionPaths = emptySet()
         sessionFocusRequesters.clear()
         if (openRoomKey != null) {
             sessionGridState.scrollToItem(0)
-            withFrameNanos { }
-            runCatching { workbenchFocusRequester.requestFocus() }
+            if (tabActive) {
+                withFrameNanos { }
+                runCatching { workbenchFocusRequester.requestFocus() }
+            }
         }
     }
     LaunchedEffect(debouncedQuery, sortMode) {
@@ -675,8 +751,8 @@ internal fun LibraryWorkbench(
             sessionGridState.scrollToItem(0)
         }
     }
-    LaunchedEffect(selectionMode) {
-        if (!selectionMode && openGroup != null && !hasBlockingOverlay) {
+    LaunchedEffect(selectionMode, tabActive) {
+        if (tabActive && !selectionMode && openGroup != null && !hasBlockingOverlay) {
             withFrameNanos { }
             runCatching { workbenchFocusRequester.requestFocus() }
         }
@@ -688,9 +764,9 @@ internal fun LibraryWorkbench(
         selectedSessionPaths = selectedSessionPaths.intersect(valid)
     }
 
-    // 异步补齐库中所有主播的真实网络头像与资料
-    LaunchedEffect(groups, resolveRoomAvatars) {
-        if (!resolveRoomAvatars) return@LaunchedEffect
+    // 异步补齐库中所有主播的真实网络头像与资料（仅前台活跃时触发，阶段 2 后台预热零网络请求）
+    LaunchedEffect(groups, resolveRoomAvatars, tabActive) {
+        if (!resolveRoomAvatars || !tabActive) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             groups.forEach { g ->
                 if (RoomDirectory.avatarUrlOf(g.key) == null) {
@@ -806,7 +882,10 @@ internal fun LibraryWorkbench(
                     }
                     AppTooltip(ls.actionRefreshTooltip) {
                         IconButton(
-                            onClick = { refreshTrigger++ },
+                            onClick = {
+                                mediaCache.clear()
+                                refreshTrigger++
+                            },
                             modifier = Modifier.size(32.dp).pointerHoverIcon(PointerIcon.Hand),
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = ls.actionRefresh, tint = AppleColors.LabelSecondary)
@@ -1056,7 +1135,7 @@ internal fun LibraryWorkbench(
                                         ffmpegPath = ffmpegPath,
                                         mediaCache = mediaCache,
                                         mediaDurationRevision = mediaDurationRevision,
-                                        onMediaDurationResolved = { mediaDurationRevision++ },
+                                        onMediaDurationResolved = onMediaDurationResolved,
                                         markerRevision = markerRevision,
                                         isKeepForever = "${group.platformKey}:${group.roomId}" in keepForeverRoomKeys,
                                         activeRecordingPaths = normalizedActiveRecordingPaths,
@@ -1111,6 +1190,7 @@ internal fun LibraryWorkbench(
                                                             )
                                                         }
                                                     }
+                                                    if (!latestTabActive) return@launch
                                                     if (prepared == null) {
                                                         feedback = FeedbackMessage(DesktopFeedbackTone.Warning, ls.toastNoPlayableVideo)
                                                     } else {
@@ -1244,6 +1324,7 @@ internal fun LibraryWorkbench(
             }
         }
 
+        if (tabActive) {
         inspectingDanmakuSession?.let { session ->
             DanmakuInspectorDialog(
                 sessionDir = session.dir,
@@ -1350,6 +1431,7 @@ internal fun LibraryWorkbench(
                             mediaCache.remove(path)
                             sessionFocusRequesters.remove(path)
                             ThumbnailCache.invalidate(RecordingStorage.coverJpgIn(summary.dir).absolutePath)
+                            RecordingStorage.notifyChanged()
                             refreshTrigger++
                         } else {
                             feedback = FeedbackMessage(DesktopFeedbackTone.Error, blocked)
@@ -1394,6 +1476,9 @@ internal fun LibraryWorkbench(
                                 sessionFocusRequesters.remove(p)
                                 ThumbnailCache.invalidate(RecordingStorage.coverJpgIn(dir).absolutePath)
                             }
+                            if (deletedDirs.isNotEmpty()) {
+                                RecordingStorage.notifyChanged()
+                            }
                             selectionMode = false
                             selectedSessionPaths = emptySet()
                             refreshTrigger++
@@ -1407,6 +1492,7 @@ internal fun LibraryWorkbench(
                     }
                 },
             )
+        }
         }
 
         AppFeedbackToastHost(
@@ -1686,14 +1772,15 @@ internal fun RoomGroupRow(
     val platformWord = platformOrNull?.let { PlatformBrand.brandWordOf(it) } ?: group.platformKey.uppercase()
 
     val latestTitle = latestSession?.meta?.roomTitle?.takeIf { it.isNotBlank() && it != labels.main }
-    val latestHasDanmaku by produceState(initialValue = false, key1 = latestSession?.dir?.absolutePath) {
-        value = withContext(Dispatchers.IO) {
-            val dir = latestSession?.dir ?: return@withContext false
-            File(dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(dir).exists()
-        }
-    }
+    // 单次目录枚举已在 SessionSummary 带出 hasDanmaku，彻底免除首页房间卡 22 条额外磁盘协程
+    val latestHasDanmaku = latestSession?.hasDanmaku == true
 
-    val avatarUrl = entry?.avatarUrl?.takeIf { it.isNotBlank() && !entry.isStale(System.currentTimeMillis()) }
+    val rowTabActive = LocalTabActive.current
+    val avatarUrl = if (rowTabActive) {
+        entry?.avatarUrl?.takeIf { it.isNotBlank() && !entry.isStale(System.currentTimeMillis()) }
+    } else {
+        null
+    }
     val baseVisual = rememberStreamerAvatarVisual(
         name = labels.main,
         platformKey = group.platformKey,
@@ -1785,26 +1872,12 @@ internal fun RoomGroupRow(
                     if (hoverMotionEnabled) {
                         Modifier.graphicsLayer {
                             val hover = hoverState.hoverAlpha.value
-                            val idleW = (1f - hover).coerceIn(0f, 1f)
-                            val hoverActive = hover > 0.002f
-                            if (hoverActive || idleW > 0.002f) {
-                                var rx = if (hoverActive) -hoverState.normY() * 7.5f * hover else 0f
-                                var ry = if (hoverActive) hoverState.normX() * 9.5f * hover else 0f
-                                var ty = if (hoverActive) -hover * 5.dp.toPx() else 0f
-                                if (idleW > 0.002f) {
-                                    val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
-                                    val a = phase * 2f * PI.toFloat()
-                                    rx += cos(a) * 0.90f * idleW
-                                    ry += sin(a) * 1.40f * idleW
-                                    ty += -((sin(a) + 1f) * 0.5f) * 1.1.dp.toPx() * idleW
-                                }
-                                rotationX = rx
-                                rotationY = ry
-                                translationY = ty
-                                if (hoverActive) {
-                                    scaleX = 1f + 0.022f * hover
-                                    scaleY = 1f + 0.022f * hover
-                                }
+                            if (hover > 0.002f) {
+                                rotationX = -hoverState.normY() * 7.5f * hover
+                                rotationY = hoverState.normX() * 9.5f * hover
+                                translationY = -hover * 5.dp.toPx()
+                                scaleX = 1f + 0.022f * hover
+                                scaleY = 1f + 0.022f * hover
                                 cameraDistance = 8.5f * density
                             }
                         }
@@ -2424,7 +2497,8 @@ private fun RoomSessionsGrid(
     val ls = LocalAppStrings.current.library
     val zone = remember { TimeZone.getDefault() }
     val days = remember(group.sessions) { groupSessionsByDay(group.sessions, zone) }
-    val sortedFlat = remember(group.sessions, sortMode, mediaDurationRevision) {
+    val durationSortRevision = if (sortMode == LibrarySessionSort.DURATION) mediaDurationRevision else 0
+    val sortedFlat = remember(group.sessions, sortMode, durationSortRevision) {
         when (sortMode) {
             LibrarySessionSort.RECENT -> group.sessions
             LibrarySessionSort.DURATION -> group.sessions.sortedByDescending { s ->
@@ -2466,7 +2540,11 @@ private fun RoomSessionsGrid(
                 RecordingStorage.normalizePathKey(summary.dir) in activeRecordingPaths,
             selectionMode = selectionMode,
             selected = path in selectedSessionPaths,
-            convertPhase = convertingPhaseByCanonicalPath[safeCanonicalPath(summary.dir)],
+            convertPhase = if (convertingPhaseByCanonicalPath.isEmpty()) {
+                null
+            } else {
+                convertingPhaseByCanonicalPath[safeCanonicalPath(summary.dir)]
+            },
             allowMotion = allowMotion && !isWindowResizing,
             focusRequester = focusRequesterFor(path),
             onToggleSelect = { onToggleSelect(path) },
@@ -2569,9 +2647,9 @@ private fun RoomSessionsGridBody(
                     ) { summary ->
                         Box(
                             modifier = Modifier.animateItem(
-                                fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
-                                placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
-                                fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
+                                fadeInSpec = null,
+                                placementSpec = if (isWindowResizing || !allowMotion) null else AppMotion.PlacementSpring,
+                                fadeOutSpec = if (isWindowResizing || !allowMotion) null else tween(AppMotion.QuickDurationMs),
                             ),
                         ) {
                             renderSessionCard(summary, currentViewMode)
@@ -2586,9 +2664,9 @@ private fun RoomSessionsGridBody(
                 ) { summary ->
                     Box(
                         modifier = Modifier.animateItem(
-                            fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
-                            placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
-                            fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
+                            fadeInSpec = null,
+                            placementSpec = if (isWindowResizing || !allowMotion) null else AppMotion.PlacementSpring,
+                            fadeOutSpec = if (isWindowResizing || !allowMotion) null else tween(AppMotion.QuickDurationMs),
                         ),
                     ) {
                         renderSessionCard(summary, currentViewMode)
@@ -2599,21 +2677,6 @@ private fun RoomSessionsGridBody(
     }
 }
 
-internal data class SessionMediaStamp(
-    val lastModifiedMillis: Long,
-    val occupiedBytes: Long,
-    val segmentCount: Int,
-    val metaDurationMillis: Long,
-    val hadFfmpeg: Boolean,
-)
-
-internal data class SessionMedia(
-    val thumbnail: File?,
-    val durationMillis: Long,
-    val thumbnailVersion: Long = 0L,
-    val stamp: SessionMediaStamp? = null,
-)
-
 private fun SessionSummary.mediaStamp(ffmpegPath: String): SessionMediaStamp =
     SessionMediaStamp(
         lastModifiedMillis = lastModifiedMillis,
@@ -2621,6 +2684,9 @@ private fun SessionSummary.mediaStamp(ffmpegPath: String): SessionMediaStamp =
         segmentCount = segmentCount,
         metaDurationMillis = meta?.durationMillis ?: 0L,
         hadFfmpeg = ffmpegPath.isNotBlank(),
+        existingCoverPath = existingCoverFile?.absolutePath,
+        existingCoverLastModifiedMillis = existingCoverLastModifiedMillis,
+        hasDanmaku = hasDanmaku,
     )
 
 private suspend fun loadSessionMedia(summary: SessionSummary, ffmpegPath: String, forceThumbnail: Boolean = false): SessionMedia =
@@ -2648,11 +2714,14 @@ private suspend fun loadSessionMedia(summary: SessionSummary, ffmpegPath: String
                     }.getOrDefault(0L)
                 }
             }
+            val hasDanmaku = File(summary.dir, "danmaku.jsonl").exists() ||
+                RecordingStorage.danmakuAssIn(summary.dir).exists()
             SessionMedia(
                 thumbnail = thumbnail,
                 durationMillis = duration,
                 thumbnailVersion = thumbnail?.lastModified() ?: 0L,
                 stamp = summary.mediaStamp(ffmpegPath),
+                hasDanmaku = hasDanmaku,
             )
         }
     }
@@ -2700,7 +2769,28 @@ private fun SessionGridCard(
 
     var retry by remember(path) { mutableIntStateOf(0) }
     val targetStamp = summary.mediaStamp(ffmpegPath)
-    val cachedMedia = mediaCache[path]
+    val fastSummaryMedia = remember(
+        path,
+        targetStamp,
+        summary.existingCoverFile,
+        summary.existingCoverLastModifiedMillis,
+        summary.hasDanmaku,
+    ) {
+        val existingCover = summary.existingCoverFile
+        val metaDuration = summary.meta?.durationMillis ?: 0L
+        if (existingCover != null && metaDuration > 0L) {
+            SessionMedia(
+                thumbnail = existingCover,
+                durationMillis = metaDuration,
+                thumbnailVersion = summary.existingCoverLastModifiedMillis,
+                stamp = targetStamp,
+                hasDanmaku = summary.hasDanmaku,
+            )
+        } else {
+            null
+        }
+    }
+    val cachedMedia = mediaCache[path] ?: fastSummaryMedia
     val cacheFresh = retry == 0 && cachedMedia != null && (
         cachedMedia.stamp == targetStamp ||
             (cachedMedia.stamp != null &&
@@ -2708,7 +2798,7 @@ private fun SessionGridCard(
                 ((cachedMedia.thumbnail != null && cachedMedia.durationMillis > 0L) || ffmpegPath.isBlank()))
     )
     val onRetryThumbnail: () -> Unit = {
-        mediaCache.remove(path)?.thumbnail?.let { ThumbnailCache.invalidate(it.absolutePath) }
+        (mediaCache.remove(path) ?: cachedMedia)?.thumbnail?.let { ThumbnailCache.invalidate(it.absolutePath) }
         retry++
     }
     val media by produceState<SessionMedia?>(
@@ -2774,11 +2864,7 @@ private fun SessionGridCard(
         else -> peekedCover ?: loadedCoverBitmap
     }
 
-    val hasDanmaku by produceState(initialValue = false, key1 = path) {
-        value = withContext(Dispatchers.IO) {
-            File(summary.dir, "danmaku.jsonl").exists() || RecordingStorage.danmakuAssIn(summary.dir).exists()
-        }
-    }
+    val hasDanmaku = media?.hasDanmaku ?: false
     val markers by produceState(
         initialValue = emptyList<SessionMarker>(),
         key1 = path,

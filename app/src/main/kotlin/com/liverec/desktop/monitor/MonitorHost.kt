@@ -301,10 +301,9 @@ object MonitorHost {
         // 放在 `scope.launch` 里也不行：两个协程在 IO 池里的执行顺序不可预测。
         RecordingStorage.migrateLegacyRoomDirs()
 
-        // 恢复房间目录缓存并从现有录制目录回填资料
+        // 恢复房间目录缓存并从现有录制目录回填资料（仅按需在展示时解码历史房头像，避免把数百个历史头像常驻内存）
         scope.launch(Dispatchers.IO) {
             RoomDirectory.restore(directoryStore.load())
-            AvatarCache.preloadFromDisk(RoomDirectory.entries.value.keys)
             RoomDirectory.seedFrom(RecordingStorage.sessions())
         }
 

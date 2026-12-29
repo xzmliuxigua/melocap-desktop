@@ -369,13 +369,13 @@ private fun mapSliceAudioBySegmentIntervals(
  * 避免微调时间线或拖动弹幕样式/过滤滑块时反复从磁盘重读数万行 `danmaku.jsonl`。
  */
 private object EditorSessionDanmakuCache {
-    private const val MAX_SESSIONS = 16
+    private const val MAX_SESSIONS = 4
     private val lock = Any()
-    private val itemsByKey = object : LinkedHashMap<SessionDanmakuCacheKey, List<DanmakuItem>>(16, 0.75f, true) {
+    private val itemsByKey = object : LinkedHashMap<SessionDanmakuCacheKey, List<DanmakuItem>>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SessionDanmakuCacheKey, List<DanmakuItem>>?): Boolean =
             size > MAX_SESSIONS
     }
-    private val platformByKey = object : LinkedHashMap<SessionDanmakuCacheKey, PlatformId?>(16, 0.75f, true) {
+    private val platformByKey = object : LinkedHashMap<SessionDanmakuCacheKey, PlatformId?>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<SessionDanmakuCacheKey, PlatformId?>?): Boolean =
             size > MAX_SESSIONS
     }
@@ -2216,12 +2216,18 @@ fun ClipEditorScreen(
                     MediaProbe.probe(part, activeFfmpeg).durationMillis
                 }
             }
+            val localDanmakuCache = HashMap<String, List<DanmakuItem>>()
+            val cachedReadDanmaku: (File) -> List<DanmakuItem> = { dir ->
+                localDanmakuCache.getOrPut(dir.absolutePath) {
+                    EditorSessionDanmakuCache.readDanmaku(dir)
+                }
+            }
             val raw = if (snapshotSlices.isEmpty()) {
                 emptyList()
             } else {
                 projectSliceDanmakuItems(
                     slices = snapshotSlices,
-                    reader = EditorSessionDanmakuCache::readDanmaku,
+                    reader = cachedReadDanmaku,
                     durationOf = cachedDuration,
                     includeNormal = true,
                     includeSuperChat = true,
@@ -2248,7 +2254,7 @@ fun ClipEditorScreen(
             val gifts = projectGiftMarkers(
                 segments = snapshotSegments,
                 totalDurationMillis = totalDurationForGifts,
-                reader = EditorSessionDanmakuCache::readDanmaku,
+                reader = cachedReadDanmaku,
                 platformOf = EditorSessionDanmakuCache::readPlatform,
                 materialOf = cachedMaterial,
             )
@@ -2256,7 +2262,7 @@ fun ClipEditorScreen(
                 .filter { !it.isStill && it.sourceDurationMillis > 0L }
                 .mapNotNull { com.liverec.desktop.editing.defaultDanmakuSessionDirOf(it.file) }
                 .distinctBy { it.absolutePath }
-                .filter { EditorSessionDanmakuCache.readDanmaku(it).isNotEmpty() }
+                .filter { cachedReadDanmaku(it).isNotEmpty() }
                 .map { EditorSessionDanmakuCache.readPlatform(it) }
                 .toSet()
             val singlePlatform = slicePlatforms.singleOrNull()
