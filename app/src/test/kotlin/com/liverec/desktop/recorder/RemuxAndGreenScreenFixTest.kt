@@ -65,8 +65,34 @@ class RemuxAndGreenScreenFixTest {
         assertEquals(1, cleanInspect.distinctAudioConfigs.size)
         assertTrue(cleanInspect.hasVideo)
         assertTrue(cleanInspect.hasAudio)
+        assertEquals("VA", cleanInspect.streamOrder)
         assertEquals(5_500L, cleanInspect.durationMillis)
         assertEquals(5_500L, Flv.probeFlvDurationMillis(clean))
+
+        val audioFirst = File(temp.root, "audio_first.flv")
+        audioFirst.outputStream().use { out ->
+            Flv.writeFileHeader(out)
+            Flv.writeTag(out, FlvTag(Flv.TAG_AUDIO, 0L, aacSeqHeader(0x12)), 0L)
+            Flv.writeTag(out, FlvTag(Flv.TAG_VIDEO, 0L, avcSeqHeader(0x4D)), 0L)
+            Flv.writeTag(out, FlvTag(Flv.TAG_AUDIO, 100L, aacFrame()), 100L)
+            Flv.writeTag(out, FlvTag(Flv.TAG_VIDEO, 120L, avcKeyFrame()), 120L)
+        }
+        val audioFirstInspect = checkNotNull(Flv.inspectFlvFile(audioFirst))
+        assertEquals("AV", audioFirstInspect.streamOrder)
+
+        // Enhanced FLV command packet (frameType == 5, packetType == 0) 绝不能被误判为视频序列头
+        val enhancedCommand = FlvTag(
+            Flv.TAG_VIDEO,
+            0L,
+            byteArrayOf(0xD0.toByte(), 'h'.code.toByte(), 'v'.code.toByte(), 'c'.code.toByte(), '1'.code.toByte()),
+        )
+        assertFalse(enhancedCommand.isVideoConfig)
+        val enhancedSeqStart = FlvTag(
+            Flv.TAG_VIDEO,
+            0L,
+            byteArrayOf(0x90.toByte(), 'h'.code.toByte(), 'v'.code.toByte(), 'c'.code.toByte(), '1'.code.toByte()),
+        )
+        assertTrue(enhancedSeqStart.isVideoConfig)
 
         val mixed = File(temp.root, "mixed.flv")
         mixed.outputStream().use { out ->
@@ -200,7 +226,7 @@ class RemuxAndGreenScreenFixTest {
             // 默认 FLV 文件头带 0x05（音视频位均置 1），模拟纯音频 CDN 固定写 0x05
             Flv.writeFileHeader(this)
             Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, 0L, aacSeqHeader(0x12)), 0L)
-            for (i in 1..40) {
+            for (i in 1..140) {
                 Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, i * 20L, aacFrame()), i * 20L)
             }
         }.toByteArray()
@@ -283,6 +309,152 @@ class RemuxAndGreenScreenFixTest {
             "成品视频轨时长不能截断，实际=${effectiveVideoDur}ms",
             effectiveVideoDur in 3_600L..4_600L,
         )
+    }
+
+    @Test(timeout = 60_000L)
+    fun `real FFmpeg remux losslessly normalizes swapped audio-video stream order without decode errors`() = runBlocking {
+        val ffmpeg = locateLocalFfmpeg() ?: return@runBlocking
+        val sessionDir = temp.newFolder("swapped-stream-order-session")
+        val seg0 = File(sessionDir, "seg_000.flv")
+        val seg1 = File(sessionDir, "seg_001.flv")
+
+        // seg_000: stream 0 = audio, stream 1 = video（25fps 整 40ms 帧步长，消除 FLV 1ms 时基舍入噪点）
+        assertTrue(
+            runFfmpeg(
+                ffmpeg,
+                "-y", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2",
+                "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+                "-map", "0:a", "-map", "1:v",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                "-f", "flv", seg0.absolutePath,
+            ),
+        )
+        // seg_001: stream 0 = video, stream 1 = audio
+        assertTrue(
+            runFfmpeg(
+                ffmpeg,
+                "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2",
+                "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=2",
+                "-map", "0:v", "-map", "1:a",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                "-f", "flv", seg1.absolutePath,
+            ),
+        )
+
+        val compat = RemuxWorker.inspectSegmentsForRemux(listOf(seg0, seg1), ffmpeg)
+        assertTrue("编码参数一致时应保持无损拼接", compat.canCopyConcat)
+        assertTrue("流序号倒置必须触发无损流序号归一化", compat.needsStreamOrderNormalize)
+
+        val outputMp4 = RemuxWorker.remuxToMp4(sessionDir, ffmpegBin = ffmpeg)
+        assertNotNull("流序号倒置分段应无损归一化并成功输出 MP4", outputMp4)
+        val info = MediaProbe.probe(outputMp4!!, ffmpeg)
+        assertTrue(info.hasVideo && info.hasAudio)
+        assertTrue("总时长应覆盖两段（约 4s），实际=${info.durationMillis}ms", info.durationMillis in 3_600L..4_600L)
+
+        // 验证全文件零解码错误（旧版此处会报 missing picture / channel element is not allocated）
+        val decodeProc = ProcessBuilder(listOf(ffmpeg, "-v", "error", "-i", outputMp4.absolutePath, "-f", "null", "-"))
+            .redirectErrorStream(true)
+            .start()
+        val decodeErr = decodeProc.inputStream.bufferedReader().readText().trim()
+        assertTrue(decodeProc.waitFor(30, TimeUnit.SECONDS) && decodeProc.exitValue() == 0)
+        assertEquals("合并后的 MP4 解码必须零报错，实际 stderr=$decodeErr", "", decodeErr)
+    }
+
+    @Test
+    fun `FlvRecorder waits beyond 25 leading audio frames and cleanly rotates if video arrives after audio start`() = runBlocking {
+        // 场景 1：前 40 条音频帧后才到达视频序列头与关键帧 -> 单段视频优先，不误切纯音频首段
+        val delayedVideoBytes = ByteArrayOutputStream().apply {
+            Flv.writeFileHeader(this)
+            Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, 0L, aacSeqHeader(0x12)), 0L)
+            for (i in 1..40) {
+                Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, i * 20L, aacFrame()), i * 20L)
+            }
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 820L, avcSeqHeader(0x4D)), 820L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 840L, avcKeyFrame()), 840L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, 860L, aacFrame()), 860L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 880L, avcInterFrame()), 880L)
+        }.toByteArray()
+
+        val client1 = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(delayedVideoBytes.toResponseBody()).build()
+        }.build()
+        val dir1 = temp.newFolder("delayed-video-session")
+        val calls1 = AtomicInteger()
+        FlvRecorder(
+            sessionDir = dir1,
+            resolve = {
+                if (calls1.getAndIncrement() > 0) throw StreamNotAvailableException("done")
+                StreamInfo(url = "http://localhost/delayed.flv", format = StreamFormat.FLV)
+            },
+            client = client1,
+        ).run()
+        val segs1 = RecordingStorage.segments(dir1)
+        assertEquals(1, segs1.size)
+        val insp1 = checkNotNull(Flv.inspectFlvFile(segs1.single()))
+        assertEquals("VA", insp1.streamOrder)
+
+        // 场景 2：超过 120 条音频帧先开了纯音频段，随后视频序列头抵达 -> 自动无损切出新段隔离
+        val lateVideoAfterOpenBytes = ByteArrayOutputStream().apply {
+            Flv.writeFileHeader(this)
+            Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, 0L, aacSeqHeader(0x12)), 0L)
+            for (i in 1..140) {
+                Flv.writeTag(this, FlvTag(Flv.TAG_AUDIO, i * 20L, aacFrame()), i * 20L)
+            }
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 2_820L, avcSeqHeader(0x4D)), 2_820L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 2_840L, avcKeyFrame()), 2_840L)
+            Flv.writeTag(this, FlvTag(Flv.TAG_VIDEO, 2_880L, avcInterFrame()), 2_880L)
+        }.toByteArray()
+
+        val client2 = OkHttpClient.Builder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(lateVideoAfterOpenBytes.toResponseBody()).build()
+        }.build()
+        val dir2 = temp.newFolder("late-video-rotate-session")
+        val calls2 = AtomicInteger()
+        FlvRecorder(
+            sessionDir = dir2,
+            resolve = {
+                if (calls2.getAndIncrement() > 0) throw StreamNotAvailableException("done")
+                StreamInfo(url = "http://localhost/late.flv", format = StreamFormat.FLV)
+            },
+            client = client2,
+        ).run()
+        val segs2 = RecordingStorage.segments(dir2)
+        assertEquals("纯音频开段后才收到视频头应切出 2 个独立分段", 2, segs2.size)
+        val insp2a = checkNotNull(Flv.inspectFlvFile(segs2[0]))
+        val insp2b = checkNotNull(Flv.inspectFlvFile(segs2[1]))
+        assertTrue(!insp2a.hasVideo && insp2a.hasAudio)
+        assertTrue(insp2b.hasVideo)
+        assertEquals("VA", insp2b.streamOrder)
+    }
+
+    @Test(timeout = 30_000L)
+    fun `RemuxWorker aborts cleanly when non-empty segment fails probe instead of fabricating black video`() = runBlocking {
+        val ffmpeg = locateLocalFfmpeg() ?: return@runBlocking
+        val sessionDir = temp.newFolder("probe-fail-session")
+        val seg0 = File(sessionDir, "seg_000.flv")
+        val seg1 = File(sessionDir, "seg_001.flv")
+        assertTrue(
+            runFfmpeg(
+                ffmpeg,
+                "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30:duration=1",
+                "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-ar", "48000", "-ac", "2",
+                "-f", "flv", seg0.absolutePath,
+            ),
+        )
+        // 非空但损坏/无法被 ffprobe 解析的伪造分段
+        seg1.writeBytes(ByteArray(2048) { 0x5A })
+
+        val compat = RemuxWorker.inspectSegmentsForRemux(listOf(seg0, seg1), ffmpeg)
+        assertNotNull("非空分段探测失败必须标明 probeFailedReason", compat.probeFailedReason)
+        assertFalse(compat.canCopyConcat)
+
+        val result = RemuxWorker.remuxToMp4(sessionDir, ffmpegBin = ffmpeg)
+        assertEquals("探测失败时必须中止合并，绝不产出黑屏静音 MP4", null, result)
+        assertFalse(File(sessionDir, RecordingStorage.MP4_NAME).exists())
+        assertTrue(seg0.isFile && seg1.isFile)
     }
 
     private fun locateLocalFfmpeg(): String? {

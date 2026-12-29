@@ -6,6 +6,7 @@ import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import java.io.File
+import java.util.Locale
 
 const val SEGMENT_INHERIT = -1
 const val SEGMENT_NEVER = -2
@@ -1112,6 +1113,8 @@ data class MonitorConfig(
     val autoLoadDanmaku: Boolean = true, // 播放时是否自动挂载 ASS 弹幕字幕
     val preventSleepWhileRecording: Boolean = true, // 录制期间阻止系统睡眠/屏幕息屏
     val themeMode: String = "dark", // 界面视觉风格：dark (黑), light (白)
+    val card3dEffectsEnabled: Boolean = true, // 卡片悬浮 3D 倾角与常驻流光动效
+    val uiRenderApi: String = UI_RENDER_API_AUTO, // 界面图形渲染引擎：auto, direct3d, opengl, software
     val appLanguage: String = DEFAULT_APP_LANGUAGE, // 界面显示语言：zh-CN 等 9 种支持语言
 
     val autoSubtitle: Boolean = false,
@@ -1205,6 +1208,7 @@ data class MonitorConfig(
         val cleanPostSeconds = sanitizeReplaySurgePostSeconds(replaySurgePostSeconds)
         return copy(
             aiProfiles = aiProfiles.map { it.sanitized() }.distinctBy { it.id },
+            uiRenderApi = sanitizeUiRenderApi(uiRenderApi),
             appLanguage = sanitizeAppLanguage(appLanguage),
             sessionDirNameTemplate = com.liverec.desktop.core.FileNamingTemplate.sanitizeTemplate(
                 sessionDirNameTemplate,
@@ -1267,6 +1271,18 @@ data class MonitorConfig(
         const val DEFAULT_POLL_SECONDS = 30
         const val DEFAULT_APP_LANGUAGE = "zh-CN"
         val SUPPORTED_APP_LANGUAGES = setOf("zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "ru")
+
+        const val UI_RENDER_API_AUTO = "auto"
+        const val UI_RENDER_API_DIRECT3D = "direct3d"
+        const val UI_RENDER_API_OPENGL = "opengl"
+        const val UI_RENDER_API_SOFTWARE = "software"
+
+        fun sanitizeUiRenderApi(raw: String?): String = when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            UI_RENDER_API_DIRECT3D -> UI_RENDER_API_DIRECT3D
+            UI_RENDER_API_OPENGL -> UI_RENDER_API_OPENGL
+            UI_RENDER_API_SOFTWARE -> UI_RENDER_API_SOFTWARE
+            else -> UI_RENDER_API_AUTO
+        }
 
         fun sanitizeAppLanguage(raw: String?): String =
             SUPPORTED_APP_LANGUAGES.firstOrNull { it.equals(raw?.trim(), ignoreCase = true) }

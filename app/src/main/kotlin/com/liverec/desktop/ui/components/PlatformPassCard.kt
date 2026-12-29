@@ -408,7 +408,9 @@ internal fun PlatformPassCard(
     val avatarColor = avatarVisual.dominantColor
 
     val isWindowResizing = LocalIsWindowResizing.current
-    val motionEnabled = allowMotion && !suppressHover && !isWindowResizing
+    val card3dEffectsEnabled = LocalCard3dEffectsEnabled.current
+    val ambientAnimating = LocalCardAmbientAnimating.current
+    val motionEnabled = allowMotion && card3dEffectsEnabled && !suppressHover && !isWindowResizing
     val pulseEnabled = allowMotion && !isWindowResizing
     val hoverState = remember { PassCardHoverState() }
     var pointerHovered by remember { mutableStateOf(false) }
@@ -505,11 +507,11 @@ internal fun PlatformPassCard(
                     }
                 }
                 .then(
-                    if (isWindowResizing) {
+                    if (isWindowResizing || !motionEnabled) {
                         Modifier
                     } else {
                         Modifier.graphicsLayer {
-                            val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
+                            val g = hoverState.hoverAlpha.value
                             if (g > 0.002f) {
                                 rotationX = -hoverState.normY() * 7.5f * g
                                 rotationY = hoverState.normX() * 9.5f * g
@@ -868,7 +870,7 @@ internal fun PlatformPassCard(
                                                 cap = StrokeCap.Round,
                                             )
                                             // 精致右上角 4 角钻石微星芒 + 静止态流光绕边与顶沿斜光游走
-                                            if (motionEnabled) {
+                                            if (motionEnabled && (ambientAnimating?.value != false)) {
                                                 drawAmbientCrystalMotion(
                                                     rawPhase = ambientPhase.value,
                                                     phaseOffset = ambientOffset,
@@ -1414,7 +1416,9 @@ internal fun MiniPlatformPassCard(
     val avatarColor = avatarVisual.dominantColor
 
     val isWindowResizing = LocalIsWindowResizing.current
-    val motionEnabled = allowMotion && !isWindowResizing
+    val card3dEffectsEnabled = LocalCard3dEffectsEnabled.current
+    val ambientAnimating = LocalCardAmbientAnimating.current
+    val motionEnabled = allowMotion && card3dEffectsEnabled && !isWindowResizing
     val pulseEnabled = allowMotion && !isWindowResizing
     // 仅在宿主窗口提供共享相位时钟时启用静止态流光，避免独立副屏窗口中每张卡片自建 60fps 无限协程
     val idleAmbientEnabled = motionEnabled && LocalCardAmbientPhase.current != null
@@ -1468,11 +1472,11 @@ internal fun MiniPlatformPassCard(
             }
         }
         .then(
-            if (isWindowResizing) {
+            if (isWindowResizing || !motionEnabled) {
                 Modifier
             } else {
                 Modifier.graphicsLayer {
-                    val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
+                    val g = hoverState.hoverAlpha.value
                     if (g > 0.002f) {
                         rotationX = -hoverState.normY() * 4.8f * g
                         rotationY = hoverState.normX() * 6.0f * g
@@ -1729,7 +1733,7 @@ internal fun MiniPlatformPassCard(
                                             strokeWidth = 1.4.dp.toPx(),
                                             cap = StrokeCap.Round,
                                         )
-                                        if (idleAmbientEnabled) {
+                                        if (idleAmbientEnabled && (ambientAnimating?.value != false)) {
                                             drawAmbientCrystalMotion(
                                                 rawPhase = ambientPhase.value,
                                                 phaseOffset = ambientOffset,

@@ -5131,6 +5131,76 @@ private fun GeneralSettingsTab(
                 },
             )
         }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("卡片 3D 动效与流光"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    tr("开启卡片悬浮 3D 倾角与边沿流光；若部分显卡出现卡片色块花屏或频闪，关闭此项可立即切为纯净平面样式"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            DesktopSwitch(
+                checked = config.card3dEffectsEnabled,
+                onCheckedChange = { v ->
+                    MonitorHost.store.updateConfig { it.copy(card3dEffectsEnabled = v) }
+                },
+            )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("界面图形渲染引擎"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    tr("默认使用 Direct3D 硬件加速；如遇界面花屏、色块或频闪，可改用 OpenGL 或软件兼容模式（重启应用后生效）"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            val renderOptions = remember {
+                listOf(
+                    MonitorConfig.UI_RENDER_API_AUTO,
+                    MonitorConfig.UI_RENDER_API_OPENGL,
+                    MonitorConfig.UI_RENDER_API_SOFTWARE,
+                )
+            }
+            val selectedRenderApi = if (config.uiRenderApi == MonitorConfig.UI_RENDER_API_DIRECT3D) {
+                MonitorConfig.UI_RENDER_API_AUTO
+            } else {
+                config.uiRenderApi
+            }
+            DesktopSegmentedControl(
+                options = renderOptions,
+                selected = selectedRenderApi,
+                labelFor = { mode ->
+                    when (mode) {
+                        MonitorConfig.UI_RENDER_API_OPENGL -> "OpenGL"
+                        MonitorConfig.UI_RENDER_API_SOFTWARE -> I18nCatalog.tr(language, "软件兼容")
+                        else -> I18nCatalog.tr(language, "自动 (D3D)")
+                    }
+                },
+                onSelect = { mode ->
+                    if (mode != selectedRenderApi) {
+                        MonitorHost.store.updateConfig { it.copy(uiRenderApi = mode) }
+                        onSnackbar(I18nCatalog.tr(language, "已保存渲染引擎设置，重启应用后生效"))
+                    }
+                },
+                slotWidth = 96.dp,
+            )
+        }
     }
 
     SettingsSection(title = tr("外部专业播放器与字幕挂载联动"), icon = Icons.Default.PlayCircle) {

@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -875,6 +876,12 @@ internal fun Modifier.lightweightCardShadow(
  */
 val LocalCardAmbientPhase = staticCompositionLocalOf<State<Float>?> { null }
 
+/** 控制全应用卡片悬浮 3D 倾角与常驻流光动效开关（默认开启；关闭后彻底跳过 3D 透视层与流光重绘）。 */
+val LocalCard3dEffectsEnabled = compositionLocalOf { true }
+
+/** 标识窗口级共享流光驱动当前是否处于活跃推进状态（暂停/失焦/关闭时为 false，防止卡片冻在非零倾角）。 */
+val LocalCardAmbientAnimating = staticCompositionLocalOf<State<Boolean>?> { null }
+
 private val StaticAmbientPhase: State<Float> = mutableFloatStateOf(0f)
 
 @Composable
@@ -1216,7 +1223,9 @@ fun Modifier.luminous3dCard(
     val secondary = secondaryAccent ?: primary
     val cardBg = AppleColors.CardBackground
     val isResizing = LocalIsWindowResizing.current
-    val motionEnabled = allowMotion && !isResizing
+    val effects3d = LocalCard3dEffectsEnabled.current
+    val ambientAnimating = LocalCardAmbientAnimating.current
+    val motionEnabled = allowMotion && effects3d && !isResizing
     val state = remember { Luminous3dCardState() }
     val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled && idleBreathEnabled)
     val ambientOffset = remember(ambientSeed) {
@@ -1264,11 +1273,11 @@ fun Modifier.luminous3dCard(
             }
         }
         .then(
-            if (isResizing) {
+            if (!motionEnabled) {
                 Modifier
             } else {
                 Modifier.graphicsLayer {
-                    val g = if (motionEnabled) state.hoverAlpha.value else 0f
+                    val g = state.hoverAlpha.value
                     if (g > 0.002f) {
                         rotationX = -state.normY() * maxTiltX * g
                         rotationY = state.normX() * maxTiltY * g
@@ -1464,7 +1473,7 @@ fun Modifier.luminous3dCard(
                             strokeWidth = 1.4.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
-                        if (motionEnabled && idleBreathEnabled) {
+                        if (motionEnabled && idleBreathEnabled && (ambientAnimating?.value != false)) {
                             drawAmbientCrystalMotion(
                                 rawPhase = ambientPhase.value,
                                 phaseOffset = ambientOffset,

@@ -138,6 +138,8 @@ import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.DraggableCardGrid
 import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled
+import com.liverec.desktop.ui.components.LocalCardAmbientAnimating
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.LocalTabActive
 import com.liverec.desktop.ui.components.MediaListItem
@@ -1805,7 +1807,9 @@ internal fun RoomGroupRow(
     val avatarColor = avatarVisual.dominantColor
 
     val isWindowResizing = LocalIsWindowResizing.current
-    val hoverMotionEnabled = allowMotion && !suppressHover && !isWindowResizing
+    val card3dEffectsEnabled = LocalCard3dEffectsEnabled.current
+    val ambientAnimating = LocalCardAmbientAnimating.current
+    val hoverMotionEnabled = allowMotion && card3dEffectsEnabled && !suppressHover && !isWindowResizing
     val ambientPhase = rememberCardAmbientPhase(enabled = hoverMotionEnabled)
     val ambientOffset = remember(group.key) { ambientPhaseOffsetOf(group.key) }
     val hoverState = remember { LibraryRoomCardHoverState() }
@@ -1889,30 +1893,30 @@ internal fun RoomGroupRow(
                     if (isWindowResizing) {
                         mod
                     } else {
-                        val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
-                        if (isDark) {
-                            val darkGlow = lerp(haloColor, avatarColor, 0.25f)
-                            mod.softCardShadow(
-                                shape = LibraryRoomCardShape,
-                                ambientColor = darkGlow.copy(alpha = if (isLive) 0.46f else 0.30f),
-                                ambientBlur = 14.dp,
-                                ambientOffsetY = 5.5.dp,
-                                contactColor = Color.Black.copy(alpha = 0.76f),
-                                contactBlur = 5.2.dp,
-                                contactOffsetY = 5.0.dp,
-                            )
-                        } else {
-                            val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.56f)
-                            mod.softCardShadow(
-                                shape = LibraryRoomCardShape,
-                                ambientColor = shadowAccent.copy(alpha = if (isLive) 0.28f else 0.19f),
-                                ambientBlur = 13.dp,
-                                ambientOffsetY = 7.0.dp,
-                                contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.15f),
-                                contactBlur = 2.6.dp,
-                                contactOffsetY = 2.6.dp,
-                            )
-                        }
+                            val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
+                            if (isDark) {
+                                val darkGlow = lerp(haloColor, avatarColor, 0.25f)
+                                mod.softCardShadow(
+                                    shape = LibraryRoomCardShape,
+                                    ambientColor = darkGlow.copy(alpha = if (isLive) 0.46f else 0.30f),
+                                    ambientBlur = 14.dp,
+                                    ambientOffsetY = 5.5.dp,
+                                    contactColor = Color.Black.copy(alpha = 0.76f),
+                                    contactBlur = 5.2.dp,
+                                    contactOffsetY = 5.0.dp,
+                                )
+                            } else {
+                                val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.56f)
+                                mod.softCardShadow(
+                                    shape = LibraryRoomCardShape,
+                                    ambientColor = shadowAccent.copy(alpha = if (isLive) 0.28f else 0.19f),
+                                    ambientBlur = 13.dp,
+                                    ambientOffsetY = 7.0.dp,
+                                    contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.15f),
+                                    contactBlur = 2.6.dp,
+                                    contactOffsetY = 2.6.dp,
+                                )
+                            }
                     }
                 }
                 .clip(LibraryRoomCardShape)
@@ -2157,7 +2161,7 @@ internal fun RoomGroupRow(
                                             cap = StrokeCap.Round,
                                         )
                                         val hover = if (hoverMotionEnabled) hoverState.hoverAlpha.value else 0f
-                                        if (hoverMotionEnabled) {
+                                        if (hoverMotionEnabled && (ambientAnimating?.value != false)) {
                                             drawAmbientCrystalMotion(
                                                 rawPhase = ambientPhase.value,
                                                 phaseOffset = ambientOffset,

@@ -22,6 +22,9 @@ internal data class RemuxCompatReport(
     val targetHeight: Int = 1080,
     val targetFps: Double = 30.0,
     val segmentInfos: List<MediaInfo> = emptyList(),
+    val needsStreamOrderNormalize: Boolean = false,
+    val probeFailedReason: String? = null,
+    val flvInspections: List<FlvFileInspection?> = emptyList(),
 )
 
 object RemuxWorker {
@@ -41,6 +44,25 @@ object RemuxWorker {
         "-f", "mp4",
         outputPath,
     )
+
+    internal fun normalizeFlvStreamOrderArgs(
+        inputPath: String,
+        outputPath: String,
+        hasVideo: Boolean,
+        hasAudio: Boolean,
+    ): List<String> = buildList {
+        add("-y")
+        add("-i"); add(inputPath)
+        if (hasVideo) {
+            add("-map"); add("0:v:0")
+        }
+        if (hasAudio) {
+            add("-map"); add("0:a:0")
+        }
+        add("-c"); add("copy")
+        add("-f"); add("flv")
+        add(outputPath)
+    }
 
     internal fun concatMp4Args(concatListPath: String, outputPath: String): List<String> = listOf(
         "-y",
@@ -200,12 +222,42 @@ object RemuxWorker {
             }
         }
 
-        // 3. 当需要跨段复核或已经确认需重编码时，读取流元数据以验证分辨率/编码并确定重编码画布
+        // 3. 当需要跨段复核或已经确认需重编码时，读取流元数据以验证分辨率/编码、流顺序并确定重编码画布
         val needProbe = segments.size > 1 || mismatchReason != null
         val infos = if (needProbe) {
-            segments.map { seg -> MediaProbe.probeStreamsOnly(seg, ffmpegBin) }
+            segments.map { seg ->
+                var info = MediaProbe.probeStreamsOnly(seg, ffmpegBin)
+                if (!info.hasVideo && !info.hasAudio && seg.length() > 0L) {
+                    MediaProbe.invalidate(seg)
+                    info = MediaProbe.probeStreamsOnly(seg, ffmpegBin)
+                }
+                info
+            }
         } else {
             emptyList()
+        }
+
+        // 防黑屏静音护盾：探测失败/超时绝不允许把有效非空分段当成“无音视频”用黑屏静音替代
+        if (needProbe) {
+            for (i in segments.indices) {
+                val info = infos[i]
+                val seg = segments[i]
+                val insp = flvInspections.getOrNull(i)
+                if (!info.hasVideo && !info.hasAudio && (insp?.let { it.hasVideo || it.hasAudio } == true || seg.length() > 0L)) {
+                    val failMsg = "分段 ${seg.name} 媒体探测失败或超时，中止合并以防生成黑屏静音文件"
+                    val hasVideoAny = infos.any { it.hasVideo } || flvInspections.any { it?.hasVideo == true }
+                    val hasAudioAny = infos.any { it.hasAudio } || flvInspections.any { it?.hasAudio == true }
+                    return RemuxCompatReport(
+                        canCopyConcat = false,
+                        reason = "分段 ${seg.name} 媒体探测失败或超时",
+                        probeFailedReason = failMsg,
+                        hasVideo = hasVideoAny,
+                        hasAudio = hasAudioAny,
+                        segmentInfos = infos,
+                        flvInspections = flvInspections,
+                    )
+                }
+            }
         }
 
         if (mismatchReason == null && infos.size > 1) {
@@ -238,6 +290,24 @@ object RemuxWorker {
             }
         }
 
+        // 检测跨段轨道顺序倒置（例如首段 audio=0/video=1，次段 video=0/audio=1）
+        var needsStreamOrderNormalize = false
+        if (mismatchReason == null && segments.size > 1 && infos.size == segments.size) {
+            val ref = infos.first()
+            val refOrder = flvInspections.firstOrNull()?.streamOrder.orEmpty()
+            for (i in 1 until segments.size) {
+                val cur = infos[i]
+                val indexOrderDiffers = (ref.videoStreamIndex >= 0 && cur.videoStreamIndex >= 0 && cur.videoStreamIndex != ref.videoStreamIndex) ||
+                    (ref.audioStreamIndex >= 0 && cur.audioStreamIndex >= 0 && cur.audioStreamIndex != ref.audioStreamIndex)
+                val flvOrder = flvInspections.getOrNull(i)?.streamOrder.orEmpty()
+                val flvOrderDiffers = refOrder.length >= 2 && flvOrder.length >= 2 && flvOrder != refOrder
+                if (indexOrderDiffers || flvOrderDiffers) {
+                    needsStreamOrderNormalize = true
+                    break
+                }
+            }
+        }
+
         val hasVideo = infos.any { it.hasVideo } || flvInspections.any { it?.hasVideo == true }
         val hasAudio = infos.any { it.hasAudio } || flvInspections.any { it?.hasAudio == true }
         val maxVideoInfo = infos.filter { it.hasVideo && it.width > 0 && it.height > 0 }
@@ -255,6 +325,8 @@ object RemuxWorker {
             targetHeight = targetHeight,
             targetFps = targetFps,
             segmentInfos = infos,
+            needsStreamOrderNormalize = needsStreamOrderNormalize,
+            flvInspections = flvInspections,
         )
     }
 
@@ -336,12 +408,31 @@ object RemuxWorker {
             ?: (meta?.durationMillis ?: 0L)
 
         var compat = inspectSegmentsForRemux(segments, ffmpegBin)
+        if (compat.probeFailedReason != null) {
+            AppLog.e(TAG, compat.probeFailedReason!!)
+            return@withContext null
+        }
         val concatListFile = File(sessionDir, "concat_list.$nonce.txt")
+        val tempNormalizedFiles = mutableListOf<File>()
 
         suspend fun runNormalizedReencode(): Boolean {
             // 单段直拷快速路径跳过流探测，触发重编码前补跑一次流探测以保真竖屏/高刷/2K/4K 画布
             val effectiveCompat = if (compat.segmentInfos.isEmpty()) {
-                val probedInfos = segments.map { seg -> MediaProbe.probeStreamsOnly(seg, ffmpegBin) }
+                val probedInfos = segments.map { seg ->
+                    var info = MediaProbe.probeStreamsOnly(seg, ffmpegBin)
+                    if (!info.hasVideo && !info.hasAudio && seg.length() > 0L) {
+                        MediaProbe.invalidate(seg)
+                        info = MediaProbe.probeStreamsOnly(seg, ffmpegBin)
+                    }
+                    info
+                }
+                val failedIdx = segments.indices.firstOrNull { i ->
+                    !probedInfos[i].hasVideo && !probedInfos[i].hasAudio && segments[i].length() > 0L
+                }
+                if (failedIdx != null) {
+                    AppLog.e(TAG, "分段 ${segments[failedIdx].name} 媒体探测失败或超时，中止重编码合并以防生成黑屏静音文件")
+                    return false
+                }
                 val maxVideo = probedInfos.filter { it.hasVideo && it.width > 0 && it.height > 0 }
                     .maxByOrNull { it.width.toLong() * it.height.toLong() }
                 compat.copy(
@@ -353,6 +444,14 @@ object RemuxWorker {
                     segmentInfos = probedInfos,
                 ).also { compat = it }
             } else {
+                val failedIdx = segments.indices.firstOrNull { i ->
+                    val info = compat.segmentInfos.getOrNull(i)
+                    info != null && !info.hasVideo && !info.hasAudio && segments[i].length() > 0L
+                }
+                if (failedIdx != null) {
+                    AppLog.e(TAG, "分段 ${segments[failedIdx].name} 媒体探测失败或超时，中止重编码合并以防生成黑屏静音文件")
+                    return false
+                }
                 compat
             }
 
@@ -383,47 +482,94 @@ object RemuxWorker {
             var produced = false
             var usedCopy = false
             if (compat.canCopyConcat) {
-                val copyArgs = if (segments.size == 1) {
-                    mp4Args(segments.first().absolutePath, tmpMp4.absolutePath)
-                } else {
-                    val content = buildString {
-                        segments.forEachIndexed { idx, seg ->
-                            val escaped = seg.absolutePath.replace("\\", "/").replace("'", "'\\''")
-                            append("file '").append(escaped).append("'\n")
-                            // 仅在 session.json 记录了精确分段跨度时写入 duration，避免缺元数据少一帧引发 DTS 警告
-                            val exactMetaSpanMs = metaSpanByName[seg.name] ?: 0L
-                            if (exactMetaSpanMs > 0L) {
-                                append("duration ").append(String.format(Locale.US, "%.3f", exactMetaSpanMs / 1000.0)).append('\n')
+                var streamNormalizeFailed = false
+                val concatFiles: List<File> = if (segments.size > 1 && compat.needsStreamOrderNormalize) {
+                    AppLog.w(TAG, "检测到跨段音视频流序号不一致，先执行无损流序号归一化（0:v / 1:a）再拼接")
+                    val normalized = ArrayList<File>(segments.size)
+                    for ((idx, seg) in segments.withIndex()) {
+                        val info = compat.segmentInfos.getOrNull(idx)
+                        val flvOrder = compat.flvInspections.getOrNull(idx)?.streamOrder.orEmpty()
+                        val alreadyCanonical = when {
+                            compat.hasVideo && compat.hasAudio ->
+                                (info == null || (info.videoStreamIndex == 0 && info.audioStreamIndex == 1)) &&
+                                    (flvOrder.length < 2 || flvOrder == "VA")
+                            compat.hasVideo -> info == null || info.videoStreamIndex == 0
+                            compat.hasAudio -> info == null || info.audioStreamIndex == 0
+                            else -> true
+                        }
+                        if (alreadyCanonical) {
+                            normalized += seg
+                        } else {
+                            val normFile = File(sessionDir, "norm_${nonce}_$idx.flv.tmp")
+                            tempNormalizedFiles += normFile
+                            val normOk = FFmpegEngine.execute(
+                                args = normalizeFlvStreamOrderArgs(
+                                    inputPath = seg.absolutePath,
+                                    outputPath = normFile.absolutePath,
+                                    hasVideo = compat.hasVideo,
+                                    hasAudio = compat.hasAudio,
+                                ),
+                                ffmpegBin = ffmpegBin,
+                            ) && normFile.isFile && normFile.length() > 0L
+                            if (!normOk) {
+                                AppLog.w(TAG, "分段 ${seg.name} 无损流序号归一化失败，回退归一化重编码合并")
+                                streamNormalizeFailed = true
+                                break
                             }
+                            normalized += normFile
                         }
                     }
-                    AtomicFiles.writeTextAtomic(concatListFile, content, Charsets.UTF_8)
-                    concatMp4Args(concatListFile.absolutePath, tmpMp4.absolutePath)
+                    normalized
+                } else {
+                    segments
                 }
-                produced = FFmpegEngine.execute(
-                    args = copyArgs,
-                    ffmpegBin = ffmpegBin,
-                    totalDurationMillis = totalDurationMillis,
-                    onProgress = { progress -> onProgress(progress.percentage) },
-                ) && tmpMp4.exists() && tmpMp4.length() > 0L
-                usedCopy = produced
 
-                // 无损直拷直接失败，或产物健康校验异常时，自动回退归一化重编码
-                if (!produced) {
-                    AppLog.w(TAG, "无损转封装命令未产出有效文件，自动改走归一化重编码合并")
+                if (streamNormalizeFailed) {
                     produced = runNormalizedReencode()
                     usedCopy = false
                 } else {
-                    val outInfo = MediaProbe.probeStreamsOnly(tmpMp4, ffmpegBin)
-                    if (!isRemuxOutputHealthy(outInfo, compat.hasVideo, totalDurationMillis)) {
-                        AppLog.w(
-                            TAG,
-                            "无损转封装产物校验异常（videoDur=${outInfo.videoDurationMillis}ms, " +
-                                "audioDur=${outInfo.audioDurationMillis}ms, total=${outInfo.durationMillis}ms, " +
-                                "expected=${totalDurationMillis}ms），自动改走归一化重编码合并",
-                        )
+                    val copyArgs = if (concatFiles.size == 1) {
+                        mp4Args(concatFiles.first().absolutePath, tmpMp4.absolutePath)
+                    } else {
+                        val content = buildString {
+                            concatFiles.forEachIndexed { idx, file ->
+                                val escaped = file.absolutePath.replace("\\", "/").replace("'", "'\\''")
+                                append("file '").append(escaped).append("'\n")
+                                // 仅在 session.json 记录了精确分段跨度时写入 duration，避免缺元数据少一帧引发 DTS 警告
+                                val exactMetaSpanMs = metaSpanByName[segments[idx].name] ?: 0L
+                                if (exactMetaSpanMs > 0L) {
+                                    append("duration ").append(String.format(Locale.US, "%.3f", exactMetaSpanMs / 1000.0)).append('\n')
+                                }
+                            }
+                        }
+                        AtomicFiles.writeTextAtomic(concatListFile, content, Charsets.UTF_8)
+                        concatMp4Args(concatListFile.absolutePath, tmpMp4.absolutePath)
+                    }
+                    produced = FFmpegEngine.execute(
+                        args = copyArgs,
+                        ffmpegBin = ffmpegBin,
+                        totalDurationMillis = totalDurationMillis,
+                        onProgress = { progress -> onProgress(progress.percentage) },
+                    ) && tmpMp4.exists() && tmpMp4.length() > 0L
+                    usedCopy = produced
+
+                    // 无损直拷直接失败，或产物健康校验异常时，自动回退归一化重编码
+                    if (!produced) {
+                        AppLog.w(TAG, "无损转封装命令未产出有效文件，自动改走归一化重编码合并")
                         produced = runNormalizedReencode()
                         usedCopy = false
+                    } else {
+                        val outInfo = MediaProbe.probeStreamsOnly(tmpMp4, ffmpegBin)
+                        if (!isRemuxOutputHealthy(outInfo, compat.hasVideo, totalDurationMillis)) {
+                            AppLog.w(
+                                TAG,
+                                "无损转封装产物校验异常（videoDur=${outInfo.videoDurationMillis}ms, " +
+                                    "audioDur=${outInfo.audioDurationMillis}ms, total=${outInfo.durationMillis}ms, " +
+                                    "expected=${totalDurationMillis}ms），自动改走归一化重编码合并",
+                            )
+                            produced = runNormalizedReencode()
+                            usedCopy = false
+                        }
                     }
                 }
             } else {
@@ -459,6 +605,7 @@ object RemuxWorker {
             null
         } finally {
             if (concatListFile.exists()) concatListFile.delete()
+            tempNormalizedFiles.forEach { if (it.exists()) it.delete() }
             if (tmpMp4.exists()) tmpMp4.delete()
         }
     }

@@ -41,6 +41,7 @@ import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -340,19 +341,15 @@ private fun DanmakuDensityInteractionLayer(
     visibleLeftInStripProvider: (() -> Float)? = null,
 ) {
     val measurer = rememberTextMeasurer()
-    // 只保存指针位置；缩放、平移或标记刷新后立即用新视口重算，避免旧悬浮目标残留。
-    var hoverX by remember { mutableStateOf<Float?>(null) }
-    val hoveredX = hoverX
-    val hoverMillis = hoveredX?.let {
-        densityTimeAtPixel(it, widthPx.toFloat(), windowStartMs, windowEndMs)
-    }
-    val hoverBucket = hoverMillis?.let { ms -> bucketAtMillis(buckets, ms) }
-    val hoverMarker = hoveredX?.let {
-        giftMarkerAtPixel(visibleMarkers, it, widthPx.toFloat(), windowStartMs, windowEndMs, markerTolerancePx)
-    }
+    // 只在绘制阶段与右键懒求值中读取 hoverXState.value，避免鼠标左右移动引发整层重组及 ContextMenuArea 刷新。
+    val hoverXState = remember { mutableStateOf<Float?>(null) }
 
+    val currentBuckets by rememberUpdatedState(buckets)
+    val currentWidthPx by rememberUpdatedState(widthPx)
+    val currentMarkerTolerancePx by rememberUpdatedState(markerTolerancePx)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
+    val currentOnGiftMarkerClip by rememberUpdatedState(onGiftMarkerClip)
     val currentVisibleMarkers by rememberUpdatedState(visibleMarkers)
     val currentWindowStartMs by rememberUpdatedState(windowStartMs)
     val currentWindowEndMs by rememberUpdatedState(windowEndMs)
@@ -367,44 +364,35 @@ private fun DanmakuDensityInteractionLayer(
         )
     }
     val language = LocalAppLanguage.current
-    val hoverLabel = remember(hoverMarker, hoverBucket, onGiftMarkerClip != null, language) {
-        val marker = hoverMarker
-        if (marker != null) {
-            val base = I18nCatalog.format(
-                language,
-                "{0} · {1}\n{2} · 点击定位",
-                formatClock(marker.atMillis),
-                marker.title,
-                marker.subtitle,
-            )
-            if (onGiftMarkerClip != null) I18nCatalog.format(language, "{0} · 右键切高光", base) else base
-        } else {
-            hoverBucket?.let { I18nCatalog.format(language, "{0} · {1} 条", formatClock(it.startMillis), it.count) }
+    val currentLanguage by rememberUpdatedState(language)
+    val tooltipBoundsWidthPx = if (visibleWidthPx != null) minOf(visibleWidthPx, widthPx) else widthPx
+    val textLayoutCache = remember(tooltipBoundsWidthPx, tooltipStyle, measurer) {
+        object : LinkedHashMap<String, TextLayoutResult>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>?): Boolean =
+                size > 64
         }
     }
-    val tooltipBoundsWidthPx = if (visibleWidthPx != null) minOf(visibleWidthPx, widthPx) else widthPx
-    val hoverTextLayout = remember(hoverLabel, tooltipBoundsWidthPx, tooltipStyle, measurer) {
-        val label = hoverLabel ?: return@remember null
-        if (tooltipBoundsWidthPx <= 12) return@remember null
-        val padding = 6f
-        measurer.measure(
-            label,
-            tooltipStyle,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = 3,
-            constraints = Constraints(maxWidth = (tooltipBoundsWidthPx - padding * 2).toInt().coerceAtLeast(1)),
-        )
+    val contextMenuItemsProvider = remember(hoverXState) {
+        {
+            val hx = hoverXState.value
+            val clip = currentOnGiftMarkerClip
+            if (hx != null && clip != null && currentWidthPx > 0) {
+                val marker = giftMarkerAtPixel(
+                    currentVisibleMarkers, hx, currentWidthPx.toFloat(),
+                    currentWindowStartMs, currentWindowEndMs, currentMarkerTolerancePx,
+                )
+                if (marker != null) {
+                    listOf(ContextMenuItem(I18nCatalog.tr(currentLanguage, "按此切高光")) { clip(marker) })
+                } else {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+        }
     }
 
-    ContextMenuArea(items = {
-        val marker = hoverMarker
-        val clip = onGiftMarkerClip
-        if (marker != null && clip != null) {
-            listOf(ContextMenuItem(I18nCatalog.tr(language, "按此切高光")) { clip(marker) })
-        } else {
-            emptyList()
-        }
-    }) {
+    ContextMenuArea(items = contextMenuItemsProvider) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -438,47 +426,97 @@ private fun DanmakuDensityInteractionLayer(
                 .pointerInput(Unit) {
                     awaitPointerEventScope {
                         while (true) {
-                            // 在右键菜单处理 Press 之前更新位置，右键和悬浮使用相同命中逻辑。
+                            // 在右键菜单处理 Press 之前更新位置，右键和悬浮使用相同命中逻辑；仅响应相关事件避免滚轮频闪。
                             val event = awaitPointerEvent(PointerEventPass.Initial)
-                            val pos = event.changes.firstOrNull()?.position
-                            hoverX = if (event.type == PointerEventType.Exit || pos == null || size.width <= 0) {
-                                null
-                            } else {
-                                pos.x
+                            when (event.type) {
+                                PointerEventType.Exit,
+                                PointerEventType.Scroll,
+                                -> {
+                                    if (hoverXState.value != null) hoverXState.value = null
+                                }
+                                PointerEventType.Enter,
+                                PointerEventType.Move,
+                                PointerEventType.Press,
+                                PointerEventType.Release,
+                                -> {
+                                    val pos = event.changes.firstOrNull()?.position
+                                    val nextX = if (pos == null || size.width <= 0 ||
+                                        pos.x < 0f || pos.x > size.width.toFloat() ||
+                                        pos.y < 0f || pos.y > size.height.toFloat()
+                                    ) {
+                                        null
+                                    } else {
+                                        pos.x
+                                    }
+                                    if (hoverXState.value != nextX) hoverXState.value = nextX
+                                }
+                                else -> Unit
                             }
                         }
                     }
                 },
         ) {
-            if (hoveredX != null && (hoverMarker != null || hoverTextLayout != null)) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    hoverMarker?.let { marker ->
-                        val x = densityTimeToPixel(marker.atMillis, size.width, windowStartMs, windowEndMs)
-                        val radius = markerRadiusPx.coerceAtMost(size.height / 2f)
-                        drawLine(
-                            color = markerColor,
-                            start = Offset(x, radius * 2f),
-                            end = Offset(x, size.height),
-                            strokeWidth = 2.dp.toPx(),
-                        )
-                    }
-                    hoverTextLayout?.let { layout ->
-                        val padding = 6f
-                        val boxW = layout.size.width + padding * 2f
-                        val boxH = layout.size.height + padding
-                        val visLeft = currentVisibleLeftProvider?.invoke()?.coerceIn(0f, size.width) ?: 0f
-                        val visWidth = currentVisibleWidthPx?.toFloat() ?: size.width
-                        val visRight = (visLeft + visWidth).coerceIn(visLeft, size.width)
-                        val left = (hoveredX - boxW / 2f).coerceIn(visLeft, (visRight - boxW).coerceAtLeast(visLeft))
-                        val top = 1f
-                        drawRect(
-                            color = tooltipBg,
-                            topLeft = Offset(left, top),
-                            size = Size(boxW, boxH),
-                        )
-                        drawText(layout, topLeft = Offset(left + padding, top + padding / 2f))
-                    }
+            // 常驻 Canvas，悬停状态仅在绘制阶段读取，彻底避免鼠标划过时节点反复挂卸载与频闪
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val hx = hoverXState.value ?: return@Canvas
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
+                val wStart = currentWindowStartMs
+                val wEnd = currentWindowEndMs
+                val hoverMillis = densityTimeAtPixel(hx, size.width, wStart, wEnd)
+                val hoverBucket = bucketAtMillis(currentBuckets, hoverMillis)
+                val hoverMarker = giftMarkerAtPixel(
+                    currentVisibleMarkers, hx, size.width, wStart, wEnd, currentMarkerTolerancePx,
+                )
+                hoverMarker?.let { marker ->
+                    val x = densityTimeToPixel(marker.atMillis, size.width, wStart, wEnd)
+                    val radius = markerRadiusPx.coerceAtMost(size.height / 2f)
+                    drawLine(
+                        color = markerColor,
+                        start = Offset(x, radius * 2f),
+                        end = Offset(x, size.height),
+                        strokeWidth = 2.dp.toPx(),
+                    )
                 }
+                val lang = currentLanguage
+                val label = if (hoverMarker != null) {
+                    val base = I18nCatalog.format(
+                        lang,
+                        "{0} · {1}\n{2} · 点击定位",
+                        formatClock(hoverMarker.atMillis),
+                        hoverMarker.title,
+                        hoverMarker.subtitle,
+                    )
+                    if (currentOnGiftMarkerClip != null) I18nCatalog.format(lang, "{0} · 右键切高光", base) else base
+                } else {
+                    hoverBucket?.let { I18nCatalog.format(lang, "{0} · {1} 条", formatClock(it.startMillis), it.count) }
+                } ?: return@Canvas
+
+                val boundsW = if (currentVisibleWidthPx != null) minOf(currentVisibleWidthPx!!, size.width.toInt()) else size.width.toInt()
+                if (boundsW <= 12) return@Canvas
+                val padding = 6f
+                val maxLines = if (size.height < 34.dp.toPx()) 2 else 3
+                val cacheKey = "$boundsW|$maxLines|$label"
+                val layout = textLayoutCache[cacheKey] ?: measurer.measure(
+                    label,
+                    tooltipStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = maxLines,
+                    constraints = Constraints(maxWidth = (boundsW - padding * 2).toInt().coerceAtLeast(1)),
+                ).also { textLayoutCache[cacheKey] = it }
+
+                val boxW = layout.size.width + padding * 2f
+                val boxH = (layout.size.height + padding).coerceAtMost(size.height)
+                val visLeft = currentVisibleLeftProvider?.invoke()?.coerceIn(0f, size.width) ?: 0f
+                val visWidth = currentVisibleWidthPx?.toFloat() ?: size.width
+                val visRight = (visLeft + visWidth).coerceIn(visLeft, size.width)
+                val left = (hx - boxW / 2f).coerceIn(visLeft, (visRight - boxW).coerceAtLeast(visLeft))
+                val top = 1f.coerceAtMost((size.height - boxH).coerceAtLeast(0f))
+                drawRect(
+                    color = tooltipBg,
+                    topLeft = Offset(left, top),
+                    size = Size(boxW, boxH),
+                )
+                drawText(layout, topLeft = Offset(left + padding, top + padding / 2f))
             }
         }
     }

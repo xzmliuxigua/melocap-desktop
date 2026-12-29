@@ -259,6 +259,27 @@ internal fun playbackRequestForTarget(target: File, subtitle: String): PlaybackR
     )
 }
 
+internal fun resolveStartupSkikoRenderApi(uiRenderApi: String?): String =
+    when (com.liverec.desktop.data.MonitorConfig.sanitizeUiRenderApi(uiRenderApi)) {
+        com.liverec.desktop.data.MonitorConfig.UI_RENDER_API_OPENGL -> "OPENGL"
+        com.liverec.desktop.data.MonitorConfig.UI_RENDER_API_SOFTWARE -> "SOFTWARE"
+        else -> "DIRECT3D"
+    }
+
+internal fun readConfiguredUiRenderApi(
+    file: File = com.liverec.desktop.data.MonitorStore.defaultFile(),
+): String {
+    if (!file.isFile) return com.liverec.desktop.data.MonitorConfig.UI_RENDER_API_AUTO
+    return try {
+        val root = org.json.JSONObject(file.readText(Charsets.UTF_8))
+        com.liverec.desktop.data.MonitorConfig.sanitizeUiRenderApi(
+            root.optJSONObject("config")?.optString("uiRenderApi"),
+        )
+    } catch (_: Exception) {
+        com.liverec.desktop.data.MonitorConfig.UI_RENDER_API_AUTO
+    }
+}
+
 fun main(args: Array<String>) {
     val compareUi = "--compare-ui" in args && !ShowcaseWorkspace.enabled
     val minimizedArg = com.liverec.desktop.core.WindowsAutoStart.hasMinimizedArg(args)
@@ -272,7 +293,7 @@ fun main(args: Array<String>) {
     // 视频回放必须用 GPU 光栅化，DIRECT3D 在 Windows 上是 Skiko 的首选后端。
     // 显式指定了就不覆盖，方便出问题时用 -Dskiko.renderApi=SOFTWARE 回退排查。
     if (System.getProperty("skiko.renderApi").isNullOrBlank()) {
-        System.setProperty("skiko.renderApi", "DIRECT3D")
+        System.setProperty("skiko.renderApi", resolveStartupSkikoRenderApi(readConfiguredUiRenderApi()))
     }
     // 禁用 Windows AWT 原生 GDI 背景擦除（WM_ERASEBKGND），消除窗口拉伸时的白/灰底闪烁。
     if (System.getProperty("sun.awt.noerasebackground").isNullOrBlank()) {
@@ -1047,6 +1068,9 @@ fun main(args: Array<String>) {
                     onDispose { if (multiViewPopoutWindowRef === window) multiViewPopoutWindowRef = null }
                 }
                 val popoutDark = themeMode != "light"
+                val popoutCard3d by remember {
+                    MonitorHost.config.map { it.card3dEffectsEnabled }.distinctUntilChanged()
+                }.collectAsState(initial = MonitorHost.config.value.card3dEffectsEnabled)
                 LaunchedEffect(popoutDark) {
                     val caption = if (popoutDark) {
                         com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
@@ -1056,23 +1080,27 @@ fun main(args: Array<String>) {
                     com.liverec.desktop.ui.WindowsWindowTheme.apply(window, popoutDark, caption)
                 }
                 LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
-                    com.liverec.desktop.ui.screens.MultiViewScreen(
-                        isPopoutWindow = true,
-                        hostVisible = !popoutState.isMinimized,
-                        isFullscreen = popoutFullscreen,
-                        onToggleFullscreen = {
-                            popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
-                                WindowPlacement.Floating
-                            } else {
-                                WindowPlacement.Fullscreen
-                            }
-                        },
-                        onDockToMain = {
-                            com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
-                            com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)
-                            activateMainWindow()
-                        },
-                    )
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled provides popoutCard3d,
+                    ) {
+                        com.liverec.desktop.ui.screens.MultiViewScreen(
+                            isPopoutWindow = true,
+                            hostVisible = !popoutState.isMinimized,
+                            isFullscreen = popoutFullscreen,
+                            onToggleFullscreen = {
+                                popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
+                                    WindowPlacement.Floating
+                                } else {
+                                    WindowPlacement.Fullscreen
+                                }
+                            },
+                            onDockToMain = {
+                                com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
+                                com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)
+                                activateMainWindow()
+                            },
+                        )
+                    }
                 }
             }
         }

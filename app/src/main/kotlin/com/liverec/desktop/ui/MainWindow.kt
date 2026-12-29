@@ -125,8 +125,12 @@ import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.InstallWindowDropTarget
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.platform.LocalWindowInfo
+import com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled
+import com.liverec.desktop.ui.components.LocalCardAmbientAnimating
 import com.liverec.desktop.ui.components.LocalCardAmbientPhase
 import com.liverec.desktop.ui.components.LocalIsWindowDragging
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
@@ -436,6 +440,9 @@ fun MainWindow(
     val minimizeToTrayOnClose by remember {
         MonitorHost.config.map { it.minimizeToTrayOnClose }.distinctUntilChanged()
     }.collectAsState(initial = MonitorHost.config.value.minimizeToTrayOnClose)
+    val card3dEffectsEnabled by remember {
+        MonitorHost.config.map { it.card3dEffectsEnabled }.distinctUntilChanged()
+    }.collectAsState(initial = MonitorHost.config.value.card3dEffectsEnabled)
 
     val isDark = themeMode != "light"
     val currentLanguage = remember(appLanguageCode) { AppLanguage.fromCode(appLanguageCode) }
@@ -574,6 +581,7 @@ fun MainWindow(
                         selectedNav in AMBIENT_SHOWCASE_TABS &&
                         playback == null &&
                         !isEditorActive,
+                    card3dEffectsEnabled = card3dEffectsEnabled,
                 ) {
                 val shellFocusRequester = remember { FocusRequester() }
                 val focusManager = LocalFocusManager.current
@@ -1253,17 +1261,23 @@ private fun RecordingPulseAllowedHost(content: @Composable () -> Unit) {
 @Composable
 internal fun WindowAmbientPhaseHost(
     active: Boolean = true,
+    card3dEffectsEnabled: Boolean = true,
     systemAnimationAllowed: Boolean? = null,
     content: @Composable () -> Unit,
 ) {
     val windowAmbientPhase = remember { mutableFloatStateOf(0f) }
+    val windowAmbientAnimating = remember { mutableStateOf(false) }
     WindowAmbientPhaseDriver(
         phaseState = windowAmbientPhase,
+        animatingState = windowAmbientAnimating,
         active = active,
+        card3dEffectsEnabled = card3dEffectsEnabled,
         systemAnimationAllowed = systemAnimationAllowed,
     )
     CompositionLocalProvider(
+        LocalCard3dEffectsEnabled provides card3dEffectsEnabled,
         LocalCardAmbientPhase provides windowAmbientPhase,
+        LocalCardAmbientAnimating provides windowAmbientAnimating,
         content = content,
     )
 }
@@ -1271,18 +1285,27 @@ internal fun WindowAmbientPhaseHost(
 @Composable
 private fun WindowAmbientPhaseDriver(
     phaseState: MutableFloatState,
+    animatingState: MutableState<Boolean>,
     active: Boolean = true,
+    card3dEffectsEnabled: Boolean = true,
     systemAnimationAllowed: Boolean? = null,
 ) {
     val windowAmbientResizing = LocalIsWindowResizing.current
     val windowAmbientDragging = LocalIsWindowDragging.current
     val windowAmbientFocused = LocalWindowInfo.current.isWindowFocused
     val windowAmbientSystemOk = systemAnimationAllowed ?: rememberRecordingPulseAllowed()
-    val shouldAnimateAmbient = active &&
+    val shouldAnimateAmbient = card3dEffectsEnabled &&
+        active &&
         !windowAmbientResizing &&
         !windowAmbientDragging &&
         windowAmbientFocused &&
         windowAmbientSystemOk
+
+    SideEffect {
+        if (animatingState.value != shouldAnimateAmbient) {
+            animatingState.value = shouldAnimateAmbient
+        }
+    }
 
     val hasRealWindow = LocalWindowDragScope.current != null
 
