@@ -611,6 +611,8 @@ internal class LibMpvTileSession(
         } else {
             opt("vo", "libmpv")
             opt("hwdec", "d3d11va-copy,auto-copy")
+            // 显式限制每路解码线程数（4 线程兼顾 1080p60/4K 软解回退与热聚焦放大），防止 20 核主机每格默认拉起 16 线程导致 64+ 线程争抢
+            opt("vd-lavc-threads", "4")
             opt("sws-scaler", "fast-bilinear")
             opt("zimg-fast", "yes")
             opt("panscan", if (scaleMode == MultiViewScaleMode.COVER) "1.0" else "0.0")
@@ -622,12 +624,12 @@ internal class LibMpvTileSession(
         opt("mute", if (audioEnabled && volume > 0.001f) "no" else "yes")
         opt("volume", (volume * 100f).roundToInt().coerceIn(0, 100).toString())
 
-        // 压缩包级直播抗突发缓冲：吸收 B站/抖音/虎牙 500ms~1.5s CDN 分片突发，彻底消除周期定格
+        // 压缩包级直播抗突发缓冲：8MiB 足以容纳 2s+ 高码率 1080p60/4K60 突发，同时较 12MiB 降低 33% 多路解复用原生内存
         opt("cache", "yes")
         opt("cache-secs", if (isLocalRelay) "1.5" else "2.5")
         opt("demuxer-readahead-secs", if (isLocalRelay) "1.5" else "2.5")
-        opt("demuxer-max-bytes", "12MiB")
-        opt("demuxer-max-back-bytes", "2MiB")
+        opt("demuxer-max-bytes", "8MiB")
+        opt("demuxer-max-back-bytes", "512KiB")
         opt("video-sync", "audio")
         opt("osd-level", "0")
         opt("sub", "no")

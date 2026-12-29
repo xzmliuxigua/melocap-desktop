@@ -196,6 +196,12 @@ object FFmpegEngine {
         return directories.toList()
     }
 
+    /** 仅查进程内存缓存返回已解析的 FFmpeg 路径，零磁盘 I/O，供界面首帧作稳定初值。 */
+    fun peekCachedFfmpegPath(configuredPath: String = ""): String? {
+        val cacheKey = ResolvedPathCacheKey(configuredPath, currentBundledDiscoveryKey())
+        return cachedFfmpegPaths[cacheKey]?.path
+    }
+
     fun resolveFfmpegPath(configuredPath: String = ""): String {
         val discoveryKey = currentBundledDiscoveryKey()
         val cacheKey = ResolvedPathCacheKey(configuredPath, discoveryKey)

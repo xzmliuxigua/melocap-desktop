@@ -1210,7 +1210,7 @@ internal class MultiViewTilePlayer(
         private const val ACCEPT_TOTAL_TIMEOUT_NANOS = 15_000_000_000L
         private const val STREAM_READ_TIMEOUT_MS = 15_000
         private const val SOCKET_RECV_BUFFER = 4 shl 20 // 4MB（远大于单帧 1600x900 NV12 2.16MB）
-        private const val RETAINED_SKIA_FRAMES = 4 // 当前帧 + 3 帧安全余量，适配 60fps 统一 VSync 拉帧零提前释放
+        private const val RETAINED_SKIA_FRAMES = 3 // 当前帧 + 2 帧突发过渡余量（防止 60fps 突发或 UI 瞬顿触发过早释放闪黑，同时比原 4 帧省 25% 显存/原生内存）
         private const val STDERR_RING_CAPACITY = 40 // 保留完整双管道报错首行，避免 FFmpeg 收尾日志挤掉 [hwdownload]
         private const val MAX_CONSECUTIVE_FRAME_BUILD_ERRORS = 5
         private const val DIAG_LOG_INTERVAL_NANOS = 30_000_000_000L // 每 30 秒记录单格实测 FPS 与丢帧遥测

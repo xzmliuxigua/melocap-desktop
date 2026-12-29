@@ -11,16 +11,102 @@ import java.io.IOException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 
+internal data class SessionMediaStamp(
+    val lastModifiedMillis: Long,
+    val occupiedBytes: Long,
+    val segmentCount: Int,
+    val metaDurationMillis: Long,
+    val hadFfmpeg: Boolean,
+    val existingCoverPath: String? = null,
+    val existingCoverLastModifiedMillis: Long = 0L,
+    val hasDanmaku: Boolean = false,
+)
+
+internal data class SessionMedia(
+    val thumbnail: File?,
+    val durationMillis: Long,
+    val thumbnailVersion: Long = 0L,
+    val stamp: SessionMediaStamp? = null,
+    val hasDanmaku: Boolean = false,
+)
+
 /** 进程级媒体列表快照缓存：切回录播库、作品页或剪辑列表时先秒开上次结果，再后台静默刷新。 */
 internal object MediaScreenCache {
     val librarySessionsByRoot = ConcurrentHashMap<String, List<SessionSummary>>()
+    val libraryRevisionByRoot = ConcurrentHashMap<String, Long>()
+    val libraryMediaCacheByRoot = ConcurrentHashMap<String, ConcurrentHashMap<String, SessionMedia>>()
     val exportItemsByRoot = ConcurrentHashMap<String, List<ExportLibrary.Item>>()
     val editingProjectsByRoot = ConcurrentHashMap<String, List<ClipProjectEntry>>()
+    val editingRevisionByRoot = ConcurrentHashMap<String, Long>()
     val editingPreviewPathsByKey = ConcurrentHashMap<String, String>()
+    private val canonicalRootKeys = ConcurrentHashMap<String, String>()
+    private val libraryCacheLock = Any()
+    private val editingCacheLock = Any()
     private val pendingProjectSaves = ConcurrentHashMap<String, MutableSet<Job>>()
 
-    fun rootKeyFor(dir: File): String =
-        runCatching { dir.canonicalFile.path }.getOrElse { dir.absoluteFile.path }
+    /** 原子写入剪辑草稿列表快照与版本号，防止旧扫描回写覆盖新草稿。 */
+    fun putEditingProjects(
+        rootKey: String,
+        projects: List<ClipProjectEntry>,
+        revision: Long,
+        onlyIfAbsent: Boolean = false,
+    ): Boolean = synchronized(editingCacheLock) {
+        val hasExisting = editingProjectsByRoot.containsKey(rootKey)
+        if (onlyIfAbsent && hasExisting) return false
+        if (hasExisting) {
+            val existingRev = editingRevisionByRoot[rootKey]
+            if (existingRev != null && revision < existingRev) return false
+        }
+        editingProjectsByRoot[rootKey] = projects
+        editingRevisionByRoot[rootKey] = revision
+        true
+    }
+
+    /** 原子校验剪辑草稿缓存是否仍匹配最新版本号且无挂起保存任务。 */
+    fun isEditingCacheFresh(rootKey: String, expectedRevision: Long): Boolean =
+        synchronized(editingCacheLock) {
+            val hasPending = pendingProjectSaves[rootKey]?.let { synchronized(it) { it.isNotEmpty() } } == true
+            !hasPending && editingProjectsByRoot.containsKey(rootKey) && editingRevisionByRoot[rootKey] == expectedRevision
+        }
+
+    /** 原子写入录播列表快照与目录代次，按单调版本号防并发旧扫描回写覆盖新数据。 */
+    fun putLibrarySessions(
+        rootPath: String,
+        sessions: List<SessionSummary>,
+        revision: Long,
+        onlyIfAbsent: Boolean = false,
+    ): Boolean = synchronized(libraryCacheLock) {
+        val hasExisting = librarySessionsByRoot.containsKey(rootPath)
+        if (onlyIfAbsent && hasExisting) return false
+        if (hasExisting) {
+            val existingRev = libraryRevisionByRoot[rootPath]
+            if (existingRev != null && revision < existingRev) return false
+        }
+        librarySessionsByRoot[rootPath] = sessions
+        libraryRevisionByRoot[rootPath] = revision
+        true
+    }
+
+    /** 原子校验录播列表缓存是否仍匹配最新目录版本号。 */
+    fun isLibraryCacheFresh(rootPath: String, expectedRevision: Long): Boolean =
+        synchronized(libraryCacheLock) {
+            librarySessionsByRoot.containsKey(rootPath) && libraryRevisionByRoot[rootPath] == expectedRevision
+        }
+
+    fun libraryMediaCacheFor(rootPath: String): ConcurrentHashMap<String, SessionMedia> {
+        // 切换录制根目录时清理旧根目录媒体缓存，避免跨目录残留
+        libraryMediaCacheByRoot.keys.forEach { existing ->
+            if (existing != rootPath) libraryMediaCacheByRoot.remove(existing)
+        }
+        return libraryMediaCacheByRoot.computeIfAbsent(rootPath) { ConcurrentHashMap() }
+    }
+
+    fun rootKeyFor(dir: File): String {
+        val abs = dir.absoluteFile.path
+        return canonicalRootKeys.computeIfAbsent(abs) {
+            runCatching { dir.canonicalFile.path }.getOrElse { abs }
+        }
+    }
 
     /** 按首条可用片段的内容指纹建键，避免仅重命名或更新时间戳导致退回/重刷时封面重闪。 */
     fun editingPreviewKey(rootKey: String, entry: ClipProjectEntry): String {
@@ -34,14 +120,16 @@ internal object MediaScreenCache {
     }
 
     fun upsertEditingProjectEntry(rootKey: String, entry: ClipProjectEntry) {
-        editingProjectsByRoot.compute(rootKey) { _, existing ->
-            val currentList = existing.orEmpty()
-            val prev = currentList.firstOrNull { it.id == entry.id }
-            if (prev != null && entry.updatedAtMillis < prev.updatedAtMillis) {
-                return@compute currentList
+        synchronized(editingCacheLock) {
+            editingProjectsByRoot.compute(rootKey) { _, existing ->
+                val currentList = existing.orEmpty()
+                val prev = currentList.firstOrNull { it.id == entry.id }
+                if (prev != null && entry.updatedAtMillis < prev.updatedAtMillis) {
+                    return@compute currentList
+                }
+                val updated = listOf(entry) + currentList.filterNot { it.id == entry.id }
+                updated.sortedByDescending { it.updatedAtMillis }
             }
-            val updated = listOf(entry) + currentList.filterNot { it.id == entry.id }
-            updated.sortedByDescending { it.updatedAtMillis }
         }
     }
 

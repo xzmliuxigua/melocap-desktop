@@ -30,7 +30,17 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "com.liverec.desktop.MainKt"
-        jvmArgs += listOf("-Dfile.encoding=UTF-8", "-XX:+IgnoreUnrecognizedVMOptions", "-XX:+UseZGC", "-XX:+ZGenerational")
+        jvmArgs += listOf(
+            "-Dfile.encoding=UTF-8",
+            "-XX:+IgnoreUnrecognizedVMOptions",
+            "-XX:+UseZGC",
+            "-XX:+ZGenerational",
+            "-Xms64m",
+            "-Xmx768m",
+            "-XX:SoftMaxHeapSize=256m",
+            "-XX:ZUncommitDelay=15",
+            "-XX:MaxDirectMemorySize=1024m",
+        )
 
         nativeDistributions {
             targetFormats(TargetFormat.Exe)

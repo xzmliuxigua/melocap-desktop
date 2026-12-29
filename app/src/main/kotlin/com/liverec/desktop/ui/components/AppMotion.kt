@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -14,11 +15,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -111,14 +112,13 @@ object AppMotion {
     )
 
     /**
-     * 主工作区页面切换：与左侧滑块垂直方向联动；快退 + 错峰顺滑微移进入，禁用整页缩放以保字体锐利。
+     * 主工作区页面切换：离场页即时退场（消除双页满屏重绘与首开抢帧），入场页轻快微移淡入。
      */
     fun pageTransitionSpec(direction: Int = 1): ContentTransform {
         val sign = if (direction >= 0) 1 else -1
-        return (fadeIn(tween(PageEnterMs - 30, delayMillis = 30, easing = EaseOutFluid)) +
-            slideInVertically(tween(PageEnterMs, delayMillis = 15, easing = EaseOutFluid)) { 12 * sign }) togetherWith
-            (fadeOut(tween(PageExitMs, easing = EaseOutFluid)) +
-                slideOutVertically(tween(PageExitMs + 20, easing = EaseOutFluid)) { -6 * sign })
+        return (fadeIn(tween(120, easing = EaseOutFluid)) +
+            slideInVertically(tween(135, easing = EaseOutFluid)) { 8 * sign }) togetherWith
+            ExitTransition.None
     }
 
     /**
@@ -137,19 +137,17 @@ object AppMotion {
     }
 
     /**
-     * 两级页面空间推拉钻取（录播媒体库主播→场次、设置/关于→空间用量、剪辑台推拉）：
-     * 采用 Apple `EaseDrawer` 弧度曲线平推，去掉整屏缩放避免高分屏小字发虚。
+     * 两级页面空间钻取（录播媒体库主播→场次、设置/关于→空间用量、剪辑台推拉）：
+     * 离场页立即退场，杜绝旧 12 张大卡与新 12 张大卡同帧双层叠加重绘，入场页轻快滑入淡显。
      */
     fun drillTransitionSpec(isForward: Boolean): ContentTransform = if (isForward) {
-        (slideInHorizontally(tween(DrillEnterMs, easing = EaseDrawer)) { (it * 0.08f).toInt().coerceIn(24, 48) } +
-            fadeIn(tween(195, delayMillis = 20, easing = EaseOutFluid))) togetherWith
-            (slideOutHorizontally(tween(DrillExitMs, easing = EaseDrawer)) { -(it * 0.045f).toInt().coerceIn(14, 28) } +
-                fadeOut(tween(110, easing = EaseOutFluid)))
+        (slideInHorizontally(tween(155, easing = EaseDrawer)) { (it * 0.045f).toInt().coerceIn(14, 28) } +
+            fadeIn(tween(135, easing = EaseOutFluid))) togetherWith
+            ExitTransition.None
     } else {
-        (slideInHorizontally(tween(DrillEnterMs, easing = EaseDrawer)) { -(it * 0.045f).toInt().coerceIn(14, 28) } +
-            fadeIn(tween(195, delayMillis = 20, easing = EaseOutFluid))) togetherWith
-            (slideOutHorizontally(tween(DrillExitMs, easing = EaseDrawer)) { (it * 0.08f).toInt().coerceIn(24, 48) } +
-                fadeOut(tween(110, easing = EaseOutFluid)))
+        (slideInHorizontally(tween(155, easing = EaseDrawer)) { -(it * 0.045f).toInt().coerceIn(14, 28) } +
+            fadeIn(tween(135, easing = EaseOutFluid))) togetherWith
+            ExitTransition.None
     }
 }
 
@@ -192,9 +190,16 @@ fun isDrillForwardTransition(fromOpen: Boolean, toOpen: Boolean): Boolean =
 fun canOpenDropdown(options: List<*>, enabled: Boolean): Boolean =
     enabled && options.isNotEmpty()
 
+/** 窗口级「是否允许动效」共享上下文，避免每个页面反复通过 JNA 调 Win32 SystemParametersInfoW。 */
+internal val LocalRecordingPulseAllowed = compositionLocalOf<Boolean?> { null }
+
+/** 当前页面/工作区页签是否处于前台活跃态（保活挂起页签设为 false，暂停后台轮询与动效）。 */
+internal val LocalTabActive = compositionLocalOf { true }
+
 /** 读取 Windows 客户区动效与当前协程动画倍率，统一用于遵守系统「减弱动效」开关。 */
 @Composable
 fun rememberRecordingPulseAllowed(): Boolean {
+    LocalRecordingPulseAllowed.current?.let { return it }
     val appScale = rememberCoroutineScope().coroutineContext[MotionDurationScale]
     val windowFocused = LocalWindowInfo.current.isWindowFocused
     val systemAllowsAnimation = remember(windowFocused) {

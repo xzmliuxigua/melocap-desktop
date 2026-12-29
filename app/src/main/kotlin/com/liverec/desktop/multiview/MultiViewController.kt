@@ -54,7 +54,7 @@ object MultiViewController {
     internal const val OFFLINE_REPLACE_GRACE_MS = 25_000L
     private const val OFFLINE_SWEEP_INTERVAL_MS = 5_000L
     internal const val AUTO_SURGE_FOCUS_COOLDOWN_MS = 15_000L
-    internal const val TAB_STANDBY_GRACE_MS = 30_000L
+    internal const val TAB_STANDBY_GRACE_MS = 15_000L
     private const val VU_WAKE_MIN_INTERVAL_NANOS = 50_000_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -1265,8 +1265,8 @@ object MultiViewController {
                 return
             }
 
-            // 切离监控室页签时：立刻清理 FFmpeg 回退进程与失效/暂停/下播格，并将存活的 libmpv 格转入静音+零光栅化 30s 热待机，
-            // 30 秒内切回监控室瞬间恢复零重加载，超时后自动释放连接与内存。
+            // 切离监控室页签时：立刻清理 FFmpeg 回退进程与失效/暂停/下播格，并将存活的 libmpv 格转入静音+零光栅化 15s 热待机，
+            // 15 秒内切回监控室瞬间恢复零重加载，超时后自动释放连接与内存。
             val validVisibleSlots = 0 until layout.slotCount
             activeTiles.entries.toList().forEach { (slotIdx, entry) ->
                 val invalidNow = slotIdx !in validVisibleSlots ||

@@ -322,6 +322,7 @@ object ConversionController {
         mutate(task.id) {
             it.copy(phase = ConvertPhase.COMPLETED, progress = 1f, message = "已完成", outputFile = resultFile)
         }
+        RecordingStorage.notifyChanged()
         AppLog.i(TAG, "转换任务完成：${task.label} -> ${resultFile.name}")
         if (task.mode == ConvertMode.TRANSMUX && task.automatic) {
             transmuxCompletedListeners.forEach { listener ->

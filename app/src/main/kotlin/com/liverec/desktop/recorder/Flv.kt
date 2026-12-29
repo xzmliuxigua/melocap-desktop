@@ -43,7 +43,8 @@ class FlvTag(
             if (!isVideo || data.isEmpty()) return false
             val b0 = data[0].toInt() and 0xFF
             return if ((b0 and 0x80) != 0) {
-                (b0 and 0x0F) == 0 && data.size >= 5
+                val frameType = (b0 ushr 4) and 0x07
+                frameType != 5 && (b0 and 0x0F) == 0 && data.size >= 5
             } else {
                 val codecId = b0 and 0x0F
                 (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 0
@@ -56,7 +57,8 @@ class FlvTag(
             if (!isVideo || data.isEmpty()) return false
             val b0 = data[0].toInt() and 0xFF
             return if ((b0 and 0x80) != 0) {
-                (b0 and 0x0F) == 2
+                val frameType = (b0 ushr 4) and 0x07
+                frameType != 5 && (b0 and 0x0F) == 2
             } else {
                 val codecId = b0 and 0x0F
                 (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 2
@@ -258,6 +260,7 @@ object Flv {
                 }
                 val videoConfigs = mutableListOf<ByteArray>()
                 val audioConfigs = mutableListOf<ByteArray>()
+                val streamOrder = StringBuilder(2)
                 var hasVideo = false
                 var hasAudio = false
                 var firstMediaTs = -1L
@@ -288,6 +291,7 @@ object Flv {
                         val remainingBody = dataSize - prefixLen
                         val probeTag = FlvTag(type, ts, probePrefix.copyOf(prefixLen))
                         if (type == TAG_VIDEO) {
+                            if (!hasVideo) streamOrder.append('V')
                             hasVideo = true
                             if (probeTag.isVideoConfig) {
                                 val cfg = ByteArray(dataSize)
@@ -303,6 +307,7 @@ object Flv {
                                 if (ts > lastMediaTs) lastMediaTs = ts
                             }
                         } else {
+                            if (!hasAudio) streamOrder.append('A')
                             hasAudio = true
                             if (probeTag.isAudioConfig) {
                                 val cfg = ByteArray(dataSize)
@@ -335,6 +340,7 @@ object Flv {
                     distinctVideoConfigs = videoConfigs,
                     distinctAudioConfigs = audioConfigs,
                     durationMillis = durationMillis,
+                    streamOrder = streamOrder.toString(),
                 )
             }
         } catch (_: Exception) {
@@ -462,6 +468,7 @@ data class FlvFileInspection(
     val distinctVideoConfigs: List<ByteArray>,
     val distinctAudioConfigs: List<ByteArray>,
     val durationMillis: Long,
+    val streamOrder: String = "",
 ) {
     val hasInternalConfigChange: Boolean
         get() = distinctVideoConfigs.size > 1 || distinctAudioConfigs.size > 1

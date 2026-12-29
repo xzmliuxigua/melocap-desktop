@@ -131,6 +131,8 @@ internal object ConfigCodec {
         put("autoLoadDanmaku", config.autoLoadDanmaku)
         put("preventSleepWhileRecording", config.preventSleepWhileRecording)
         put("themeMode", config.themeMode)
+        put("card3dEffectsEnabled", config.card3dEffectsEnabled)
+        put("uiRenderApi", MonitorConfig.sanitizeUiRenderApi(config.uiRenderApi))
         put("appLanguage", MonitorConfig.sanitizeAppLanguage(config.appLanguage))
         put("recordDanmakuGift", config.recordDanmakuGift)
         put("minGiftPriceRmb", config.minGiftPriceRmb)
@@ -361,6 +363,10 @@ internal object ConfigCodec {
         autoLoadDanmaku = json.optBoolean("autoLoadDanmaku", true),
         preventSleepWhileRecording = json.optBoolean("preventSleepWhileRecording", true),
         themeMode = json.optString("themeMode", "dark"),
+        card3dEffectsEnabled = json.optBoolean("card3dEffectsEnabled", true),
+        uiRenderApi = MonitorConfig.sanitizeUiRenderApi(
+            json.optString("uiRenderApi", MonitorConfig.UI_RENDER_API_AUTO),
+        ),
         appLanguage = MonitorConfig.sanitizeAppLanguage(
             json.optString("appLanguage", MonitorConfig.DEFAULT_APP_LANGUAGE),
         ),

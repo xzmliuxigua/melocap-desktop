@@ -870,12 +870,8 @@ fun TimelineView(
                                             if (bakedWidthPx >= 1f) {
                                                 val startFrac = (bakedStart / mediaWidthPx).coerceIn(0f, 1f)
                                                 val endFrac = (bakedEnd / mediaWidthPx).coerceIn(startFrac, 1f)
-                                                DanmakuDensityStrip(
-                                                    timestamps = danmakuTimestamps,
-                                                    totalMillis = totalMs,
-                                                    height = 30.dp,
-                                                    playheadMillis = null,
-                                                    onSeek = { targetMs ->
+                                                val onDensitySeek = remember(totalMsState) {
+                                                    { targetMs: Long ->
                                                         snapGuideTimeMsState.value = null
                                                         val total = totalMsState.value
                                                         val directMs = if (total > 0L) {
@@ -884,7 +880,17 @@ fun TimelineView(
                                                             targetMs.coerceAtLeast(0L)
                                                         }
                                                         currentOnSeek(directMs)
-                                                    },
+                                                    }
+                                                }
+                                                val visibleLeftProvider = remember(bakedStart, scrollPxState) {
+                                                    { (scrollPxState.value - bakedStart).coerceAtLeast(0f) }
+                                                }
+                                                DanmakuDensityStrip(
+                                                    timestamps = danmakuTimestamps,
+                                                    totalMillis = totalMs,
+                                                    height = 30.dp,
+                                                    playheadMillis = null,
+                                                    onSeek = onDensitySeek,
                                                     onDarkSurface = isDarkTimeline,
                                                     viewportStartFraction = startFrac,
                                                     viewportEndFraction = endFrac,
@@ -892,7 +898,7 @@ fun TimelineView(
                                                     onGiftMarkerClick = onGiftMarkerClick,
                                                     onGiftMarkerClip = onApplyGiftRange,
                                                     visibleWidthPx = effectiveViewport.roundToInt().coerceAtLeast(1),
-                                                    visibleLeftInStripProvider = { (scrollPxState.value - bakedStart).coerceAtLeast(0f) },
+                                                    visibleLeftInStripProvider = visibleLeftProvider,
                                                     modifier = Modifier
                                                         .wrapContentWidth(align = Alignment.Start, unbounded = true)
                                                         .offset { IntOffset((bakedStart - scrollPxState.value).roundToInt(), 0) }
@@ -2915,12 +2921,17 @@ private fun TrimHandle(
     }
 }
 
-/** 播放头手柄宽度（dp）。在独立坐标下保持 14.dp 舒适抓手并延展至标尺下沿。 */
+/** 播放头手柄宽度（dp）。在独立坐标下保持 14.dp 舒适抓手并严格收束在 24.dp 标尺内，不压住弹幕高能条。 */
 private val PLAYHEAD_GRAB_WIDTH = 14.dp
 private val PLAYHEAD_LINE_WIDTH = 2.dp
 private val PLAYHEAD_CAP_WIDTH = 12.dp
 private val PLAYHEAD_CAP_HEIGHT = 11.dp
 private val PLAYHEAD_RULER_OVERLAP_TOP = 13.dp
+internal val TIME_RULER_HEIGHT = 24.dp
+internal val PLAYHEAD_CAP_HALO_PAD = 2.dp
+internal val PLAYHEAD_OVERLAY_TOP_PADDING = (PLAYHEAD_RULER_OVERLAP_TOP - PLAYHEAD_CAP_HALO_PAD).coerceAtLeast(0.dp)
+internal val PLAYHEAD_GRAB_HEIGHT = (TIME_RULER_HEIGHT - PLAYHEAD_OVERLAY_TOP_PADDING).coerceAtLeast(12.dp)
+internal val PLAYHEAD_GRAB_BOTTOM_DP: Dp = PLAYHEAD_OVERLAY_TOP_PADDING + PLAYHEAD_GRAB_HEIGHT
 
 @Composable
 private fun PlayheadOverlay(
@@ -2945,11 +2956,11 @@ private fun PlayheadOverlay(
     val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
     val grabHalf = with(LocalDensity.current) { PLAYHEAD_GRAB_WIDTH.toPx() / 2f }
     val lineHalf = with(LocalDensity.current) { PLAYHEAD_LINE_WIDTH.toPx() / 2f }
-    val capHaloPad = 2.dp
+    val capHaloPad = PLAYHEAD_CAP_HALO_PAD
     val capCanvasW = PLAYHEAD_CAP_WIDTH + capHaloPad * 2
     val capCanvasH = PLAYHEAD_CAP_HEIGHT + capHaloPad * 2
-    val grabHeight = capCanvasH + 4.dp
-    val overlayTopPadding = (PLAYHEAD_RULER_OVERLAP_TOP - capHaloPad).coerceAtLeast(0.dp)
+    val grabHeight = PLAYHEAD_GRAB_HEIGHT
+    val overlayTopPadding = PLAYHEAD_OVERLAY_TOP_PADDING
     val capCenterX = with(LocalDensity.current) { capCanvasW.toPx() / 2f }
     val playheadColor = EditorColors.Playhead
     val snapGuideColor = EditorColors.SnapGuide

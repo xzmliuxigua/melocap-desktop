@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
@@ -85,6 +86,7 @@ import com.liverec.desktop.ui.components.PassAvatarBleed
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.PlatformBrandMotif
 import com.liverec.desktop.ui.components.PulsingDot
+import com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled
 import com.liverec.desktop.ui.components.ambientPhaseOffsetOf
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.drawAmbientCrystalMotion
@@ -312,7 +314,8 @@ object LiveAlertPopupManager {
                             val isDark = config.themeMode != "light"
                             val language = remember(config.appLanguage) { AppLanguage.fromCode(config.appLanguage) }
                             LiveRecDesktopTheme(isDark = isDark, language = language) {
-                                LiveAlertPopupCard(
+                                CompositionLocalProvider(LocalCard3dEffectsEnabled provides config.card3dEffectsEnabled) {
+                                    LiveAlertPopupCard(
                                     streamer = streamer,
                                     onRecord = {
                                         dismiss(streamer)
@@ -343,6 +346,7 @@ object LiveAlertPopupManager {
                                     allowMotion = true,
                                     dismissing = dismissingState.value,
                                 )
+                                }
                             }
                         }
 
@@ -560,7 +564,7 @@ internal fun LiveAlertPopupCard(
     var pointerHovered by remember { mutableStateOf(false) }
     var targetPointer by remember { mutableStateOf(Offset.Zero) }
 
-    val motionEnabled = allowMotion && !dismissing
+    val motionEnabled = allowMotion && LocalCard3dEffectsEnabled.current && !dismissing
     val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled)
     val ambientOffset = remember(streamer.id) { ambientPhaseOffsetOf(streamer.id) }
     val targetGlow = if (pointerHovered && motionEnabled) 1f else 0f
@@ -637,31 +641,37 @@ internal fun LiveAlertPopupCard(
                         }
                     }
                 }
-                .graphicsLayer {
-                    val g = if (motionEnabled) glowAlpha else 0f
-                    val idleW = if (motionEnabled) (1f - g).coerceIn(0f, 1f) else 0f
-                    val hoverActive = g > 0.002f
-                    if (hoverActive || idleW > 0.002f) {
-                        var rx = if (hoverActive) -normY * 6.5f * g else 0f
-                        var ry = if (hoverActive) normX * 8.5f * g else 0f
-                        var ty = if (hoverActive) -g * 3.5.dp.toPx() else 0f
-                        if (idleW > 0.002f) {
-                            val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
-                            val a = phase * 2f * PI.toFloat()
-                            rx += cos(a) * 0.85f * idleW
-                            ry += sin(a) * 1.30f * idleW
-                            ty += -((sin(a) + 1f) * 0.5f) * 1.0.dp.toPx() * idleW
+                .then(
+                    if (!motionEnabled) {
+                        Modifier
+                    } else {
+                        Modifier.graphicsLayer {
+                            val g = glowAlpha
+                            val idleW = (1f - g).coerceIn(0f, 1f)
+                            val hoverActive = g > 0.002f
+                            if (hoverActive || idleW > 0.002f) {
+                                var rx = if (hoverActive) -normY * 6.5f * g else 0f
+                                var ry = if (hoverActive) normX * 8.5f * g else 0f
+                                var ty = if (hoverActive) -g * 3.5.dp.toPx() else 0f
+                                if (idleW > 0.002f) {
+                                    val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
+                                    val a = phase * 2f * PI.toFloat()
+                                    rx += cos(a) * 0.85f * idleW
+                                    ry += sin(a) * 1.30f * idleW
+                                    ty += -((sin(a) + 1f) * 0.5f) * 1.0.dp.toPx() * idleW
+                                }
+                                rotationX = rx
+                                rotationY = ry
+                                translationY = ty
+                                if (hoverActive) {
+                                    scaleX = 1f + 0.018f * g
+                                    scaleY = 1f + 0.018f * g
+                                }
+                                cameraDistance = 8.5f * density
+                            }
                         }
-                        rotationX = rx
-                        rotationY = ry
-                        translationY = ty
-                        if (hoverActive) {
-                            scaleX = 1f + 0.018f * g
-                            scaleY = 1f + 0.018f * g
-                        }
-                        cameraDistance = 8.5f * density
-                    }
-                }
+                    },
+                )
                 .let { mod ->
                     if (floatingCanvas) {
                         if (isDark) {

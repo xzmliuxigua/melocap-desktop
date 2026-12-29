@@ -41,6 +41,8 @@ data class MediaInfo(
     val videoDurationMillis: Long = 0L,
     val audioDurationMillis: Long = 0L,
     val pixelFormat: String = "",
+    val videoStreamIndex: Int = -1,
+    val audioStreamIndex: Int = -1,
 ) {
     val aspectRatio: Float
         get() = if (height > 0) width.toFloat() / height else 16f / 9f
@@ -337,6 +339,8 @@ object MediaProbe {
                 videoDurationMillis = (videoDurationSec * 1000).toLong().coerceAtLeast(0L),
                 audioDurationMillis = (audioDurationSec * 1000).toLong().coerceAtLeast(0L),
                 pixelFormat = video?.optString("pix_fmt").orEmpty(),
+                videoStreamIndex = video?.optInt("index", -1) ?: -1,
+                audioStreamIndex = audio?.optInt("index", -1) ?: -1,
             )
         } catch (e: InterruptedException) {
             throw e

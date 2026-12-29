@@ -59,7 +59,11 @@ object RecordingStorage {
     }
 
     fun setRootDirectory(dir: File) {
+        val prev = customRoot?.absolutePath
         customRoot = dir
+        if (prev != dir.absolutePath) {
+            notifyChanged()
+        }
     }
 
     fun root(override: File? = null): File {
@@ -654,7 +658,7 @@ object RecordingStorage {
     fun danmakuAssIn(sessionDir: File): File = File(sessionDir, DANMAKU_ASS_NAME)
     fun coverJpgIn(sessionDir: File): File {
         val thumb = File(sessionDir, THUMB_NAME)
-        if (thumb.exists()) return thumb
+        if (thumb.isFile && thumb.length() > 0L) return thumb
         return File(sessionDir, COVER_NAME)
     }
 
@@ -737,19 +741,49 @@ object RecordingStorage {
         platformKey: String,
         roomId: String,
     ): SessionSummary? {
-        val files = segments(sessionDir)
         val all = sessionDir.listFiles() ?: emptyArray()
-        val mp4 = mp4In(sessionDir).takeIf { it.isFile }
+        if (all.isEmpty()) return null
+
+        val flvFiles = ArrayList<File>()
+        val clipFiles = ArrayList<File>()
+        var mp4: File? = null
+        var danmakuMp4: File? = null
+        var mkv: File? = null
+        var thumbCover: File? = null
+        var plainCover: File? = null
+        var hasDanmaku = false
+        var occupiedBytes = 0L
+        var incomplete = false
+
+        for (child in all) {
+            val name = child.name
+            if (name.endsWith(PART_SUFFIX)) incomplete = true
+            if (!child.isFile) continue
+            val len = child.length()
+            occupiedBytes += len
+            when {
+                name.endsWith(".flv", ignoreCase = true) -> flvFiles += child
+                clipIndexOf(name) > 0 -> clipFiles += child
+                name.equals(MP4_NAME, ignoreCase = true) -> mp4 = child
+                name.equals(DANMAKU_MP4_NAME, ignoreCase = true) -> danmakuMp4 = child
+                name.equals(MKV_NAME, ignoreCase = true) -> mkv = child
+                name.equals(THUMB_NAME, ignoreCase = true) && len > 0L -> thumbCover = child
+                name.equals(COVER_NAME, ignoreCase = true) && len > 0L -> plainCover = child
+                name.equals(DANMAKU_JSONL_NAME, ignoreCase = true) ||
+                    name.equals(DANMAKU_ASS_NAME, ignoreCase = true) -> hasDanmaku = true
+            }
+        }
+
+        val files = if (flvFiles.size > 1) flvFiles.sortedBy { it.name } else flvFiles
+        val clips = if (clipFiles.size > 1) clipFiles.sortedBy { it.name } else clipFiles
         val mp4Bytes = mp4?.length() ?: 0L
-        val danmakuMp4 = danmakuMp4In(sessionDir).takeIf { it.isFile }
         val danmakuMp4Bytes = danmakuMp4?.length() ?: 0L
-        val mkv = mkvIn(sessionDir).takeIf { it.isFile }
         val mkvBytes = mkv?.length() ?: 0L
-        val clips = clipsIn(sessionDir)
 
         if (files.isEmpty() && mp4Bytes == 0L && danmakuMp4Bytes == 0L && mkvBytes == 0L && clips.isEmpty()) return null
 
         val meta = SessionMetaStore.read(sessionDir)
+        val resolvedCover = thumbCover ?: plainCover
         return SessionSummary(
             dir = sessionDir,
             platformKey = meta?.platform?.key?.takeIf { it.isNotBlank() } ?: platformKey,
@@ -769,13 +803,16 @@ object RecordingStorage {
                 ?: sessionDir.lastModified(),
             segmentCount = files.size,
             totalBytes = files.sumOf { it.length() },
-            occupiedBytes = all.sumOf { it.length() },
+            occupiedBytes = occupiedBytes,
             mp4Bytes = mp4Bytes,
             danmakuMp4Bytes = danmakuMp4Bytes,
             mkvBytes = mkvBytes,
             clips = clips,
-            incomplete = all.any { it.name.endsWith(PART_SUFFIX) },
+            incomplete = incomplete,
             meta = meta,
+            existingCoverFile = resolvedCover,
+            existingCoverLastModifiedMillis = resolvedCover?.lastModified() ?: 0L,
+            hasDanmaku = hasDanmaku,
         )
     }
 
@@ -827,6 +864,9 @@ data class SessionSummary(
     val clips: List<File> = emptyList(),
     val incomplete: Boolean = false,
     val meta: SessionMeta? = null,
+    val existingCoverFile: File? = null,
+    val existingCoverLastModifiedMillis: Long = 0L,
+    val hasDanmaku: Boolean = false,
 ) {
     val title: String get() = meta?.label ?: roomId
     val isInstantReplay: Boolean get() = meta?.instantReplay == true

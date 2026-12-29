@@ -78,6 +78,7 @@ class ClipProjectStore(private val root: File) {
             runCatching {
                 val text = encodeClipProject(project)
                 AtomicFiles.writeTextAtomic(file, text)
+                EditingStorage.notifyChanged()
                 WriteResult.WRITTEN
             }.getOrElse {
                 AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
@@ -104,6 +105,7 @@ class ClipProjectStore(private val root: File) {
             runCatching {
                 val text = encodeClipProject(project)
                 AtomicFiles.writeTextAtomic(file, text)
+                EditingStorage.notifyChanged()
                 true
             }.getOrElse {
                 AppLog.w(TAG, "项目写不进去（不影响已经录好的东西）：$id：${it.message}")
@@ -187,7 +189,9 @@ class ClipProjectStore(private val root: File) {
                 return@synchronized false
             }
             dir.delete()
-            !dir.exists()
+            val removed = !dir.exists()
+            if (removed) EditingStorage.notifyChanged()
+            removed
         }
     }
 

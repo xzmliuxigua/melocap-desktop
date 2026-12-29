@@ -1,6 +1,10 @@
 package com.liverec.desktop.editing
 
 import com.liverec.desktop.recorder.RecordingStorage
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -29,6 +33,13 @@ object EditingStorage {
     private const val ROOT_NAME = "LiveRecEditing"
     private const val PROJECTS_DIR = "projects"
     private const val FILMS_DIR = "films"
+
+    private val _revision = MutableStateFlow(0L)
+    val revision: StateFlow<Long> = _revision.asStateFlow()
+
+    internal fun notifyChanged() {
+        _revision.update { it + 1L }
+    }
 
     fun root(recordingsRoot: File = RecordingStorage.root()): File =
         recordingsRoot.absoluteFile.parentFile?.let { File(it, ROOT_NAME) }

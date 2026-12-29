@@ -118,7 +118,10 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
     val language = LocalAppLanguage.current
     val libraryStrings = LocalAppStrings.current.library
     val config by MonitorHost.config.collectAsState()
-    val ffmpegPath by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
+    val initialFfmpegPath = remember(config.ffmpegPath) {
+        FFmpegEngine.peekCachedFfmpegPath(config.ffmpegPath) ?: config.ffmpegPath
+    }
+    val ffmpegPath by produceState(initialValue = initialFfmpegPath, key1 = config.ffmpegPath) {
         value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
     }
     val coroutineScope = rememberCoroutineScope()
@@ -335,7 +338,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                 }
                                 Box(
                                     modifier = Modifier.animateItem(
-                                        fadeInSpec = if (isWindowResizing) null else tween(AppMotion.PageEnterMs),
+                                        fadeInSpec = null,
                                         placementSpec = if (isWindowResizing) null else AppMotion.PlacementSpring,
                                         fadeOutSpec = if (isWindowResizing) null else tween(AppMotion.QuickDurationMs),
                                     ),

@@ -689,7 +689,7 @@ class FlvRecorder(
                     break
                 }
                 val now = System.currentTimeMillis()
-                val isNonMediaMetadata = tag.isScript || tag.isVideoConfig || tag.isAudioConfig
+                val isNonMediaMetadata = tag.isScript || tag.isVideoConfig || tag.isAudioConfig || tag.isVideoSequenceEnd
                 val skipJumpCheck = !firstTagOfConnection && isNonMediaMetadata && tag.timestamp == 0L
                 if (firstTagOfConnection) firstRawTs = tag.timestamp
 
@@ -821,8 +821,14 @@ class FlvRecorder(
                     awaitingKeyframeAfterReset = true
                     return 0L
                 }
+                if (!segmentHasVideoConfig) {
+                    AppLog.w(TAG, "纯音频启动后收到视频序列头，等待下一关键帧无损切新分段")
+                    pendingConfigRotate = true
+                    awaitingKeyframeAfterReset = true
+                    return 0L
+                }
                 // 仅重复下发相同序列头时不开启丢帧等待，避免定时/手动切段窗口丢失当前 GOP 帧
-                if (segmentHasVideoConfig || pendingRotate || pendingManualSplit.get() != null) return 0L
+                return 0L
             }
             if (segment == null) return 0L
         }
@@ -882,8 +888,8 @@ class FlvRecorder(
     }
 
     /**
-     * 文件头声明有视频位但尚未真正收到任何视频 tag 时，最多等待 [HEADER_VIDEO_PROBE_TAGS] 条 tag（约 0.5s 音频）；
-     * 真视频流在前几条 tag 即会收到视频序列头并置位 [seenVideo]，而纯音频 CDN（固定写 `TypeFlags=0x05`）不会丢弃数秒开场音频或死等。
+     * 文件头声明有视频位但尚未真正收到任何视频 tag 时，最多等待 [HEADER_VIDEO_PROBE_TAGS] 条 tag（约 2.5s 音频）；
+     * 真视频流在前数条 tag 即会收到视频序列头并置位 [seenVideo]，而纯音频 CDN（固定写 `TypeFlags=0x05`）仍会在探测窗口后正常开段。
      */
     private fun expectsVideo(): Boolean =
         seenVideo || (headerDeclaresVideo && connectionTagsSeen <= HEADER_VIDEO_PROBE_TAGS)
@@ -1061,7 +1067,7 @@ class FlvRecorder(
         private const val MAX_BACKOFF_MILLIS = 60_000L
         private const val SPEED_SAMPLE_MILLIS = 2_000L
         private const val STATS_PUBLISH_INTERVAL_NANOS = 250_000_000L
-        private const val HEADER_VIDEO_PROBE_TAGS = 25L
+        private const val HEADER_VIDEO_PROBE_TAGS = 120L
         private const val CONFIG_FALLBACK_TAGS = 300L
     }
 }

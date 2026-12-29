@@ -1,6 +1,6 @@
 package com.liverec.desktop.ui.components
 
-import androidx.compose.animation.core.*
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,10 +8,15 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -19,10 +24,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.delay
 
 /**
  * 苹果风格丝滑呼吸微动效指示灯。
- * 动画值仅在单个 [Canvas] 的 DrawScope 内读取，实现 0 重组、0 每帧 Modifier 重建。
+ * 动画值仅在单个 [Canvas] 的 DrawScope 内读取，实现 0 重组、0 每帧 Modifier 重建；
+ * 真实高刷桌面窗下节流至 30Hz，彻底杜绝录制期 5dp 小红点迫使 180Hz 屏每秒全窗重绘 180 次。
  */
 @Composable
 fun PulsingDot(
@@ -31,22 +38,34 @@ fun PulsingDot(
     pulsing: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
-    val activePulsing = pulsing && !LocalIsWindowResizing.current && !LocalIsWindowDragging.current
+    val hasRealWindow = LocalWindowDragScope.current != null
+    val isFocused = !hasRealWindow || LocalWindowInfo.current.isWindowFocused
+    val activePulsing = pulsing &&
+        LocalTabActive.current &&
+        isFocused &&
+        !LocalIsWindowResizing.current &&
+        !LocalIsWindowDragging.current
     if (activePulsing) {
-        val infiniteTransition = rememberInfiniteTransition(label = "apple_pulsing")
-        val progressState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Restart,
-            ),
-            label = "pulse_progress",
-        )
+        val progressState = remember { mutableFloatStateOf(0f) }
+        LaunchedEffect(hasRealWindow) {
+            var lastNanos = 0L
+            var rawProgress = 0f
+            while (true) {
+                withFrameNanos { frameNanos ->
+                    if (lastNanos != 0L) {
+                        val dtMs = ((frameNanos - lastNanos) / 1_000_000f).coerceIn(0f, 120f)
+                        rawProgress = (rawProgress + dtMs / 1600f) % 1f
+                        progressState.floatValue = FastOutSlowInEasing.transform(rawProgress)
+                    }
+                    lastNanos = frameNanos
+                }
+                if (hasRealWindow) delay(33L)
+            }
+        }
 
         Canvas(modifier = modifier.size(size + 8.dp)) {
             val coreRadius = size.toPx() * 0.5f
-            val p = progressState.value
+            val p = progressState.floatValue
             val pulseAlpha = 0.55f * (1f - p)
             if (pulseAlpha > 0.001f) {
                 val pulseScale = 1.0f + 1.2f * p

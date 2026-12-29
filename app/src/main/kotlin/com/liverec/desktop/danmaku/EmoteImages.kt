@@ -403,7 +403,7 @@ internal object EmoteImages {
         onUpdate = onUpdate,
     )
 
-    /** SC 用户头像按 URL 渐进预载到独立内存 LRU 与磁盘缓存。 */
+    /** SC 用户头像按 URL 渐进预载到独立内存 LRU 与磁盘缓存（解码下采样至 <=128px 防巨图撑爆内存）。 */
     suspend fun preloadProgressiveAvatars(
         urls: Collection<String>,
         cacheDir: File = defaultAvatarCacheDir(),
@@ -417,6 +417,7 @@ internal object EmoteImages {
         memoryLock = avatarMemoryLock,
         resourceLabel = "SC 头像",
         requireBilibiliHost = requireBilibiliHost,
+        decode = ::decodeComposeScAvatarThumbnail,
         diskMaxBytes = SC_AVATAR_DISK_MAX_BYTES,
         diskMaxFiles = SC_AVATAR_DISK_MAX_FILES,
         emitIntervalMillis = emitIntervalMillis,
@@ -1395,6 +1396,11 @@ internal object EmoteImages {
             decodeSkiaAvatarThumbnail(bytes)?.use { it.toComposeImageBitmap() }
         }.getOrNull()
 
+    internal fun decodeComposeScAvatarThumbnail(bytes: ByteArray): ImageBitmap? =
+        runCatching {
+            decodeSkiaAvatarThumbnail(bytes, maxDim = SC_AVATAR_MAX_DIM_PX)?.use { it.toComposeImageBitmap() }
+        }.getOrNull()
+
     private val pruneLock = Any()
     private val lastPruneAtByDir = ConcurrentHashMap<String, Long>()
 
@@ -1608,6 +1614,7 @@ internal object EmoteImages {
         "kwimgs.com", "yximgs.com", "kuaishou.com",
     )
     const val CHAT_AVATAR_MAX_DIM_PX = 64
+    const val SC_AVATAR_MAX_DIM_PX = 128
     const val MAX_CHAT_AVATAR_URLS = 512
     private val REDIRECT_CODES = setOf(300, 301, 302, 303, 307, 308)
     private const val MAX_ALLOWED_REDIRECTS = 10

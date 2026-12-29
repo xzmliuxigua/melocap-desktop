@@ -45,8 +45,13 @@ object AvatarCache {
     internal const val TTL_MILLIS = 7 * 24 * 60 * 60 * 1000L // 7 天软有效期
     internal const val FAILED_RETRY_COOLDOWN_MILLIS = 15 * 60 * 1000L // 15 分钟失败退避
     internal const val MAX_AVATAR_PX = 256
+    internal const val MAX_MEM_ENTRIES = 128
 
-    private val memCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val memCacheLock = Any()
+    private val memCache = object : LinkedHashMap<String, ImageBitmap>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+            size > MAX_MEM_ENTRIES
+    }
     private val inFlight = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
     private val failedUntilMillis = ConcurrentHashMap<String, Long>()
     private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -88,7 +93,19 @@ object AvatarCache {
 
     private fun cacheFile(sessionKey: String): File = File(cacheDir(), "${md5(sessionKey)}.jpg")
 
-    fun cachedSync(sessionKey: String): ImageBitmap? = memCache[sessionKey]
+    fun cachedSync(sessionKey: String): ImageBitmap? = synchronized(memCacheLock) { memCache[sessionKey] }
+
+    private fun putMemIfAbsent(sessionKey: String, bitmap: ImageBitmap): ImageBitmap = synchronized(memCacheLock) {
+        memCache[sessionKey] ?: bitmap.also { memCache[sessionKey] = it }
+    }
+
+    private fun putMem(sessionKey: String, bitmap: ImageBitmap) = synchronized(memCacheLock) {
+        memCache[sessionKey] = bitmap
+    }
+
+    private fun containsMemKey(sessionKey: String): Boolean = synchronized(memCacheLock) {
+        memCache.containsKey(sessionKey)
+    }
 
     fun revisionOf(sessionKey: String): Int = _revisions.value[sessionKey] ?: 0
 
@@ -97,9 +114,9 @@ object AvatarCache {
      */
     suspend fun loadCachedOrDisk(sessionKey: String): ImageBitmap? {
         if (sessionKey.isBlank()) return null
-        memCache[sessionKey]?.let { return it }
+        cachedSync(sessionKey)?.let { return it }
         return withContext(Dispatchers.IO) {
-            memCache[sessionKey]?.let { return@withContext it }
+            cachedSync(sessionKey)?.let { return@withContext it }
             val file = cacheFile(sessionKey)
             if (!file.isFile || file.length() <= 0L) return@withContext null
 
@@ -109,8 +126,7 @@ object AvatarCache {
             if (decoded.wasResized && decoded.compactBytes != null) {
                 writeBytesAtomic(file, decoded.compactBytes, preserveLastModified = originalMtime)
             }
-            val existing = memCache.putIfAbsent(sessionKey, decoded.bitmap)
-            existing ?: decoded.bitmap
+            putMemIfAbsent(sessionKey, decoded.bitmap)
         }
     }
 
@@ -119,8 +135,9 @@ object AvatarCache {
      */
     suspend fun preloadFromDisk(sessionKeys: Collection<String>) {
         val keys = sessionKeys.asSequence()
-            .filter { it.isNotBlank() && !memCache.containsKey(it) }
+            .filter { it.isNotBlank() && !containsMemKey(it) }
             .distinct()
+            .take(MAX_MEM_ENTRIES)
             .toList()
         if (keys.isEmpty()) return
         withContext(Dispatchers.IO) {
@@ -185,7 +202,7 @@ object AvatarCache {
                 }
                 val toWrite = decoded.compactBytes ?: rawBytes
                 writeBytesAtomic(cacheFile(sessionKey), toWrite)
-                memCache[sessionKey] = decoded.bitmap
+                putMem(sessionKey, decoded.bitmap)
                 failedUntilMillis.remove(sessionKey)
                 _revisions.update { it + (sessionKey to ((it[sessionKey] ?: 0) + 1)) }
                 decoded.bitmap
@@ -290,7 +307,7 @@ object AvatarCache {
     ) {
         inFlight.values.forEach { it.cancel() }
         inFlight.clear()
-        memCache.clear()
+        synchronized(memCacheLock) { memCache.clear() }
         failedUntilMillis.clear()
         _revisions.value = emptyMap()
         cacheDirOverride = cacheDir

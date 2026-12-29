@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -875,6 +876,12 @@ internal fun Modifier.lightweightCardShadow(
  */
 val LocalCardAmbientPhase = staticCompositionLocalOf<State<Float>?> { null }
 
+/** 控制全应用卡片悬浮 3D 倾角与常驻流光动效开关（默认开启；关闭后彻底跳过 3D 透视层与流光重绘）。 */
+val LocalCard3dEffectsEnabled = compositionLocalOf { true }
+
+/** 标识窗口级共享流光驱动当前是否处于活跃推进状态（暂停/失焦/关闭时为 false，防止卡片冻在非零倾角）。 */
+val LocalCardAmbientAnimating = staticCompositionLocalOf<State<Boolean>?> { null }
+
 private val StaticAmbientPhase: State<Float> = mutableFloatStateOf(0f)
 
 @Composable
@@ -1060,9 +1067,7 @@ fun Modifier.appleCardSurface(
     val hairline = AppleColors.HairlineBorder
     val cornerDp = if (shape == AppDimens.RadiusCard) 12.dp else AppDimens.RoomCardRadius
     val isResizing = LocalIsWindowResizing.current
-    // 设置页等常规卡片仅复用主窗口共享时钟（不在单测中自启协程），只做轻柔顶沿流光与边呼吸、绝不晃动表单文字
-    val sharedAmbient = LocalCardAmbientPhase.current
-    val ambientOffset = remember { ambientPhaseOffsetOf(System.identityHashCode(Any())) }
+    // 表单与设置页常规卡片保持静态清晰玻璃质感，不再绑定流光时钟，杜绝整组表单 150+ 控件空闲重绘
     val base = when {
         isResizing -> this.lightweightCardShadow(
             shape = shape,
@@ -1154,24 +1159,6 @@ fun Modifier.appleCardSurface(
                             strokeWidth = 1.1.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
-                        if (sharedAmbient != null) {
-                            drawAmbientCrystalMotion(
-                                rawPhase = sharedAmbient.value,
-                                phaseOffset = ambientOffset,
-                                idleWeight = 1f,
-                                isDark = dark,
-                                primary = glowAccent,
-                                secondary = glowAccent,
-                                rimTopLeft = Offset(inset, inset),
-                                rimSize = innerSize,
-                                rimCornerRadius = innerRadius,
-                                rimStroke = stroke1,
-                                bevelStartX = topRibbonStart,
-                                bevelEndX = topRibbonEnd,
-                                bevelY = inset,
-                                orbitGlowStrength = if (elevated) 0.62f else 0.45f,
-                            )
-                        }
                     }
                 }
             },
@@ -1236,9 +1223,11 @@ fun Modifier.luminous3dCard(
     val secondary = secondaryAccent ?: primary
     val cardBg = AppleColors.CardBackground
     val isResizing = LocalIsWindowResizing.current
-    val motionEnabled = allowMotion && !isResizing
+    val effects3d = LocalCard3dEffectsEnabled.current
+    val ambientAnimating = LocalCardAmbientAnimating.current
+    val motionEnabled = allowMotion && effects3d && !isResizing
     val state = remember { Luminous3dCardState() }
-    val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled)
+    val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled && idleBreathEnabled)
     val ambientOffset = remember(ambientSeed) {
         ambientPhaseOffsetOf(ambientSeed ?: System.identityHashCode(state))
     }
@@ -1284,31 +1273,17 @@ fun Modifier.luminous3dCard(
             }
         }
         .then(
-            if (isResizing) {
+            if (!motionEnabled) {
                 Modifier
             } else {
                 Modifier.graphicsLayer {
-                    val g = if (motionEnabled) state.hoverAlpha.value else 0f
-                    val idleW = if (motionEnabled && idleBreathEnabled) (1f - g).coerceIn(0f, 1f) else 0f
-                    val hoverActive = g > 0.002f
-                    if (hoverActive || idleW > 0.002f) {
-                        var rx = if (hoverActive) -state.normY() * maxTiltX * g else 0f
-                        var ry = if (hoverActive) state.normX() * maxTiltY * g else 0f
-                        var ty = if (hoverActive) -g * liftDp.toPx() else 0f
-                        if (idleW > 0.002f) {
-                            val phase = ((ambientPhase.value + ambientOffset) % 1f + 1f) % 1f
-                            val a = phase * 2f * PI.toFloat()
-                            rx += cos(a) * minOf(0.90f, maxTiltX * 0.22f) * idleW
-                            ry += sin(a) * minOf(1.35f, maxTiltY * 0.22f) * idleW
-                            ty += -((sin(a) + 1f) * 0.5f) * 1.0.dp.toPx() * idleW
-                        }
-                        rotationX = rx
-                        rotationY = ry
-                        translationY = ty
-                        if (hoverActive) {
-                            scaleX = 1f + scaleBoost * g
-                            scaleY = 1f + scaleBoost * g
-                        }
+                    val g = state.hoverAlpha.value
+                    if (g > 0.002f) {
+                        rotationX = -state.normY() * maxTiltX * g
+                        rotationY = state.normX() * maxTiltY * g
+                        translationY = -g * liftDp.toPx()
+                        scaleX = 1f + scaleBoost * g
+                        scaleY = 1f + scaleBoost * g
                         cameraDistance = 8.5f * density
                     }
                 }
@@ -1498,7 +1473,7 @@ fun Modifier.luminous3dCard(
                             strokeWidth = 1.4.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
-                        if (motionEnabled) {
+                        if (motionEnabled && idleBreathEnabled && (ambientAnimating?.value != false)) {
                             drawAmbientCrystalMotion(
                                 rawPhase = ambientPhase.value,
                                 phaseOffset = ambientOffset,
