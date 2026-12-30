@@ -1067,12 +1067,41 @@ class PlaybackController private constructor(
         awaitCleanupFutures(previousTasks, abortOnInterrupt = false)
         if (closed || expectedSeq != commandSeq) return
 
-        videoSource?.start(localMillis)
+        val sharedFlvPlan = if (input is MediaInput.LocalFile && !input.isLive) {
+            FlvFastSeeker.locate(input.file, localMillis, requireVideoKeyframe = hasVideo)
+        } else {
+            null
+        }
+        if (closed || expectedSeq != commandSeq) return
+
+        val parallelAudioStarted = !paused && !input.isRemote && output != null
+        if (parallelAudioStarted) {
+            output!!.setVolume(if (_state.value.muted) 0f else _state.value.volume)
+            output.start(
+                startMillis = localMillis,
+                playbackSpeed = speed,
+                startPaused = false,
+                precomputedFlvPlan = sharedFlvPlan,
+                skipAutoFlvLocate = true,
+                awaitGate = true,
+            )
+        }
+        videoSource?.start(localMillis, precomputedFlvPlan = sharedFlvPlan, skipAutoFlvLocate = true)
         synchronized(pendingLock) {
             if (closed || expectedSeq != commandSeq) return
-            output?.setVolume(if (_state.value.muted) 0f else _state.value.volume)
-            // 视频帧已在管道等待，音频从相同位置起播并作为两路的主时钟。
-            output?.start(localMillis, speed, startPaused = paused)
+            if (parallelAudioStarted) {
+                output?.releasePlaybackGate()
+            } else {
+                output?.setVolume(if (_state.value.muted) 0f else _state.value.volume)
+                // 视频帧已在管道等待，音频从相同位置起播并作为两路的主时钟。
+                output?.start(
+                    startMillis = localMillis,
+                    playbackSpeed = speed,
+                    startPaused = paused,
+                    precomputedFlvPlan = sharedFlvPlan,
+                    skipAutoFlvLocate = true,
+                )
+            }
             audioClockUsable = true
             resetClock(keepPaused = paused)
             _positionMillisFlow.value = streamStartGlobalMillis

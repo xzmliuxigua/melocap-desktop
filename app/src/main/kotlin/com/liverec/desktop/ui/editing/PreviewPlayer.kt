@@ -6,15 +6,22 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.player.AudioOutput
 import com.liverec.desktop.player.FfmpegVideoSource
+import com.liverec.desktop.player.FlvFastSeeker
+import com.liverec.desktop.player.FlvFeedSession
+import com.liverec.desktop.player.FlvSeekPlan
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.player.terminatePlayerProcess
 import java.io.BufferedInputStream
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -174,6 +181,24 @@ internal fun isPreviewAudioClockHealthy(
     return advancedSourceMs >= minExpected
 }
 
+/** 保持预览时钟单调不回拨，杜绝音频迟到或切回降级时把画面死死冻住。 */
+internal fun advanceMonotonicPreviewClock(
+    candidateMillis: Long,
+    lastClockMillis: Long,
+): Long = if (lastClockMillis >= 0L) maxOf(candidateMillis, lastClockMillis) else candidateMillis
+
+/** 按视频总时长动态放宽拖动打断阈值，防止 3 小时时间轴每拖 1 像素就强杀重扫。 */
+internal fun shouldAbortActiveScrub(
+    targetPosMs: Long,
+    decodingTargetMs: Long,
+    totalDurationMs: Long,
+    decodingElapsedMs: Long,
+): Boolean {
+    if (decodingTargetMs < 0L || decodingElapsedMs < 120L) return false
+    val minJumpMs = maxOf(1_500L, (totalDurationMs / 60L).coerceAtMost(30_000L))
+    return abs(targetPosMs - decodingTargetMs) > minJumpMs
+}
+
 /** 判断两次切片快照是否仅有音量或静音变化（无需重建 FFmpeg 解码管线）。 */
 internal fun slicesDifferOnlyByAudio(
     oldSlices: List<ExportSlice>,
@@ -289,6 +314,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private var decodingScrubTargetMs: Long = -1L
 
     @Volatile
+    private var decodingScrubStartedNanos: Long = 0L
+
+    @Volatile
     private var lastDecodedKey: String? = null
 
     private var activeSliceAudioState = AUDIO_STATE_IDLE
@@ -313,7 +341,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private val pendingStopSources = LinkedHashSet<FfmpegVideoSource>()
     private val pendingStopAudios = LinkedHashSet<PreviewAudioEngine>()
 
-    private val cleanupExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+    private val cleanupExecutor: ExecutorService = Executors.newFixedThreadPool(2) { runnable ->
         Thread(runnable, "liverec-preview-cleanup-${CLEANUP_THREAD_SEQ.incrementAndGet()}").apply {
             isDaemon = true
         }
@@ -522,7 +550,20 @@ class PreviewPlayer(private val ffmpegPath: String) {
             trimPreviewJob?.cancel()
             trimPreviewJob = null
             _positionMillis.value = targetPos
-            if (hadTrimPreview || (scrubbing && decodingScrubTargetMs >= 0L && abs(targetPos - decodingScrubTargetMs) > 1_500L)) {
+            val decodingElapsedMs = if (decodingScrubStartedNanos > 0L) {
+                (System.nanoTime() - decodingScrubStartedNanos) / 1_000_000L
+            } else {
+                0L
+            }
+            if (hadTrimPreview || (
+                    scrubbing && shouldAbortActiveScrub(
+                        targetPosMs = targetPos,
+                        decodingTargetMs = decodingScrubTargetMs,
+                        totalDurationMs = timeline.totalMillis,
+                        decodingElapsedMs = decodingElapsedMs,
+                    )
+                    )
+            ) {
                 synchronized(mediaLock) {
                     val activeScrub = scrubSource
                     if (activeScrub != null) {
@@ -697,6 +738,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             released = true
             generation++
             activeSliceAudioState = AUDIO_STATE_IDLE
+            _playing.value = false
             _shuttleSpeed.value = 0f
             _frame.value = null
             scrubQueue.clear()
@@ -905,6 +947,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 false
             } else {
                 decodingScrubTargetMs = millis
+                decodingScrubStartedNanos = System.nanoTime()
                 synchronized(mediaLock) {
                     scrubSource = src
                 }
@@ -913,6 +956,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
         if (!publishOk) {
             decodingScrubTargetMs = -1L
+            decodingScrubStartedNanos = 0L
             src.stop()
             return
         }
@@ -930,6 +974,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             if (!released && gen == generation) AppLog.w(TAG, "预览追帧中断：${e.message}")
         } finally {
             decodingScrubTargetMs = -1L
+            decodingScrubStartedNanos = 0L
             synchronized(mediaLock) {
                 if (scrubSource === src) scrubSource = null
             }
@@ -1065,7 +1110,32 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     continue
                 }
 
-                val src = FfmpegVideoSource(ffmpegPath, slice.file, info, maxWidth = PREVIEW_MAX_WIDTH)
+                val (latestSlice, sliceWantsAudio) = synchronized(frameLock) {
+                    if (released || gen != generation) {
+                        activeSliceAudioState = AUDIO_STATE_IDLE
+                        slice to false
+                    } else {
+                        val cur = timeline.slices.getOrNull(index) ?: slice
+                        val wants = info.hasAudio && !cur.muted && cur.volume > SILENT_VOLUME_THRESHOLD
+                        activeSliceAudioState = if (wants) AUDIO_STATE_RUNNING else AUDIO_STATE_SILENT
+                        cur to wants
+                    }
+                }
+                if (released || gen != generation) break
+                slice = latestSlice
+
+                val sharedFlvPlan = FlvFastSeeker.locate(
+                    file = slice.file,
+                    startMillis = streamLocalIn,
+                    requireVideoKeyframe = true,
+                )
+                val src = FfmpegVideoSource(
+                    ffmpegPath = ffmpegPath,
+                    file = slice.file,
+                    info = info,
+                    poolSize = PLAYBACK_FRAME_POOL_SIZE,
+                    maxWidth = PREVIEW_MAX_WIDTH,
+                )
                 val publishOk = synchronized(frameLock) {
                     if (released || gen != generation) {
                         false
@@ -1085,91 +1155,123 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 val timelineFrameMillis = (1000.0 / fps) / clipSpeed
 
                 try {
-                    src.start(streamLocalIn)
+                    // 音画并行起播：先在同步门闩上非阻塞预热音频，立刻同时拉起视频解码，消除双倍等待
+                    if (sliceWantsAudio) {
+                        sessionAudio.prepareSlice(
+                            file = slice.file,
+                            startMillis = streamLocalIn,
+                            playbackSpeed = effectivePlaySpeed,
+                            sliceVolume = slice.volume,
+                            flvSeekPlan = sharedFlvPlan,
+                            awaitGate = true,
+                        )
+                    } else {
+                        sessionAudio.silenceSlice()
+                    }
+
+                    src.start(streamLocalIn, precomputedFlvPlan = sharedFlvPlan, skipAutoFlvLocate = true)
                     val firstBytes = src.readFrame()
-                    if (firstBytes != null && !released && gen == generation) {
-                        val (latestSlice, sliceWantsAudio) = synchronized(frameLock) {
-                            if (released || gen != generation) {
-                                activeSliceAudioState = AUDIO_STATE_IDLE
-                                slice to false
-                            } else {
-                                val cur = timeline.slices.getOrNull(index) ?: slice
-                                val wants = info.hasAudio && !cur.muted && cur.volume > SILENT_VOLUME_THRESHOLD
-                                activeSliceAudioState = if (wants) AUDIO_STATE_RUNNING else AUDIO_STATE_SILENT
-                                cur to wants
-                            }
+                    if (firstBytes == null) {
+                        sessionAudio.silenceSlice()
+                    } else if (!released && gen == generation) {
+                        // 首帧先上屏显示目标画面，随后等音频首块就绪再同刻开声与启动主时钟
+                        toImageBitmap(firstBytes, src.outputWidth, src.outputHeight)?.let { bmp ->
+                            publishFrame(bmp, gen)
                         }
-                        if (released || gen != generation) continue
-                        slice = latestSlice
-                        if (sliceWantsAudio) {
-                            sessionAudio.startSlice(slice.file, streamLocalIn, effectivePlaySpeed, slice.volume)
-                            val liveGain = synchronized(frameLock) {
-                                val cur = timeline.slices.getOrNull(index) ?: slice
-                                if (cur.muted || cur.volume <= SILENT_VOLUME_THRESHOLD) 0f else cur.volume
-                            }
-                            if (liveGain != slice.volume) {
-                                sessionAudio.setVolume(liveGain)
-                            }
-                        } else {
-                            sessionAudio.silenceSlice()
+                        _positionMillis.value = streamStartGlobal.coerceIn(0L, currentTotal)
+
+                        val liveGain = synchronized(frameLock) {
+                            val cur = timeline.slices.getOrNull(index) ?: slice
+                            if (cur.muted || cur.volume <= SILENT_VOLUME_THRESHOLD) 0f else cur.volume
+                        }
+                        if (sliceWantsAudio && liveGain != slice.volume) {
+                            sessionAudio.setVolume(liveGain)
                         }
 
-                        var wallBaseNanos = System.nanoTime()
-                        var wallBaseGlobal = streamStartGlobal
-                        var audioClockUsable = sliceWantsAudio && sessionAudio.available
+                        var audioClockUsable = false
                         var audioAnchored = false
                         var audioProbePos = -1L
                         var audioProbeNanos = 0L
                         var audioProbeStrikes = 0
 
-                        fun currentClockGlobalMillis(): Long {
-                            val wallGlobal = positionAt(wallBaseNanos, wallBaseGlobal, shuttleMul)
-                            if (!sliceWantsAudio || !audioClockUsable || !sessionAudio.available) {
-                                return wallGlobal
+                        if (sliceWantsAudio && sessionAudio.available) {
+                            val audioReady = sessionAudio.awaitFirstChunk(AUDIO_SYNC_BARRIER_TIMEOUT_MS) {
+                                released || gen != generation
                             }
-                            if (!sessionAudio.hasDeliveredAudio) {
-                                return wallGlobal
+                            if (released || gen != generation) {
+                                sessionAudio.silenceSlice()
+                                break
                             }
-                            val localAudio = sessionAudio.positionMillis
-                            val audioGlobal = streamStartGlobal + ((localAudio - streamLocalIn) / clipSpeed).toLong()
-                            val now = System.nanoTime()
-                            if (!audioAnchored) {
-                                audioAnchored = true
-                                wallBaseNanos = now
-                                wallBaseGlobal = audioGlobal
-                                audioProbePos = localAudio
-                                audioProbeNanos = now
-                                audioProbeStrikes = 0
-                                return audioGlobal
-                            }
-                            val wallElapsedMs = (now - audioProbeNanos) / 1_000_000L
-                            if (wallElapsedMs >= AUDIO_PROBE_WINDOW_MILLIS) {
-                                val advancedSourceMs = localAudio - audioProbePos
-                                if (!isPreviewAudioClockHealthy(advancedSourceMs, wallElapsedMs, effectivePlaySpeed)) {
-                                    audioProbeStrikes++
-                                    if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
-                                        audioClockUsable = false
-                                        wallBaseNanos = now
-                                        wallBaseGlobal = audioGlobal
-                                        AppLog.w(
-                                            TAG,
-                                            "预览音频时钟连续 $audioProbeStrikes 次推进异常（${advancedSourceMs}ms/${wallElapsedMs}ms, speed=$effectivePlaySpeed），降级系统时钟",
-                                        )
-                                        return audioGlobal
+                            if (audioReady) {
+                                sessionAudio.releasePlaybackGate()
+                                audioClockUsable = true
+                                audioAnchored = false
+                            } else {
+                                // 超时或异常：立刻停掉迟到音频，绝不允许后续迟到声音把画面时钟回拨冻住
+                                sessionAudio.silenceSlice()
+                                synchronized(frameLock) {
+                                    if (activeSliceAudioState == AUDIO_STATE_RUNNING) {
+                                        activeSliceAudioState = AUDIO_STATE_SILENT
                                     }
-                                } else {
-                                    audioProbeStrikes = 0
                                 }
-                                audioProbePos = localAudio
-                                audioProbeNanos = now
+                                AppLog.w(TAG, "预览音频首块等待超时或无数据，本段降级无声播放：${slice.file.name}")
                             }
-                            return audioGlobal
                         }
 
-                        toImageBitmap(firstBytes, src.outputWidth, src.outputHeight)?.let { bmp ->
-                            publishFrame(bmp, gen)
+                        var wallBaseNanos = System.nanoTime()
+                        var wallBaseGlobal = streamStartGlobal
+                        var lastClockGlobal = streamStartGlobal
+
+                        fun currentClockGlobalMillis(): Long {
+                            val wallGlobal = positionAt(wallBaseNanos, wallBaseGlobal, shuttleMul)
+                            val rawClock = if (!sliceWantsAudio || !audioClockUsable || !sessionAudio.available) {
+                                wallGlobal
+                            } else if (!sessionAudio.isLineStarted || !sessionAudio.hasDeliveredAudio) {
+                                wallGlobal
+                            } else {
+                                val localAudio = sessionAudio.positionMillis
+                                val audioGlobal = streamStartGlobal + ((localAudio - streamLocalIn) / clipSpeed).toLong()
+                                val now = System.nanoTime()
+                                if (!audioAnchored) {
+                                    audioAnchored = true
+                                    val anchorBase = maxOf(lastClockGlobal, audioGlobal)
+                                    wallBaseNanos = now
+                                    wallBaseGlobal = anchorBase
+                                    audioProbePos = localAudio
+                                    audioProbeNanos = now
+                                    audioProbeStrikes = 0
+                                    anchorBase
+                                } else {
+                                    val wallElapsedMs = (now - audioProbeNanos) / 1_000_000L
+                                    if (wallElapsedMs >= AUDIO_PROBE_WINDOW_MILLIS) {
+                                        val advancedSourceMs = localAudio - audioProbePos
+                                        if (!isPreviewAudioClockHealthy(advancedSourceMs, wallElapsedMs, effectivePlaySpeed)) {
+                                            audioProbeStrikes++
+                                            if (audioProbeStrikes >= AUDIO_PROBE_STRIKES_TO_FAIL) {
+                                                audioClockUsable = false
+                                                val fallbackBase = maxOf(lastClockGlobal, audioGlobal)
+                                                wallBaseNanos = now
+                                                wallBaseGlobal = fallbackBase
+                                                AppLog.w(
+                                                    TAG,
+                                                    "预览音频时钟连续 $audioProbeStrikes 次推进异常（${advancedSourceMs}ms/${wallElapsedMs}ms, speed=$effectivePlaySpeed），降级系统时钟",
+                                                )
+                                                lastClockGlobal = fallbackBase
+                                                return fallbackBase
+                                            }
+                                        } else {
+                                            audioProbeStrikes = 0
+                                        }
+                                        audioProbePos = localAudio
+                                        audioProbeNanos = now
+                                    }
+                                    audioGlobal
+                                }
+                            }
+                            val monotonic = advanceMonotonicPreviewClock(rawClock, lastClockGlobal)
+                            lastClockGlobal = monotonic
+                            return monotonic
                         }
-                        _positionMillis.value = streamStartGlobal.coerceIn(0L, currentTotal)
 
                         var frameIndex = 1L
                         while (!released && gen == generation) {
@@ -1479,6 +1581,23 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private val sampleRate: Int = 48_000,
         private val channels: Int = 2,
     ) {
+        private class SliceRun(
+            initialProcess: Process,
+            initialFeed: FlvFeedSession?,
+            val usedFastFlvSeek: Boolean,
+        ) {
+            val processRef = AtomicReference<Process>(initialProcess)
+            val feedRef = AtomicReference<FlvFeedSession?>(initialFeed)
+            val firstChunkReady = CountDownLatch(1)
+            val startGate = CountDownLatch(1)
+            val firstChunkOk = AtomicBoolean(false)
+
+            fun releaseLatches() {
+                firstChunkReady.countDown()
+                startGate.countDown()
+            }
+        }
+
         private val frameSize = channels * 2
         private val stateLock = Any()
 
@@ -1486,7 +1605,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private var line: SourceDataLine? = null
 
         @Volatile
-        private var process: Process? = null
+        private var activeRun: SliceRun? = null
 
         @Volatile
         private var thread: Thread? = null
@@ -1508,6 +1627,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private var baselineFrames: Long = 0L
 
         @Volatile
+        private var lineStarted: Boolean = false
+
+        @Volatile
         private var speed: Float = 1f
 
         @Volatile
@@ -1517,10 +1639,12 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private var deliveredBytes: Long = 0L
 
         val hasDeliveredAudio: Boolean get() = deliveredBytes > 0L
+        val isLineStarted: Boolean get() = lineStarted
 
         val positionMillis: Long
             get() {
                 val l = line ?: return baseMillis
+                if (!lineStarted) return baseMillis
                 val played = (l.longFramePosition - baselineFrames).coerceAtLeast(0L)
                 return baseMillis + AudioOutput.scaleAudioMillis(played, sampleRate, speed)
             }
@@ -1529,10 +1653,18 @@ class PreviewPlayer(private val ffmpegPath: String) {
             volume = v.coerceIn(0f, MAX_PREVIEW_VOLUME)
         }
 
-        fun startSlice(file: File, startMillis: Long, playbackSpeed: Float, sliceVolume: Float) {
+        fun prepareSlice(
+            file: File,
+            startMillis: Long,
+            playbackSpeed: Float,
+            sliceVolume: Float,
+            flvSeekPlan: FlvSeekPlan? = null,
+            awaitGate: Boolean = true,
+        ) {
             synchronized(stateLock) {
                 if (closed) return
                 // 先停并排空声卡，立刻唤醒可能阻塞在 line.write() 中的旧 pump 线程
+                lineStarted = false
                 runCatching {
                     line?.stop()
                     line?.flush()
@@ -1553,10 +1685,21 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     l.stop()
                     l.flush()
                     baselineFrames = l.longFramePosition
-                    l.start()
+                    if (!awaitGate) {
+                        l.start()
+                        lineStarted = true
+                    }
                 }
 
-                val args = AudioOutput.buildFfmpegArgs(ffmpegPath, file, baseMillis, speed, sampleRate, channels)
+                val args = AudioOutput.buildFfmpegArgs(
+                    ffmpegPath = ffmpegPath,
+                    file = file,
+                    startMillis = baseMillis,
+                    speed = speed,
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    flvSeekPlan = flvSeekPlan,
+                )
                 val p = runCatching {
                     ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
                 }.getOrElse { e ->
@@ -1564,17 +1707,75 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     available = false
                     return
                 }
-                process = p
+                val feed = try {
+                    if (flvSeekPlan != null) {
+                        FlvFastSeeker.startFeeder(
+                            plan = flvSeekPlan,
+                            targetOutput = p.outputStream,
+                            threadName = "liverec-preview-flv-afeed",
+                        )
+                    } else {
+                        null
+                    }
+                } catch (e: Exception) {
+                    AppLog.w(TAG, "预览音频 FLV 喂流启动失败：${e.message}")
+                    p.terminatePlayerProcess()
+                    available = false
+                    return
+                }
+                val run = SliceRun(p, feed, usedFastFlvSeek = flvSeekPlan != null)
+                activeRun = run
                 running = true
-                thread = Thread({ pump(p) }, "liverec-preview-audio").apply {
-                    isDaemon = true
-                    start()
+                val targetFile = file
+                val targetBaseMs = baseMillis
+                val targetSpeed = speed
+                try {
+                    thread = Thread({ pump(run, targetFile, targetBaseMs, targetSpeed, awaitGate) }, "liverec-preview-audio").apply {
+                        isDaemon = true
+                        start()
+                    }
+                } catch (e: Exception) {
+                    running = false
+                    activeRun = null
+                    run.releaseLatches()
+                    feed?.markClosed()
+                    p.terminatePlayerProcess()
+                    feed?.close()
+                    available = false
+                    AppLog.w(TAG, "预览音频线程启动失败：${e.message}")
                 }
             }
         }
 
+        /** 等待首块对齐 PCM 就绪（期间定时检查 [shouldAbort] 以便切播放/拖动/释放立即返回）。 */
+        fun awaitFirstChunk(timeoutMillis: Long, shouldAbort: () -> Boolean): Boolean {
+            val run = activeRun ?: return false
+            val deadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis.coerceAtLeast(0L))
+            while (running && !closed && activeRun === run) {
+                if (shouldAbort()) return false
+                if (run.firstChunkReady.count == 0L) return run.firstChunkOk.get()
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime())
+                if (remainingMs <= 0L) return run.firstChunkOk.get()
+                try {
+                    if (run.firstChunkReady.await(minOf(20L, remainingMs), TimeUnit.MILLISECONDS)) {
+                        return run.firstChunkOk.get()
+                    }
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            return false
+        }
+
+        /** 打开起播门闩，让已缓冲首块 PCM 的音频线程立即启动声卡并同步出声。 */
+        fun releasePlaybackGate() {
+            activeRun?.startGate?.countDown()
+        }
+
         fun silenceSlice() {
             synchronized(stateLock) {
+                lineStarted = false
                 runCatching {
                     line?.stop()
                     line?.flush()
@@ -1587,6 +1788,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         fun release() {
             synchronized(stateLock) {
                 closed = true
+                lineStarted = false
                 runCatching {
                     line?.stop()
                     line?.flush()
@@ -1598,33 +1800,163 @@ class PreviewPlayer(private val ffmpegPath: String) {
             }
         }
 
-        private fun pump(p: Process) {
+        private fun readFirstAlignedChunk(
+            p: Process,
+            run: SliceRun,
+            chunk: ByteArray,
+        ): Triple<BufferedInputStream, Int, Int>? {
             val stream = BufferedInputStream(p.inputStream, 64 * 1024)
-            val chunk = ByteArray(frameSize * 1024)
-            val l = line ?: return
             var remainder = 0
             try {
-                while (running && !closed && process === p) {
+                while (running && !closed && activeRun === run && run.processRef.get() === p) {
                     val read = stream.read(chunk, remainder, chunk.size - remainder)
                     if (read <= 0) break
                     val total = remainder + read
-                    var aborted = false
+                    val usable = total - (total % frameSize)
+                    if (usable > 0) {
+                        return Triple(stream, usable, total)
+                    }
+                    remainder = total
+                }
+            } catch (_: Exception) {
+                // 进程被停或管道中断
+            }
+            runCatching { stream.close() }
+            return null
+        }
+
+        private fun pump(
+            run: SliceRun,
+            file: File,
+            targetBaseMs: Long,
+            targetSpeed: Float,
+            awaitGate: Boolean,
+        ) {
+            val l = line ?: run {
+                run.releaseLatches()
+                return
+            }
+            val chunk = ByteArray(frameSize * 1024)
+            var currentStream: BufferedInputStream? = null
+            var activeProc: Process = run.processRef.get()
+            var remainder = 0
+            try {
+                var first = readFirstAlignedChunk(activeProc, run, chunk)
+                if (first == null && run.usedFastFlvSeek && running && !closed && activeRun === run) {
+                    // 快速定位未产出采样时无感回退直接文件路径 `-ss` 重试一次
+                    run.feedRef.getAndSet(null)?.let { oldFeed ->
+                        oldFeed.markClosed()
+                        activeProc.terminatePlayerProcess()
+                        oldFeed.close()
+                    } ?: activeProc.terminatePlayerProcess()
+
+                    val fallbackProc = synchronized(stateLock) {
+                        if (!running || closed || activeRun !== run) {
+                            null
+                        } else {
+                            AppLog.w(TAG, "预览 FLV 快速定位音频未产出采样，回退常规模式：${file.name}")
+                            val fallbackArgs = AudioOutput.buildFfmpegArgs(
+                                ffmpegPath = ffmpegPath,
+                                file = file,
+                                startMillis = targetBaseMs,
+                                speed = targetSpeed,
+                                sampleRate = sampleRate,
+                                channels = channels,
+                                flvSeekPlan = null,
+                            )
+                            runCatching {
+                                ProcessBuilder(fallbackArgs).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                            }.getOrNull()?.also { fp ->
+                                run.processRef.set(fp)
+                            }
+                        }
+                    }
+                    if (fallbackProc != null) {
+                        activeProc = fallbackProc
+                        first = readFirstAlignedChunk(fallbackProc, run, chunk)
+                    }
+                }
+
+                if (first == null) {
+                    run.firstChunkReady.countDown()
+                    return
+                }
+                currentStream = first.first
+                if (!running || closed || activeRun !== run) {
+                    run.firstChunkReady.countDown()
+                    return
+                }
+
+                val firstUsable = first.second
+                val firstTotal = first.third
+                run.firstChunkOk.set(true)
+                run.firstChunkReady.countDown()
+
+                if (awaitGate) {
+                    while (running && !closed && activeRun === run && run.startGate.count > 0L) {
+                        run.startGate.await(50, TimeUnit.MILLISECONDS)
+                    }
+                    if (!running || closed || activeRun !== run) return
+                    val lineOk = synchronized(stateLock) {
+                        if (!running || closed || activeRun !== run || line !== l) {
+                            false
+                        } else {
+                            try {
+                                l.flush()
+                                baselineFrames = l.longFramePosition
+                                l.start()
+                                lineStarted = true
+                                true
+                            } catch (e: Exception) {
+                                AppLog.w(TAG, "预览门闩放行后启动声卡失败，降级系统时钟：${e.message}")
+                                available = false
+                                false
+                            }
+                        }
+                    }
+                    if (!lineOk) return
+                }
+
+                // 写出预缓冲的首块对齐 PCM 并保留未满一帧的尾字节
+                var aborted = false
+                applyPcm16Gain(chunk, firstUsable, volume)
+                if (!running || closed || activeRun !== run) {
+                    aborted = true
+                } else {
+                    l.write(chunk, 0, firstUsable)
+                    deliveredBytes += firstUsable
+                }
+                remainder = firstTotal - firstUsable
+                if (remainder > 0) {
+                    System.arraycopy(chunk, firstUsable, chunk, 0, remainder)
+                }
+
+                while (!aborted && running && !closed && activeRun === run && run.processRef.get() === activeProc) {
+                    val read = currentStream.read(chunk, remainder, chunk.size - remainder)
+                    if (read <= 0) break
+                    val total = remainder + read
                     remainder = drainAlignedPcmFrames(chunk, total, frameSize) { usable ->
                         applyPcm16Gain(chunk, usable, volume)
-                        if (!running || closed || process !== p) {
+                        if (!running || closed || activeRun !== run) {
                             aborted = true
                         } else {
                             l.write(chunk, 0, usable)
                             deliveredBytes += usable
                         }
                     }
-                    if (aborted) break
                 }
             } catch (e: Exception) {
-                if (!closed && process === p) AppLog.w(TAG, "预览音频输出中断：${e.message}")
+                if (!closed && activeRun === run) AppLog.w(TAG, "预览音频输出中断：${e.message}")
             } finally {
-                runCatching { stream.close() }
-                if (!closed && process === p && deliveredBytes == 0L) {
+                run.releaseLatches()
+                runCatching { currentStream?.close() }
+                val feed = run.feedRef.getAndSet(null)
+                feed?.markClosed()
+                if (run.processRef.get() === activeProc) {
+                    runCatching { activeProc.terminatePlayerProcess() }
+                }
+                feed?.close()
+                if (!closed && activeRun === run && deliveredBytes == 0L) {
                     available = false
                     AppLog.w(TAG, "预览音频进程退出前未产出采样，降级系统时钟")
                 }
@@ -1635,15 +1967,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
             running = false
             val t = thread
             thread = null
-            val p = process
-            process = null
-            if (p != null) {
-                runCatching { p.destroy() }
-                val exited = runCatching { p.waitFor(120, TimeUnit.MILLISECONDS) }.getOrDefault(false)
-                if (!exited) {
-                    runCatching { p.destroyForcibly() }
-                    runCatching { p.waitFor(200, TimeUnit.MILLISECONDS) }
-                }
+            val run = activeRun
+            activeRun = null
+            if (run != null) {
+                run.releaseLatches()
+                val feed = run.feedRef.getAndSet(null)
+                feed?.markClosed()
+                run.processRef.get().terminatePlayerProcess()
+                feed?.close()
             }
             if (t != null && t != Thread.currentThread()) {
                 runCatching { t.join(200) }
@@ -1674,12 +2005,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
         const val TAG = "PreviewPlayer"
         const val PREVIEW_MAX_WIDTH = 960
         const val SCRUB_MAX_WIDTH = 640
+        const val PLAYBACK_FRAME_POOL_SIZE = 2
         const val SCRUB_COALESCE_MS = 60L
         const val SCRUB_BUCKET_MS = 40L
         const val MAX_STILL_CACHE_ENTRIES = 24
         const val MAX_SCRUB_CACHE_ENTRIES = 36
         const val MAX_STILL_FILE_BYTES = 32L shl 20
         const val FRAME_DROP_THRESHOLD_MS = 250L
+        const val AUDIO_SYNC_BARRIER_TIMEOUT_MS = 4_000L
         const val AUDIO_PROBE_WINDOW_MILLIS = 3_000L
         const val AUDIO_PROBE_STRIKES_TO_FAIL = 3
         const val AUDIO_STALL_GUARD_MS = 500L

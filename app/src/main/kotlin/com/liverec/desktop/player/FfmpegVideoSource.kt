@@ -106,6 +106,9 @@ class FfmpegVideoSource(
     private var process: Process? = null
 
     @Volatile
+    private var flvFeedSession: FlvFeedSession? = null
+
+    @Volatile
     private var serverSocket: ServerSocket? = null
 
     @Volatile
@@ -149,6 +152,14 @@ class FfmpegVideoSource(
      * 单步失败仅耗时 <80ms，确保任意编码（H.264/HEVC 8-bit/10-bit/AV1）都能零报错起播。
      */
     fun start(startMillis: Long) {
+        start(startMillis, precomputedFlvPlan = null, skipAutoFlvLocate = false)
+    }
+
+    internal fun start(
+        startMillis: Long,
+        precomputedFlvPlan: FlvSeekPlan?,
+        skipAutoFlvLocate: Boolean = false,
+    ) {
         synchronized(lifecycleLock) {
             if (closed || started) return
             started = true
@@ -169,25 +180,42 @@ class FfmpegVideoSource(
             height = info.height,
         )
 
-        for ((idx, tier) in tiers.withIndex()) {
-            if (closed) return
-            val attempt = tryStartWithTier(tier, scaleW, scaleH)
-            if (attempt.connected) {
-                activeDecodeTier = tier
-                AppLog.i(
-                    TAG,
-                    "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${input.playbackName} " +
-                        "(${outputWidth}x${outputHeight}, tier=$tier)",
-                )
-                return
+        val localFile = (input as? MediaInput.LocalFile)?.file?.takeIf { !input.isLive }
+        val initialFlvPlan = when {
+            precomputedFlvPlan != null -> precomputedFlvPlan
+            skipAutoFlvLocate || localFile == null -> null
+            else -> FlvFastSeeker.locate(localFile, this.startMillis, requireVideoKeyframe = true)
+        }
+
+        fun tryStartLadder(flvPlan: FlvSeekPlan?): Boolean {
+            for ((idx, tier) in tiers.withIndex()) {
+                if (closed) return false
+                val attempt = tryStartWithTier(tier, scaleW, scaleH, flvPlan)
+                if (attempt.connected) {
+                    activeDecodeTier = tier
+                    val modeLabel = if (flvPlan != null) "flv-fast(kf=${flvPlan.keyframeOffset},delta=${flvPlan.deltaMillis}ms)" else "direct"
+                    AppLog.i(
+                        TAG,
+                        "解码进程已启动：从 ${formatPlayerClock(this.startMillis)} 起读 ${input.playbackName} " +
+                            "(${outputWidth}x${outputHeight}, tier=$tier, seek=$modeLabel)",
+                    )
+                    return true
+                }
+                if (closed) return false
+                val hasMore = idx < tiers.lastIndex
+                if (hasMore && shouldRetryNextTier(tier, attempt.stderrSummary)) {
+                    AppLog.i(TAG, "播放器解码通道 $tier 不适配（${input.playbackName}），自动切换下一档位 ${tiers[idx + 1]}")
+                    continue
+                }
+                break
             }
-            if (closed) return
-            val hasMore = idx < tiers.lastIndex
-            if (hasMore && shouldRetryNextTier(tier, attempt.stderrSummary)) {
-                AppLog.i(TAG, "播放器解码通道 $tier 不适配（${input.playbackName}），自动切换下一档位 ${tiers[idx + 1]}")
-                continue
-            }
-            break
+            return false
+        }
+
+        if (tryStartLadder(initialFlvPlan)) return
+        if (initialFlvPlan != null && !closed) {
+            AppLog.w(TAG, "FLV 快速定位起播失败，自动回退常规模式：${input.playbackName}")
+            if (tryStartLadder(flvPlan = null)) return
         }
 
         if (!closed) {
@@ -201,9 +229,15 @@ class FfmpegVideoSource(
         val stderrSummary: String = "",
     )
 
-    private fun tryStartWithTier(tier: DecodeTier, scaleW: Int, scaleH: Int): StartAttempt {
+    private fun tryStartWithTier(
+        tier: DecodeTier,
+        scaleW: Int,
+        scaleH: Int,
+        flvSeekPlan: FlvSeekPlan? = null,
+    ): StartAttempt {
         val server: ServerSocket
         val p: Process
+        var localFeed: FlvFeedSession? = null
         synchronized(lifecycleLock) {
             if (closed) return StartAttempt(connected = false)
             try {
@@ -220,6 +254,7 @@ class FfmpegVideoSource(
                     outputHeight = scaleH,
                     fastSeek = fastSeek,
                     decodeTier = tier,
+                    flvSeekPlan = flvSeekPlan,
                 )
                 val builder = ProcessBuilder(args)
                     .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -229,6 +264,15 @@ class FfmpegVideoSource(
                 stripProxyEnvironment(builder.environment())
                 p = builder.start()
                 process = p
+                if (flvSeekPlan != null) {
+                    localFeed = FlvFastSeeker.startFeeder(
+                        plan = flvSeekPlan,
+                        targetOutput = p.outputStream,
+                        singleFrameOnly = singleFrame && fastSeek,
+                        threadName = "liverec-flv-vfeed",
+                    )
+                    flvFeedSession = localFeed
+                }
             } catch (e: Exception) {
                 AppLog.w(TAG, "启动视频解码进程失败（tier=$tier）：${e.message}")
                 cleanupAttemptLocked()
@@ -277,8 +321,10 @@ class FfmpegVideoSource(
                 if (process === p) {
                     cleanupAttemptLocked()
                 } else {
+                    localFeed?.markClosed()
                     runCatching { server.close() }
                     runCatching { p.terminatePlayerProcess() }
+                    localFeed?.close()
                 }
             }
             runCatching { stderrThread?.join(200L) }
@@ -312,9 +358,9 @@ class FfmpegVideoSource(
             }
         }
 
-        // FFmpeg 会先建连 TCP 输出端再初始化 hwdownload/硬解滤镜；硬件档位必须实收首帧才算起播成功，
-        // 遇 10-bit HDR (p010le) / 4:4:4 / 驱动拒绝时能立刻捕获 EOF 并无感切至下一档位，并加超时防止 RTMP 卡死。
-        if (tier.hwaccelName != null) {
+        // FFmpeg 会先建连 TCP 输出端再初始化 hwdownload/硬解滤镜；硬件档位或 FLV 快速定位必须实收首帧才算起播成功，
+        // 遇 10-bit HDR (p010le) / 4:4:4 / 驱动拒绝或快速定位异常时能立刻捕获 EOF 并无感切至下一档位/常规模式，并加超时防止卡死。
+        if (tier.hwaccelName != null || flvSeekPlan != null) {
             runCatching { accepted.soTimeout = FIRST_FRAME_TIMEOUT_MS }
             val firstBuf = readOneFrameFrom(activeStream)
             if (firstBuf == null) {
@@ -322,7 +368,9 @@ class FfmpegVideoSource(
                     if (process === p) {
                         cleanupAttemptLocked()
                     } else {
+                        localFeed?.markClosed()
                         runCatching { p.terminatePlayerProcess() }
+                        localFeed?.close()
                     }
                 }
                 runCatching { stderrThread?.join(200L) }
@@ -360,6 +408,9 @@ class FfmpegVideoSource(
 
     private fun cleanupAttemptLocked() {
         prefetchedFirstFrame.set(null)
+        val feed = flvFeedSession
+        flvFeedSession = null
+        feed?.markClosed()
         runCatching { serverSocket?.close() }
         serverSocket = null
         runCatching { socket?.close() }
@@ -368,6 +419,7 @@ class FfmpegVideoSource(
         stream = null
         process?.terminatePlayerProcess()
         process = null
+        feed?.close()
     }
 
     /**
@@ -472,18 +524,31 @@ class FfmpegVideoSource(
             outputHeight: Int = 0,
             fastSeek: Boolean = false,
             decodeTier: DecodeTier = DecodeTier.SOFTWARE_BGRA,
+            flvSeekPlan: FlvSeekPlan? = null,
         ): List<String> = buildList {
-            val location = input.videoLocation()
-            addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
-            if (fastSeek && singleFrame && !input.isLive && startMillis > 0L) {
-                add("-noaccurate_seek")
+            if (flvSeekPlan != null) {
+                addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+                if (!singleFrame && (decodeTier == DecodeTier.D3D11_NV12 || decodeTier == DecodeTier.D3D11_P010)) {
+                    addAll(listOf("-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"))
+                }
+                addAll(listOf("-f", "flv", "-i", "pipe:0"))
+                if (!(fastSeek && singleFrame) && flvSeekPlan.deltaMillis > 0L) {
+                    addAll(listOf("-ss", "%.3f".format(Locale.ROOT, flvSeekPlan.deltaMillis / 1000.0)))
+                }
+                addAll(listOf("-map", "0:v:0", "-an", "-sn", "-dn"))
+            } else {
+                val location = input.videoLocation()
+                addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+                if (fastSeek && singleFrame && !input.isLive && startMillis > 0L) {
+                    add("-noaccurate_seek")
+                }
+                if (!singleFrame && (decodeTier == DecodeTier.D3D11_NV12 || decodeTier == DecodeTier.D3D11_P010)) {
+                    addAll(listOf("-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"))
+                }
+                addAll(input.decoderInputOptions(location, startMillis))
+                val videoStream = if (input.isRemote) "0:V:0" else "0:v:0"
+                addAll(listOf("-i", location, "-map", videoStream, "-an", "-sn", "-dn"))
             }
-            if (!singleFrame && (decodeTier == DecodeTier.D3D11_NV12 || decodeTier == DecodeTier.D3D11_P010)) {
-                addAll(listOf("-hwaccel", "d3d11va", "-hwaccel_output_format", "d3d11"))
-            }
-            addAll(input.decoderInputOptions(location, startMillis))
-            val videoStream = if (input.isRemote) "0:V:0" else "0:v:0"
-            addAll(listOf("-i", location, "-map", videoStream, "-an", "-sn", "-dn"))
 
             val filters = buildList {
                 when (decodeTier) {

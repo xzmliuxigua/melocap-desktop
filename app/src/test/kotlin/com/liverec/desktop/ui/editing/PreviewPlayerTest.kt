@@ -520,4 +520,71 @@ class PreviewPlayerTest {
             player.release()
         }
     }
+
+    @Test
+    fun `advanceMonotonicPreviewClock prevents backward jumps during late audio sync or fallback`() {
+        assertEquals(5_000L, advanceMonotonicPreviewClock(candidateMillis = 5_000L, lastClockMillis = -1L))
+        assertEquals(8_400L, advanceMonotonicPreviewClock(candidateMillis = 8_400L, lastClockMillis = 8_000L))
+        assertEquals(8_400L, advanceMonotonicPreviewClock(candidateMillis = 4_200L, lastClockMillis = 8_400L))
+    }
+
+    @Test
+    fun `shouldAbortActiveScrub scales jump threshold with total duration for 3h timelines`() {
+        val threeHoursMs = 3L * 3600L * 1000L
+        // 起解 120ms 内不打断，避免连续小抖动反复杀进程
+        assertFalse(
+            shouldAbortActiveScrub(
+                targetPosMs = 120_000L,
+                decodingTargetMs = 10_000L,
+                totalDurationMs = threeHoursMs,
+                decodingElapsedMs = 50L,
+            ),
+        )
+        // 3 小时视频：阈值上限 30_000ms，拖 10_000ms（约 1 像素）不强杀重扫
+        assertFalse(
+            shouldAbortActiveScrub(
+                targetPosMs = 1_010_000L,
+                decodingTargetMs = 1_000_000L,
+                totalDurationMs = threeHoursMs,
+                decodingElapsedMs = 300L,
+            ),
+        )
+        // 远跳超过 30_000ms 才主动取消旧追帧
+        assertTrue(
+            shouldAbortActiveScrub(
+                targetPosMs = 1_060_000L,
+                decodingTargetMs = 1_000_000L,
+                totalDurationMs = threeHoursMs,
+                decodingElapsedMs = 300L,
+            ),
+        )
+        // 短视频保留 1_500ms 灵敏度
+        assertTrue(
+            shouldAbortActiveScrub(
+                targetPosMs = 4_000L,
+                decodingTargetMs = 1_000L,
+                totalDurationMs = 30_000L,
+                decodingElapsedMs = 200L,
+            ),
+        )
+    }
+
+    @Test
+    fun `PreviewPlayer sync-start barrier releases cleanly on immediate pause and release`() {
+        val player = PreviewPlayer("nonexistent-ffmpeg")
+        try {
+            player.setSlices(listOf(ExportSlice(File("missing.flv"), inMillis = 0L, outMillis = 60_000L, atMillis = 0L)), 60_000L)
+            player.seekTo(20_000L)
+            val t0 = System.currentTimeMillis()
+            player.play()
+            player.pause()
+            player.play()
+            player.release()
+            val elapsed = System.currentTimeMillis() - t0
+            assertTrue("起播/暂停/释放不应在同步门闩处卡死，实际耗时=${elapsed}ms", elapsed < 2_000L)
+            assertFalse(player.playing.value)
+        } finally {
+            player.release()
+        }
+    }
 }

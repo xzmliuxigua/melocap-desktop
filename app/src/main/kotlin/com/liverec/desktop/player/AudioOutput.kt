@@ -4,6 +4,8 @@ import com.liverec.desktop.core.AppLog
 import java.io.BufferedInputStream
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -28,7 +30,13 @@ class AudioOutput(
         channels: Int = 2,
     ) : this(ffmpegPath, MediaInput.LocalFile(file), sampleRate, channels)
 
-    private class Decoder(val process: Process, val line: SourceDataLine?) {
+    private class Decoder(
+        val process: Process,
+        val line: SourceDataLine?,
+        val flvFeedSession: FlvFeedSession? = null,
+        val usedFastFlvSeek: Boolean = false,
+        val startGate: CountDownLatch? = null,
+    ) {
         lateinit var worker: Thread
         @Volatile var framesDecoded = 0L
         @Volatile var framesWritten = 0L
@@ -46,7 +54,7 @@ class AudioOutput(
     @Volatile private var volume = 1f
     @Volatile private var speed = 1f
     @Volatile private var pausedPositionMillis = -1L
-    private var released = false
+    @Volatile private var released = false
 
     /** false 时上层必须走系统时钟。 */
     val available: Boolean
@@ -83,6 +91,27 @@ class AudioOutput(
 
     /** [startPaused] 只准备声卡；[resume] 时才从该位置启动解码。 */
     fun start(startMillis: Long, playbackSpeed: Float, startPaused: Boolean = false) {
+        start(startMillis, playbackSpeed, startPaused, precomputedFlvPlan = null, skipAutoFlvLocate = false, awaitGate = false)
+    }
+
+    internal fun start(
+        startMillis: Long,
+        playbackSpeed: Float,
+        startPaused: Boolean = false,
+        precomputedFlvPlan: FlvSeekPlan? = null,
+        skipAutoFlvLocate: Boolean = false,
+        awaitGate: Boolean = false,
+    ) {
+        val localFile = (input as? MediaInput.LocalFile)?.file?.takeIf { !input.isLive && !startPaused }
+        val flvPlan = when {
+            precomputedFlvPlan != null -> precomputedFlvPlan
+            skipAutoFlvLocate || localFile == null -> null
+            else -> {
+                val safeStart = startMillis.coerceAtLeast(0L)
+                FlvFastSeeker.locate(localFile, safeStart, requireVideoKeyframe = true)
+                    ?: FlvFastSeeker.locate(localFile, safeStart, requireVideoKeyframe = false)
+            }
+        }
         synchronized(stateLock) {
             if (released) return
             stopDecoderLocked(closeLine = false)
@@ -94,7 +123,7 @@ class AudioOutput(
             var output = ensureLine()
             baselineFrames = output?.longFramePosition ?: 0L
             if (startPaused) return
-            if (output != null) {
+            if (output != null && !awaitGate) {
                 try {
                     output.start()
                 } catch (e: Exception) {
@@ -105,32 +134,120 @@ class AudioOutput(
             }
             if (output == null && !input.isRemote) return
 
-            val args = buildFfmpegArgs(ffmpegPath, input, baseMillis, speed, sampleRate, channels, paceInput = output == null)
-            val p = try {
-                val builder = ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD)
-                stripProxyEnvironment(builder.environment())
-                builder.start()
-            } catch (e: Exception) {
-                AppLog.w(TAG, "音频解码进程起不来：${e.message}")
-                failedToStart = true
-                resetLineLocked(close = true)
-                return
+            val gate = if (awaitGate && output != null) CountDownLatch(1) else null
+            launchDecoderLocked(output, flvPlan, gate)
+        }
+    }
+
+    /** 打开并行预热音频的起播门闩，使声卡与视频首帧同步开始。 */
+    internal fun releasePlaybackGate() {
+        decoder?.startGate?.countDown()
+    }
+
+    private fun launchDecoderLocked(
+        output: SourceDataLine?,
+        flvPlan: FlvSeekPlan?,
+        startGate: CountDownLatch? = null,
+    ): Boolean {
+        val args = buildFfmpegArgs(
+            ffmpegPath = ffmpegPath,
+            input = input,
+            startMillis = baseMillis,
+            speed = speed,
+            sampleRate = sampleRate,
+            channels = channels,
+            paceInput = output == null,
+            flvSeekPlan = flvPlan,
+        )
+        val p = try {
+            val builder = ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD)
+            stripProxyEnvironment(builder.environment())
+            builder.start()
+        } catch (e: Exception) {
+            AppLog.w(TAG, "音频解码进程起不来：${e.message}")
+            failedToStart = true
+            startGate?.countDown()
+            resetLineLocked(close = true)
+            return false
+        }
+        val feed = try {
+            if (flvPlan != null) {
+                FlvFastSeeker.startFeeder(
+                    plan = flvPlan,
+                    targetOutput = p.outputStream,
+                    threadName = "liverec-flv-afeed",
+                )
+            } else {
+                null
             }
-            val run = Decoder(p, output)
+        } catch (e: Exception) {
+            AppLog.w(TAG, "启动音频 FLV 喂流失败：${e.message}")
+            p.terminatePlayerProcess()
+            failedToStart = true
+            startGate?.countDown()
+            resetLineLocked(close = true)
+            return false
+        }
+        val run = Decoder(p, output, feed, usedFastFlvSeek = flvPlan != null, startGate = startGate)
+        return try {
             run.worker = Thread({ pump(run) }, "liverec-audio").apply { isDaemon = true }
             decoder = run
             run.worker.start()
+            true
+        } catch (e: Exception) {
+            decoder = null
+            feed?.markClosed()
+            p.terminatePlayerProcess()
+            feed?.close()
+            failedToStart = true
+            startGate?.countDown()
+            resetLineLocked(close = true)
+            AppLog.w(TAG, "启动音频读取线程失败：${e.message}")
+            false
         }
     }
 
     private fun pump(run: Decoder) {
         val chunk = ByteArray(frameSize * 1024) // 约 21ms；整帧读取，避免管道短读破坏 PCM 对齐
+        var switchedToFallback = false
+        var gateOpened = run.startGate == null
         try {
             BufferedInputStream(run.process.inputStream, 64 * 1024).use { stream ->
                 while (decoder === run) {
                     val read = stream.readNBytes(chunk, 0, chunk.size)
                     val usable = read - read % frameSize
                     if (usable <= 0 || decoder !== run) break
+                    if (!gateOpened) {
+                        val gate = run.startGate
+                        while (decoder === run && !released && gate != null && gate.count > 0L) {
+                            gate.await(20L, TimeUnit.MILLISECONDS)
+                        }
+                        if (decoder !== run || released) break
+                        val startedOk = synchronized(stateLock) {
+                            if (decoder !== run || released) {
+                                false
+                            } else {
+                                val out = run.line
+                                if (out != null) {
+                                    try {
+                                        out.flush()
+                                        baselineFrames = out.longFramePosition
+                                        out.start()
+                                        true
+                                    } catch (e: Exception) {
+                                        AppLog.w(TAG, "门闩放行后启动声卡失败：${e.message}")
+                                        failedToStart = true
+                                        resetLineLocked(close = true)
+                                        false
+                                    }
+                                } else {
+                                    true
+                                }
+                            }
+                        }
+                        if (!startedOk) break
+                        gateOpened = true
+                    }
                     run.framesDecoded += usable / frameSize
                     run.line?.let { output ->
                         applyVolume(chunk, usable)
@@ -141,9 +258,32 @@ class AudioOutput(
         } catch (e: Exception) {
             if (decoder === run) AppLog.w(TAG, "音频输出中断：${e.message}")
         } finally {
-            run.finished = true
-            if (decoder === run && run.framesDecoded == 0L) {
-                AppLog.w(TAG, "音频进程退出前未产出采样，标记音频时钟不可用")
+            run.flvFeedSession?.markClosed()
+            if (decoder === run && run.framesDecoded == 0L && run.usedFastFlvSeek && !released) {
+                run.process.terminatePlayerProcess()
+                run.flvFeedSession?.close()
+                synchronized(stateLock) {
+                    if (decoder === run && !released) {
+                        AppLog.w(TAG, "FLV 快速定位音频流未产出采样，自动回退常规模式")
+                        runCatching {
+                            run.line?.flush()
+                            baselineFrames = run.line?.longFramePosition ?: 0L
+                        }
+                        switchedToFallback = launchDecoderLocked(run.line, flvPlan = null, startGate = run.startGate)
+                    }
+                }
+            } else {
+                if (decoder === run) {
+                    run.process.terminatePlayerProcess()
+                    run.flvFeedSession?.close()
+                }
+            }
+            if (!switchedToFallback) {
+                run.startGate?.countDown()
+                run.finished = true
+                if (decoder === run && run.framesDecoded == 0L) {
+                    AppLog.w(TAG, "音频进程退出前未产出采样，标记音频时钟不可用")
+                }
             }
         }
     }
@@ -202,7 +342,10 @@ class AudioOutput(
         // 先让 write() 解除阻塞，再结束子进程，最后回收读线程。
         resetLineLocked(closeLine)
         if (run == null) return
+        run.startGate?.countDown()
+        run.flvFeedSession?.markClosed()
         run.process.terminatePlayerProcess()
+        run.flvFeedSession?.close()
         try {
             run.worker.join(250L)
             if (run.worker.isAlive) {
@@ -288,7 +431,16 @@ class AudioOutput(
             speed: Float,
             sampleRate: Int,
             channels: Int,
-        ): List<String> = buildFfmpegArgs(ffmpegPath, MediaInput.LocalFile(file), startMillis, speed, sampleRate, channels)
+            flvSeekPlan: FlvSeekPlan? = null,
+        ): List<String> = buildFfmpegArgs(
+            ffmpegPath,
+            MediaInput.LocalFile(file),
+            startMillis,
+            speed,
+            sampleRate,
+            channels,
+            flvSeekPlan = flvSeekPlan,
+        )
 
         internal fun buildFfmpegArgs(
             ffmpegPath: String,
@@ -298,15 +450,28 @@ class AudioOutput(
             sampleRate: Int,
             channels: Int,
             paceInput: Boolean = false,
+            flvSeekPlan: FlvSeekPlan? = null,
         ): List<String> = buildList {
-            val location = requireNotNull(input.audioLocation())
-            addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
-            addAll(input.decoderInputOptions(location, startMillis))
-            if (paceInput && !input.isLive) addAll(listOf("-readrate", speed.toString()))
-            addAll(listOf(
-                "-i", location, "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "s16le",
-                "-acodec", "pcm_s16le", "-ar", sampleRate.toString(), "-ac", channels.toString(),
-            ))
+            if (flvSeekPlan != null) {
+                addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+                addAll(listOf("-f", "flv", "-i", "pipe:0"))
+                if (flvSeekPlan.deltaMillis > 0L) {
+                    addAll(listOf("-ss", "%.3f".format(Locale.ROOT, flvSeekPlan.deltaMillis / 1000.0)))
+                }
+                addAll(listOf(
+                    "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "s16le",
+                    "-acodec", "pcm_s16le", "-ar", sampleRate.toString(), "-ac", channels.toString(),
+                ))
+            } else {
+                val location = requireNotNull(input.audioLocation())
+                addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
+                addAll(input.decoderInputOptions(location, startMillis))
+                if (paceInput && !input.isLive) addAll(listOf("-readrate", speed.toString()))
+                addAll(listOf(
+                    "-i", location, "-map", "0:a:0", "-vn", "-sn", "-dn", "-f", "s16le",
+                    "-acodec", "pcm_s16le", "-ar", sampleRate.toString(), "-ac", channels.toString(),
+                ))
+            }
             val chain = buildAtempoChain(speed)
             if (chain.isNotEmpty()) addAll(listOf("-af", chain))
             add("-")
