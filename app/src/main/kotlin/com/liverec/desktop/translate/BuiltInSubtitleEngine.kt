@@ -27,9 +27,9 @@ import java.util.concurrent.TimeUnit
  * 内置语音识别与双语字幕翻译执行引擎（零外部翻译软件联动，安装包不预装模型权重）。
  *
  * 完整贯通：
- * - 本地离线识别：6 种本地模型架构（`sherpa-onnx-offline.exe` / `whisper-cli.exe`）；
+ * - 本地离线识别：本地模型多架构（`sherpa-onnx-offline.exe` / `whisper-cli.exe`）；
  * - 云端 ASR：阿里云百炼 FunASR (WebSocket)、硅基流动 SenseVoice、OpenAI/Groq/自建 Whisper；
- * - 字幕翻译：6 大商业 API + 5 大开源/局域网模型 + 微软/谷歌免密通道 + 仅识别跳过 + 专业术语库注入。
+ * - 字幕翻译：6 大商业 API + 5 大本机/局域网 Ollama 开源模型 + 微软/谷歌免密通道 + 仅识别跳过 + 专业术语库注入。
  */
 object BuiltInSubtitleEngine {
 
@@ -38,6 +38,8 @@ object BuiltInSubtitleEngine {
     private const val FUNASR_CHUNK_SECONDS = 45
     private const val TRANSLATE_BATCH_SIZE = 20
     private val TIMESTAMP_LINE_REGEX = Regex("""^\[(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})]\s*(.+)$""")
+    private val SIL_TAG_REGEX = Regex("""<sil>""", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_REGEX = Regex("""\s{2,}""")
 
     private val activeProcesses = ConcurrentHashMap.newKeySet<Process>()
     private val activeJobs = ConcurrentHashMap.newKeySet<Job>()
@@ -195,23 +197,163 @@ object BuiltInSubtitleEngine {
 
         onProgress("本地识别", 0.35f)
         val outPrefix = File(workDir, "transcript")
-        val cmd = buildLocalCliCommand(
-            runtimeExe = runtimeExe,
+        val needsAsciiStage = needsAsciiPathStaging(
             modelEntry = modelEntry,
             wavFile = wavFile,
-            outPrefix = outPrefix,
-            language = options.language,
-            architecture = binding.architecture,
             archFiles = binding.archFiles,
+            extraFiles = listOf(outPrefix),
         )
-        val asrResult = runControlledProcess(cmd, runtimeExe.parentFile ?: workDir, timeoutMillis = 6 * 60 * 60 * 1000L)
-        val srtFile = File("${outPrefix.absolutePath}.srt").takeIf { it.isFile }
+        val (cmd, procWorkDir, effectiveOutPrefix) = if (needsAsciiStage) {
+            val stageDir = File(workDir, "s").apply { mkdirs() }
+            val staged = stageFilesForAsciiCli(
+                stageDir = stageDir,
+                modelEntry = modelEntry,
+                wavFile = wavFile,
+                architecture = binding.architecture,
+                archFiles = binding.archFiles,
+            )
+            val stagedOutPrefix = File(stageDir, "transcript")
+            Triple(
+                buildLocalCliCommand(
+                    runtimeExe = runtimeExe,
+                    modelEntry = staged.modelEntry,
+                    wavFile = staged.wavFile,
+                    outPrefix = stagedOutPrefix,
+                    language = options.language,
+                    architecture = binding.architecture,
+                    archFiles = staged.archFiles,
+                    relativeToDir = stageDir,
+                ),
+                stageDir,
+                stagedOutPrefix,
+            )
+        } else {
+            Triple(
+                buildLocalCliCommand(
+                    runtimeExe = runtimeExe,
+                    modelEntry = modelEntry,
+                    wavFile = wavFile,
+                    outPrefix = outPrefix,
+                    language = options.language,
+                    architecture = binding.architecture,
+                    archFiles = binding.archFiles,
+                ),
+                runtimeExe.parentFile ?: workDir,
+                outPrefix,
+            )
+        }
+        val asrResult = runControlledProcess(cmd, procWorkDir, timeoutMillis = 6 * 60 * 60 * 1000L)
+        val srtFile = File("${effectiveOutPrefix.absolutePath}.srt").takeIf { it.isFile }
         if (asrResult.exitCode != 0 && srtFile == null) {
             error("本地识别进程退出异常（code=${asrResult.exitCode}）：${asrResult.diagnosticLine.ifBlank { runtimeExe.name }}")
         }
 
         onProgress("整理字幕", 0.85f)
         return parseLocalAsrOutput(srtFile, asrResult.stdout)
+    }
+
+    internal data class StagedCliInputs(
+        val modelEntry: File,
+        val wavFile: File,
+        val archFiles: Map<String, File>,
+    )
+
+    internal fun hasNonAsciiPath(file: File): Boolean =
+        file.absolutePath.any { it.code > 0x7F }
+
+    internal fun needsAsciiPathStaging(
+        modelEntry: File,
+        wavFile: File,
+        archFiles: Map<String, File>,
+        extraFiles: List<File> = emptyList(),
+    ): Boolean {
+        if (hasNonAsciiPath(wavFile) || hasNonAsciiPath(modelEntry)) return true
+        if (extraFiles.any { hasNonAsciiPath(it) }) return true
+        return archFiles.values.any { hasNonAsciiPath(it) }
+    }
+
+    private fun linkOrCopyFile(src: File, dst: File) {
+        dst.parentFile?.mkdirs()
+        if (dst.exists()) dst.delete()
+        val linked = runCatching {
+            Files.createLink(dst.toPath(), src.toPath())
+        }.isSuccess
+        if (!linked) {
+            src.copyTo(dst, overwrite = true)
+        }
+    }
+
+    private fun linkOrCopyTree(src: File, dst: File, maxDepth: Int = 4) {
+        if (maxDepth < 0 || Files.isSymbolicLink(src.toPath())) return
+        if (src.isDirectory) {
+            dst.mkdirs()
+            src.listFiles().orEmpty().forEach { child ->
+                if (!Files.isSymbolicLink(child.toPath())) {
+                    linkOrCopyTree(child, File(dst, child.name), maxDepth - 1)
+                }
+            }
+        } else if (src.isFile) {
+            linkOrCopyFile(src, dst)
+        }
+    }
+
+    internal fun stageFilesForAsciiCli(
+        stageDir: File,
+        modelEntry: File,
+        wavFile: File,
+        architecture: LocalAsrArch,
+        archFiles: Map<String, File>,
+    ): StagedCliInputs {
+        stageDir.mkdirs()
+        val stagedWav = File(stageDir, "audio.wav")
+        linkOrCopyFile(wavFile, stagedWav)
+
+        val modelDir = if (modelEntry.isDirectory) modelEntry else modelEntry.parentFile
+        val detected = if (archFiles.isEmpty() && modelDir != null) {
+            LocalAsrModelCatalog.detectArchitecture(modelDir, preferredArch = architecture)?.second.orEmpty()
+        } else {
+            archFiles
+        }
+        val stagedFiles = LinkedHashMap<String, File>(detected.size + 2)
+        detected.forEach { (key, src) ->
+            val safeKey = key.replace(Regex("""[^A-Za-z0-9_]"""), "_")
+            val ext = src.extension.takeIf { it.isNotBlank() && it.all { c -> c.isLetterOrDigit() } }
+            val dst = if (src.isDirectory) {
+                File(stageDir, "m_$safeKey")
+            } else if (ext != null) {
+                File(stageDir, "m_$safeKey.$ext")
+            } else {
+                File(stageDir, "m_$safeKey")
+            }
+            linkOrCopyTree(src, dst)
+            stagedFiles[key] = dst
+        }
+        if (stagedFiles.isEmpty() && modelEntry.isFile) {
+            val ext = modelEntry.extension.takeIf { it.isNotBlank() && it.all { c -> c.isLetterOrDigit() } }
+            val dst = if (ext != null) File(stageDir, "m_model.$ext") else File(stageDir, "m_model")
+            linkOrCopyFile(modelEntry, dst)
+            if (ext?.lowercase() in setOf("bin", "gguf")) {
+                stagedFiles["whisper_ggml"] = dst
+            } else {
+                stagedFiles["model_file"] = dst
+            }
+        }
+        if ("tokens_file" !in stagedFiles && "whisper_ggml" !in stagedFiles &&
+            architecture != LocalAsrArch.QWEN3_ASR && modelDir != null
+        ) {
+            val fallbackTokens = File(modelDir, "tokens.txt")
+            if (fallbackTokens.isFile) {
+                val dstTokens = File(stageDir, "m_tokens.txt")
+                linkOrCopyFile(fallbackTokens, dstTokens)
+                stagedFiles["tokens_file"] = dstTokens
+            }
+        }
+        val stagedEntry = stagedFiles["whisper_ggml"] ?: stagedFiles["model_file"] ?: stageDir
+        return StagedCliInputs(
+            modelEntry = stagedEntry,
+            wavFile = stagedWav,
+            archFiles = stagedFiles,
+        )
     }
 
     internal fun buildLocalCliCommand(
@@ -222,12 +364,26 @@ object BuiltInSubtitleEngine {
         language: String,
         architecture: LocalAsrArch = LocalAsrArch.SENSE_VOICE,
         archFiles: Map<String, File> = emptyMap(),
+        relativeToDir: File? = null,
     ): List<String> {
         val exeLower = runtimeExe.name.lowercase()
         val lang = language.trim().ifBlank { "auto" }
+        fun argPath(file: File): String {
+            if (relativeToDir != null) {
+                val rel = runCatching {
+                    file.canonicalFile.relativeTo(relativeToDir.canonicalFile).path.replace('\\', '/')
+                }.getOrNull()
+                if (!rel.isNullOrBlank() && !rel.startsWith("..")) return rel
+            }
+            return file.absolutePath
+        }
         if (exeLower.contains("sherpa")) {
             val modelDir = if (modelEntry.isDirectory) modelEntry else modelEntry.parentFile
-            val detected = LocalAsrModelCatalog.detectArchitecture(modelDir, preferredArch = architecture)
+            val detected = if (archFiles.isEmpty() && modelDir != null) {
+                LocalAsrModelCatalog.detectArchitecture(modelDir, preferredArch = architecture)
+            } else {
+                null
+            }
             val resolvedArch = if (archFiles.isNotEmpty()) architecture else (detected?.first ?: architecture)
             val files = archFiles.ifEmpty { detected?.second.orEmpty() }
             val tokens = files["tokens_file"] ?: File(modelDir, "tokens.txt")
@@ -235,48 +391,58 @@ object BuiltInSubtitleEngine {
             return buildList {
                 add(runtimeExe.absolutePath)
                 if (resolvedArch != LocalAsrArch.QWEN3_ASR && tokens.isFile) {
-                    add("--tokens=${tokens.absolutePath}")
+                    add("--tokens=${argPath(tokens)}")
                 }
                 when (resolvedArch) {
                     LocalAsrArch.PARAFORMER -> {
                         val mdl = files["model_file"] ?: modelEntry
-                        add("--paraformer=${mdl.absolutePath}")
+                        add("--paraformer=${argPath(mdl)}")
                     }
                     LocalAsrArch.WHISPER -> {
                         val enc = files["encoder_file"]
                         val dec = files["decoder_file"]
                         if (enc != null && dec != null) {
-                            add("--whisper-encoder=${enc.absolutePath}")
-                            add("--whisper-decoder=${dec.absolutePath}")
+                            add("--whisper-encoder=${argPath(enc)}")
+                            add("--whisper-decoder=${argPath(dec)}")
                             if (!lang.equals("auto", ignoreCase = true)) add("--whisper-language=$lang")
                         }
                     }
+                    LocalAsrArch.NEMO_TRANSDUCER -> {
+                        files["encoder_file"]?.let { add("--encoder=${argPath(it)}") }
+                        files["decoder_file"]?.let { add("--decoder=${argPath(it)}") }
+                        files["joiner_file"]?.let { add("--joiner=${argPath(it)}") }
+                        add("--model-type=nemo_transducer")
+                        files["bpe_vocab"]?.let {
+                            add("--modeling-unit=bpe")
+                            add("--bpe-vocab=${argPath(it)}")
+                        }
+                    }
                     LocalAsrArch.MOONSHINE -> {
-                        files["prep_file"]?.let { add("--moonshine-preprocessor=${it.absolutePath}") }
-                        files["enc_file"]?.let { add("--moonshine-encoder=${it.absolutePath}") }
-                        files["uncached_file"]?.let { add("--moonshine-uncached-decoder=${it.absolutePath}") }
-                        files["cached_file"]?.let { add("--moonshine-cached-decoder=${it.absolutePath}") }
+                        files["prep_file"]?.let { add("--moonshine-preprocessor=${argPath(it)}") }
+                        files["enc_file"]?.let { add("--moonshine-encoder=${argPath(it)}") }
+                        files["uncached_file"]?.let { add("--moonshine-uncached-decoder=${argPath(it)}") }
+                        files["cached_file"]?.let { add("--moonshine-cached-decoder=${argPath(it)}") }
                     }
                     LocalAsrArch.FIRE_RED_ASR -> {
-                        files["encoder_file"]?.let { add("--fire-red-asr-encoder=${it.absolutePath}") }
-                        files["decoder_file"]?.let { add("--fire-red-asr-decoder=${it.absolutePath}") }
+                        files["encoder_file"]?.let { add("--fire-red-asr-encoder=${argPath(it)}") }
+                        files["decoder_file"]?.let { add("--fire-red-asr-decoder=${argPath(it)}") }
                     }
                     LocalAsrArch.QWEN3_ASR -> {
-                        files["conv_frontend"]?.let { add("--qwen3-asr-conv-frontend=${it.absolutePath}") }
-                        files["encoder"]?.let { add("--qwen3-asr-encoder=${it.absolutePath}") }
-                        files["decoder"]?.let { add("--qwen3-asr-decoder=${it.absolutePath}") }
-                        files["tokenizer"]?.let { add("--qwen3-asr-tokenizer=${it.absolutePath}") }
+                        files["conv_frontend"]?.let { add("--qwen3-asr-conv-frontend=${argPath(it)}") }
+                        files["encoder"]?.let { add("--qwen3-asr-encoder=${argPath(it)}") }
+                        files["decoder"]?.let { add("--qwen3-asr-decoder=${argPath(it)}") }
+                        files["tokenizer"]?.let { add("--qwen3-asr-tokenizer=${argPath(it)}") }
                     }
                     LocalAsrArch.SENSE_VOICE -> {
                         val senseOnnx = files["model_file"]
                             ?: modelDir.listFiles().orEmpty().firstOrNull { it.isFile && it.extension.equals("onnx", true) && !it.name.contains("vad") }
                             ?: modelEntry
-                        add("--sense-voice-model=${senseOnnx.absolutePath}")
+                        add("--sense-voice-model=${argPath(senseOnnx)}")
                         add("--sense-voice-use-itn=1")
                         if (!lang.equals("auto", ignoreCase = true)) add("--sense-voice-language=$lang")
                     }
                 }
-                add(wavFile.absolutePath)
+                add(argPath(wavFile))
             }
         }
 
@@ -290,11 +456,11 @@ object BuiltInSubtitleEngine {
 
         return buildList {
             add(runtimeExe.absolutePath)
-            addAll(listOf("-m", resolvedModel.absolutePath))
-            addAll(listOf("-f", wavFile.absolutePath))
+            addAll(listOf("-m", argPath(resolvedModel)))
+            addAll(listOf("-f", argPath(wavFile)))
             addAll(listOf("-l", lang))
             add("-osrt")
-            addAll(listOf("-of", outPrefix.absolutePath))
+            addAll(listOf("-of", argPath(outPrefix)))
         }
     }
 
@@ -727,12 +893,17 @@ object BuiltInSubtitleEngine {
         }
         if (cues.isNotEmpty()) return cues
 
-        // 兜底：sherpa-onnx-offline JSON 文本输出
+        // 兜底：sherpa-onnx-offline JSON 文本输出（同时过滤 FireRedASR2 的 <sil> 静音占位符与 "null" 字面值）
         val trimmedOut = stdoutText.trim()
         if (trimmedOut.contains("\"text\"")) {
             val extracted = runCatching {
                 trimmedOut.lineSequence().mapNotNull { ln ->
-                    runCatching { JSONObject(ln.trim()).optString("text", "").trim().takeIf { it.isNotBlank() } }.getOrNull()
+                    runCatching {
+                        val cleaned = SIL_TAG_REGEX.replace(JSONObject(ln.trim()).optString("text", ""), " ")
+                            .let { MULTI_SPACE_REGEX.replace(it, " ") }
+                            .trim()
+                        cleaned.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    }.getOrNull()
                 }.joinToString(" ")
             }.getOrNull()
             if (!extracted.isNullOrBlank()) {

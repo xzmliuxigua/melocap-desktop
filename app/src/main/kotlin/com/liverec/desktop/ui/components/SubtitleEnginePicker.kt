@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.SubtitleModelConfig
 import com.liverec.desktop.translate.EngineCatalog
+import com.liverec.desktop.translate.LocalAsrModelCatalog
 import com.liverec.desktop.translate.ModelPresets
 import com.liverec.desktop.translate.OpenSourceMode
 import com.liverec.desktop.translate.SubtitleKeys
@@ -357,6 +358,16 @@ internal fun SubtitleEnginePicker(
                                         },
                                     ) {
                                         Text(tr("复制启动命令"), fontSize = 12.sp)
+                                    }
+                                    DesktopSecondaryButton(
+                                        onClick = { DesktopUtils.openUrl(EngineCatalog.OLLAMA_DOWNLOAD_URL) },
+                                    ) {
+                                        Text(tr("Ollama 官网下载"), fontSize = 12.sp)
+                                    }
+                                    DesktopSecondaryButton(
+                                        onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) },
+                                    ) {
+                                        Text(tr("夸克网盘"), fontSize = 12.sp)
                                     }
                                     if (selectedOpenSpec.modelScopeUrl.isNotBlank()) {
                                         DesktopSecondaryButton(

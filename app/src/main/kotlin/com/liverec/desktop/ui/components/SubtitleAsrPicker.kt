@@ -336,8 +336,8 @@ internal fun SubtitleAsrPicker(
                         Text(
                             text = when {
                                 !catalogLoaded -> tr("正在扫描随包与本地离线运行引擎…")
-                                sherpaRt != null -> tr("sherpa-onnx 运行时已就绪，下方导入任意 01～08 双端通用模型包即可离线生成字幕。")
-                                else -> tr("网盘 01～08 仅含模型权重（与手机版通用）；电脑版需先导入 1 次 Windows 引擎包（支持直接选 .exe / 引擎目录 / .zip）。")
+                                sherpaRt != null -> tr("sherpa-onnx 运行时已就绪，下方导入任意 01～06 双端通用模型包即可离线生成字幕。")
+                                else -> tr("网盘 01～06 仅含模型权重（与手机版通用）；电脑版需先导入 1 次 Windows 引擎包（支持直接选 .exe / 引擎目录 / .zip）。")
                             },
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -382,7 +382,7 @@ internal fun SubtitleAsrPicker(
                 }
             }
 
-            SubtitleSectionLabel(tr("步骤 2 · 选择并导入离线模型（01～08 权重与手机版完全通用）"))
+            SubtitleSectionLabel(tr("步骤 2 · 选择并导入离线模型（01～06 权重与手机版完全通用）"))
 
             SubtitleTwoColumnGrid(items = localPresets) { preset, tileMod ->
                 val presetProbe = probeMap[preset.id]
@@ -509,7 +509,7 @@ internal fun SubtitleAsrPicker(
 
                 HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
 
-                SubtitleFieldHeader(label = tr("下载模型包（01～08 与手机版共用同一网盘）"))
+                SubtitleFieldHeader(label = tr("下载模型包（网盘直下或官网/国内镜像）"))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -518,15 +518,6 @@ internal fun SubtitleAsrPicker(
                         onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) },
                     ) {
                         Text(tr("夸克全量包"), fontSize = 12.sp)
-                    }
-                    DesktopSecondaryButton(
-                        onClick = {
-                            copyToClipboard(LocalAsrModelCatalog.BACKUP_BAIDU_PWD)
-                            DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_BAIDU_URL)
-                            localBanner = SubtitleBannerTone.INFO to I18nCatalog.format(language, "已复制提取码 {0} 并打开网盘", LocalAsrModelCatalog.BACKUP_BAIDU_PWD)
-                        },
-                    ) {
-                        Text(tr("百度盘(码:{0})", LocalAsrModelCatalog.BACKUP_BAIDU_PWD), fontSize = 12.sp)
                     }
                     if (selectedPreset.domesticDownloadUrl.isNotBlank()) {
                         DesktopGhostButton(
@@ -544,7 +535,7 @@ internal fun SubtitleAsrPicker(
                     }
                 }
 
-                SubtitleFieldHeader(label = tr("导入已下载的模型文件（自动识别 01～08 对应架构）"))
+                SubtitleFieldHeader(label = tr("导入已下载的模型文件（自动识别 01～06 对应架构）"))
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),

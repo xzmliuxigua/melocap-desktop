@@ -119,7 +119,7 @@ internal fun SubtitleCoreConfigHub(
         else -> asrBaseLabel
     }
     val asrSummary = if (isLocalAsr) {
-        tr("本地离线 8 套模型（与手机版通用）· VAD {0}s 切分 · 点击下载/导入", sub.vadMaxSpeechSec)
+        tr("本地离线 6 套模型（与手机版通用）· VAD {0}s 切分 · 点击下载/导入", sub.vadMaxSpeechSec)
     } else {
         val usingSharedAsrKey = remember(resolvedCloud.engine.id, keyRevision) {
             SubtitleKeys.isUsingSharedAsrKey(resolvedCloud.engine.id)

@@ -190,9 +190,10 @@ object ModelPresets {
             "hf.co/tencent/Hy-MT3-1.8B-GGUF:Q4_K_M",
             "hf.co/tencent/Hy-MT3-7B-GGUF:Q4_K_M",
         ),
-        "SAKURA" to listOf("sakura:14b", "sakura-14b-qwen2.5-v1.0", "sakura-7b-qwen2.5-v1.0"),
+        "SAKURA" to listOf("sakura:14b", "sakura:7b", "sakura-14b-qwen3-v1.5", "sakura-7b-qwen2.5-v1.0"),
+        "TRANSLATE_GEMMA" to listOf("translategemma:4b", "translategemma:12b", "translategemma:27b"),
         "SEED_X" to listOf("seed-x:7b", "seed-x-ppo-7b"),
-        "QWEN_LOCAL" to listOf("qwen2.5:7b", "qwen2.5:14b", "qwen2.5:3b"),
+        "QWEN_LOCAL" to listOf("qwen3:8b", "qwen3:4b", "qwen3:14b", "qwen2.5:7b"),
         "NLLB_200" to listOf("nllb-200", "nllb-200-distilled-600M"),
         "HUNYUAN" to listOf("hunyuan-turbo", "hunyuan-lite"),
     )
@@ -212,6 +213,8 @@ object ModelPresets {
         "QWEN" -> "ALIDASHSCOPE"
         "OPENAI_COMPAT" -> "OPENAI_CUSTOM"
         "HY-MT3", "HY_MT3", "HYMT3" -> "HY_MT3"
+        "TRANSLATE-GEMMA", "TRANSLATEGEMMA", "TRANSLATE_GEMMA" -> "TRANSLATE_GEMMA"
+        "QWEN3", "QWEN3_LOCAL", "QWEN_LOCAL" -> "QWEN_LOCAL"
         "" -> "ZHIPU"
         else -> raw.trim().uppercase()
     }
@@ -219,6 +222,8 @@ object ModelPresets {
 
 /** 统一管理翻译引擎与云端 ASR 引擎的完整信息目录（对齐移动端核心引擎配置）。 */
 object EngineCatalog {
+
+    const val OLLAMA_DOWNLOAD_URL = "https://ollama.com/download"
 
     val API_TRANSLATION_ENGINES: List<TranslationProviderSpec> = listOf(
         TranslationProviderSpec(
@@ -387,30 +392,6 @@ object EngineCatalog {
             ),
         ),
         OpenSourceTranslationSpec(
-            id = "SAKURA",
-            name = "SakuraLLM (日漫汉化)",
-            shortName = "SakuraLLM",
-            badgeText = "SK",
-            brandColorLong = 0xFFEC4899,
-            categoryBadge = "本机 / 局域网 · ACG微调",
-            developer = "Sakura 社区 (Qwen2.5 微调)",
-            highlight = "专为日语生肉 / VTuber / 轻小说字幕微调",
-            costDesc = "开源免费 · Ollama 本机或局域网直连运行",
-            suitableScenarios = "日语直播录播、VTuber 生肉、二次元词汇与称谓保持",
-            detailText = "日译中轻小说与二次元字幕微调模型。支持本机 127.0.0.1 或局域网 Ollama / llama.cpp 部署。",
-            mode = OpenSourceMode.OLLAMA_LAN,
-            defaultBaseUrl = "http://127.0.0.1:11434/v1",
-            defaultModel = "sakura:14b",
-            ollamaCommand = "ollama run hf.co/SakuraLLM/Sakura-14B-Qwen2.5-v1.0-GGUF:Q4_K_M",
-            modelScopeUrl = "https://www.modelscope.cn/models/sakura-editor/Sakura-14B-Qwen2beta-v0.9.2-GGUF",
-            hfMirrorUrl = "https://hf-mirror.com/sakura-editor/Sakura-14B-Qwen2beta-v0.9.2-GGUF",
-            guideSteps = listOf(
-                "本机启动 Ollama 默认监听 http://127.0.0.1:11434/v1；若连另一台电脑可设置 OLLAMA_HOST=0.0.0.0 并填其内网 IP",
-                "运行下方推荐命令拉取并启动模型",
-                "Key 保持留空即可，点击「保存并测试连接」验证连通性",
-            ),
-        ),
-        OpenSourceTranslationSpec(
             id = "SEED_X",
             name = "Seed-X-7B (字节开源)",
             shortName = "Seed-X-7B",
@@ -425,47 +406,81 @@ object EngineCatalog {
             mode = OpenSourceMode.OLLAMA_LAN,
             defaultBaseUrl = "http://127.0.0.1:11434/v1",
             defaultModel = "seed-x:7b",
-            ollamaCommand = "ollama run seed-x-ppo-7b",
-            modelScopeUrl = "https://www.modelscope.cn/models/ByteDance/Seed-X-7B",
-            hfMirrorUrl = "https://hf-mirror.com/ByteDance/Seed-X-7B",
+            ollamaCommand = "ollama run hf.co/mradermacher/Seed-X-Instruct-7B-GGUF:Q4_K_M",
+            modelScopeUrl = "https://www.modelscope.cn/models/bytedance-community/Seed-X-PPO-7B",
+            hfMirrorUrl = "https://hf-mirror.com/mradermacher/Seed-X-Instruct-7B-GGUF",
+        ),
+        OpenSourceTranslationSpec(
+            id = "TRANSLATE_GEMMA",
+            name = "Google TranslateGemma (55语种专译)",
+            shortName = "TranslateGemma",
+            badgeText = "TG",
+            brandColorLong = 0xFF0EA5E9,
+            categoryBadge = "本机 / 局域网 · 谷歌专用翻译",
+            developer = "Google (Gemma 3 翻译微调)",
+            highlight = "4B/12B 专精 55 语种互译 · 轻量直出",
+            costDesc = "开源免费 · 网盘一键导入或 Ollama 拉取",
+            suitableScenarios = "欧美多语种直播、英德法西日韩互译、追求地道口语表达",
+            detailText = "Google 基于 Gemma 3 专项微调的开源翻译模型（4B / 12B / 27B），覆盖 55 种主流语言；4B Q4 仅约 2.3GB，可网盘双击导入或 Ollama 一行拉取。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "translategemma:4b",
+            ollamaCommand = "ollama run translategemma:4b",
+            modelScopeUrl = "https://www.modelscope.cn/models/42ailab/TranslateGemma-4B-GGUF",
+            hfMirrorUrl = "https://hf-mirror.com/mradermacher/translategemma-4b-it-GGUF",
+            guideSteps = listOf(
+                "先安装并启动 Ollama（默认监听 http://127.0.0.1:11434/v1）",
+                "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run translategemma:4b",
+                "Key 保持留空即可，点击「保存并测试连接」验证连通性",
+            ),
+        ),
+        OpenSourceTranslationSpec(
+            id = "SAKURA",
+            name = "SakuraLLM (日漫汉化 · 7B/14B)",
+            shortName = "SakuraLLM",
+            badgeText = "SK",
+            brandColorLong = 0xFFEC4899,
+            categoryBadge = "本机 / 局域网 · ACG微调",
+            developer = "Sakura 社区 (Qwen 微调)",
+            highlight = "专为日语生肉 / VTuber 字幕微调 · 提供 7B/14B 双档",
+            costDesc = "开源免费 · 8G 显存选 sakura:7b，12G+ 选 sakura:14b",
+            suitableScenarios = "日语直播录播、VTuber 生肉、二次元词汇与称谓保持",
+            detailText = "日译中轻小说与二次元字幕微调模型。网盘提供 7B（约 4GB，适合 8G 显存）与 14B（约 7.6GB，适合 12G+ 显存）双版本，双击即可导入 Ollama。",
+            mode = OpenSourceMode.OLLAMA_LAN,
+            defaultBaseUrl = "http://127.0.0.1:11434/v1",
+            defaultModel = "sakura:14b",
+            ollamaCommand = "ollama run hf.co/SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF:IQ4_XS",
+            modelScopeUrl = "https://www.modelscope.cn/models/sakuraumi/Sakura-14B-Qwen3-v1.5-GGUF",
+            hfMirrorUrl = "https://hf-mirror.com/SakuraLLM/Sakura-14B-Qwen3-v1.5-GGUF",
+            guideSteps = listOf(
+                "本机启动 Ollama 默认监听 http://127.0.0.1:11434/v1；若连另一台电脑可设置 OLLAMA_HOST=0.0.0.0 并填其内网 IP",
+                "解压电脑版网盘包双击「一键导入Ollama.bat」（8G 显存导 7B 后上方模型切 sakura:7b，12G+ 导 14B 用 sakura:14b）",
+                "Key 保持留空即可，点击「保存并测试连接」验证连通性",
+            ),
         ),
         OpenSourceTranslationSpec(
             id = "QWEN_LOCAL",
-            name = "Qwen2.5-7B (通义开源)",
-            shortName = "Qwen2.5-7B",
-            badgeText = "QW",
+            name = "Qwen3-8B (通义千问3开源)",
+            shortName = "Qwen3-8B",
+            badgeText = "Q3",
             brandColorLong = 0xFF3B82F6,
-            categoryBadge = "本机 / 局域网 · 通用基座",
+            categoryBadge = "本机 / 局域网 · 新一代通义",
             developer = "阿里通义千问开源",
-            highlight = "通用开源旗舰 · 6G 显存可跑 · 中英表现均衡",
-            costDesc = "开源免费 · Ollama 一行命令启动",
-            suitableScenarios = "家用电脑 3060/4060 显卡本机或局域网免费批量翻录播",
-            detailText = "通义千问 2.5 开源 7B 指令模型，可通过本机或局域网 Ollama / LM Studio 免费提供兼容 API。",
+            highlight = "新一代通义 8B · 复杂术语表与长句润色能力强",
+            costDesc = "开源免费 · 6~8G 显存可跑 · 网盘直导或 Ollama 拉取",
+            suitableScenarios = "强术语约束字幕、中英日韩长句润色、家用 3060/4060 显卡批量翻录播",
+            detailText = "阿里通义千问 3 代 8B 开源模型，中英日韩理解、上下文润色与严格遵循术语表能力显著强于 Qwen2.5-7B；支持网盘一键导入或 Ollama 直接拉取。",
             mode = OpenSourceMode.OLLAMA_LAN,
             defaultBaseUrl = "http://127.0.0.1:11434/v1",
-            defaultModel = "qwen2.5:7b",
-            ollamaCommand = "ollama run qwen2.5:7b",
-            modelScopeUrl = "https://www.modelscope.cn/models/qwen/Qwen2.5-7B-Instruct/summary",
-            hfMirrorUrl = "https://hf-mirror.com/Qwen/Qwen2.5-7B-Instruct-GGUF",
-        ),
-        OpenSourceTranslationSpec(
-            id = "NLLB_200",
-            name = "Meta NLLB-200 (多语直译)",
-            shortName = "Meta NLLB",
-            badgeText = "NL",
-            brandColorLong = 0xFF10B981,
-            categoryBadge = "本机 / 局域网 · 200语种NMT",
-            developer = "Meta AI",
-            highlight = "覆盖 200 种小语种 · 非生成式直译稳定",
-            costDesc = "开源免费 · CPU 亦可桥接运行",
-            suitableScenarios = "冷门小语种直播互译、词句直译优先场景",
-            detailText = "Meta 开源多语言机器翻译模型，需通过本机或局域网 Docker 容器暴露 /v1/chat/completions 接口。",
-            mode = OpenSourceMode.OLLAMA_LAN,
-            defaultBaseUrl = "http://127.0.0.1:8000/v1",
-            defaultModel = "nllb-200",
-            ollamaCommand = "docker run -p 8000:8000 nllb-openai-bridge",
-            modelScopeUrl = "https://www.modelscope.cn/models/AI-ModelScope/nllb-200-distilled-600M",
-            hfMirrorUrl = "https://hf-mirror.com/facebook/nllb-200-distilled-600M",
+            defaultModel = "qwen3:8b",
+            ollamaCommand = "ollama run qwen3:8b",
+            modelScopeUrl = "https://www.modelscope.cn/models/Qwen/Qwen3-8B-GGUF",
+            hfMirrorUrl = "https://hf-mirror.com/Qwen/Qwen3-8B-GGUF",
+            guideSteps = listOf(
+                "先安装并启动 Ollama（默认监听 http://127.0.0.1:11434/v1）",
+                "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run qwen3:8b",
+                "Key 保持留空即可，点击「保存并测试连接」验证连通性",
+            ),
         ),
         OpenSourceTranslationSpec(
             id = "MICROSOFT",
@@ -610,20 +625,31 @@ object EngineCatalog {
         return OPEN_SOURCE_TRANSLATION_ENGINES.firstOrNull { it.id == canonical }
     }
 
-    fun isOpenSourceTranslation(rawId: String): Boolean = findOpenSourceTranslation(rawId) != null
+    private val LEGACY_OPEN_SOURCE_TRANSLATION_IDS = setOf("NLLB_200")
+
+    fun isOpenSourceTranslation(rawId: String): Boolean {
+        val canonical = ModelPresets.canonicalTranslationId(rawId)
+        return findOpenSourceTranslation(canonical) != null || canonical in LEGACY_OPEN_SOURCE_TRANSLATION_IDS
+    }
 
     fun isKeylessTranslation(rawId: String): Boolean = when (ModelPresets.canonicalTranslationId(rawId)) {
         "MICROSOFT", "GOOGLE_FREE", "NONE" -> true
         else -> false
     }
 
-    fun isKeyOptionalTranslation(rawId: String): Boolean = findOpenSourceTranslation(rawId) != null
+    fun isKeyOptionalTranslation(rawId: String): Boolean = isOpenSourceTranslation(rawId)
 
     fun translationDisplayName(rawId: String): String {
         val id = ModelPresets.canonicalTranslationId(rawId)
         findApiTranslation(id)?.let { return it.shortName }
         findOpenSourceTranslation(id)?.let { return it.shortName }
-        return if (id == "HUNYUAN") "腾讯混元 (兼容)" else id
+        return when (id) {
+            "HUNYUAN" -> "腾讯混元 (兼容)"
+            "SEED_X" -> "Seed-X-7B (兼容)"
+            "QWEN_LOCAL" -> "Qwen2.5-7B (兼容)"
+            "NLLB_200" -> "Meta NLLB (兼容)"
+            else -> id
+        }
     }
 
     fun translationBrandColor(rawId: String): Long {
@@ -637,14 +663,25 @@ object EngineCatalog {
         val id = ModelPresets.canonicalTranslationId(rawId)
         findApiTranslation(id)?.let { return it.defaultBaseUrl }
         findOpenSourceTranslation(id)?.let { return it.defaultBaseUrl }
-        return if (id == "HUNYUAN") "https://api.hunyuan.cloud.tencent.com/v1" else ""
+        return when (id) {
+            "HUNYUAN" -> "https://api.hunyuan.cloud.tencent.com/v1"
+            "SEED_X", "QWEN_LOCAL" -> "http://127.0.0.1:11434/v1"
+            "NLLB_200" -> "http://127.0.0.1:8000/v1"
+            else -> ""
+        }
     }
 
     fun defaultModelForTranslation(rawId: String): String {
         val id = ModelPresets.canonicalTranslationId(rawId)
         findApiTranslation(id)?.let { return it.defaultModel }
         findOpenSourceTranslation(id)?.let { return it.defaultModel }
-        return if (id == "HUNYUAN") "hunyuan-turbo" else "gpt-4o-mini"
+        return when (id) {
+            "HUNYUAN" -> "hunyuan-turbo"
+            "SEED_X" -> "seed-x:7b"
+            "QWEN_LOCAL" -> "qwen2.5:7b"
+            "NLLB_200" -> "nllb-200"
+            else -> "gpt-4o-mini"
+        }
     }
 
     fun supportsThinkingToggle(rawId: String): Boolean =

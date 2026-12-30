@@ -246,8 +246,12 @@ class SubtitleSettingsTest {
                     click(engScene, "开源 / 免密 (8)")
                     val openTexts = nodes(engScene).map(::text)
                     assertTrue(openTexts.any { it.contains("Hy-MT3") })
+                    assertTrue(openTexts.any { it.contains("Seed-X") })
                     assertTrue(openTexts.any { it.contains("Sakura") })
+                    assertTrue(openTexts.any { it.contains("TranslateGemma") })
+                    assertTrue(openTexts.any { it.contains("Qwen3-8B") })
                     assertTrue(openTexts.any { it.contains("微软") })
+                    assertTrue(openTexts.any { it == "Ollama 官网下载" })
                 } finally {
                     engScene.close()
                 }
@@ -277,7 +281,7 @@ class SubtitleSettingsTest {
                     mdlScene.close()
                 }
 
-                // 3. ASR Picker (Local 8 + Cloud 4 + VAD sliders)
+                // 3. ASR Picker (Local 6 + Cloud 4 + VAD sliders)
                 val asrScene = SnapshotScene(820, 960) {
                     LiveRecDesktopTheme(dark) {
                         Column(
@@ -296,7 +300,9 @@ class SubtitleSettingsTest {
                 try {
                     render(asrScene)
                     val localTexts = nodes(asrScene).map(::text)
-                    assertTrue(localTexts.any { it == "本地开源模型 (8)" })
+                    assertTrue(localTexts.any { it == "本地开源模型 (6)" })
+                    assertTrue(localTexts.any { it.contains("Parakeet v3") })
+                    assertTrue(localTexts.any { it.contains("FireRedASR2") })
                     assertTrue(localTexts.any { it.contains("离线推理引擎") })
                     assertTrue(localTexts.any { it == "最小静音停顿切分时长" })
                     assertTrue(localTexts.any { it == "单句最长强制截断上限" })

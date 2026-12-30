@@ -761,7 +761,7 @@ private fun SubtitleOverviewContent(
         // Card 1: 核心引擎与翻译入口
         SubtitleCard(tr("核心引擎与翻译")) {
             Text(
-                tr("统一配置语音识别引擎（本地离线 8 套 / 云端 4 套）、翻译大模型（商业 API / 局域网 Ollama / 免费免密通道）、VAD 切分与术语库。"),
+                tr("统一配置语音识别引擎（本地离线 6 套 / 云端 4 套）、翻译大模型（商业 API / 本机 Ollama / 免费免密通道）、VAD 切分与术语库。"),
                 color = AppleColors.LabelSecondary,
                 style = MaterialTheme.typography.bodySmall,
             )
@@ -1140,12 +1140,15 @@ private fun SubtitleQuickGuideCard(
                             } else if (hasCompatibleLocalRt) {
                                 tr("已检测到离线引擎：{0}。", state.selectedRuntime?.name ?: state.storage.availableRuntimes.firstOrNull()?.name.orEmpty())
                             } else {
-                                tr("网盘 01～08 仅含模型权重；电脑版需先导入 1 次 Windows 引擎（支持直接选 .exe、引擎目录或 .zip 压缩包）。")
+                                tr("网盘 01～06 仅含模型权重；电脑版需先导入 1 次 Windows 引擎（支持直接选 .exe、引擎目录或 .zip 压缩包）。")
                             },
                             actions = if (!hasCompatibleLocalRt) {
                                 {
                                     DesktopSecondaryButton(onClick = onImportRuntime, enabled = !busyAction) {
                                         Text(tr("导入引擎 (.exe/.zip)"), fontSize = 12.sp)
+                                    }
+                                    DesktopGhostButton(onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) }) {
+                                        Text(tr("夸克网盘"), fontSize = 12.sp)
                                     }
                                     DesktopGhostButton(onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.RUNTIME_RELEASE_URL) }) {
                                         Text(tr("GitHub 下载引擎"), fontSize = 12.sp)
@@ -1159,7 +1162,7 @@ private fun SubtitleQuickGuideCard(
                             detail = if (hasLocalModel) {
                                 tr("已导入本地模型权重，可随时前往「语音识别 (ASR)」切换其他语种模型。")
                             } else {
-                                tr("01～08 模型包与手机版完全通用，下载 .zip 后点下方按钮一键导入，软件会自动识别模型架构。")
+                                tr("01～06 模型包与手机版完全通用，下载 .zip 后点下方按钮一键导入，软件会自动识别模型架构。")
                             },
                             actions = if (!hasLocalModel) {
                                 {
@@ -1168,12 +1171,6 @@ private fun SubtitleQuickGuideCard(
                                     }
                                     DesktopGhostButton(onClick = { DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_QUARK_URL) }) {
                                         Text(tr("夸克网盘"), fontSize = 12.sp)
-                                    }
-                                    DesktopGhostButton(onClick = {
-                                        copyToClipboard(LocalAsrModelCatalog.BACKUP_BAIDU_PWD)
-                                        DesktopUtils.openUrl(LocalAsrModelCatalog.BACKUP_BAIDU_URL)
-                                    }) {
-                                        Text(tr("百度盘(码:{0})", LocalAsrModelCatalog.BACKUP_BAIDU_PWD), fontSize = 12.sp)
                                     }
                                 }
                             } else null,
