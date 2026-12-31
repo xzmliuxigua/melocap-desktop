@@ -50,11 +50,15 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -354,6 +358,7 @@ fun PlayerScreen(
     val fallbackFrameFlow = remember { MutableStateFlow<ManagedSkiaFrame?>(null) }
     val positionMillisFlow = if (isDemo) demoPositionFlow else (controller?.positionMillisFlow ?: demoPositionFlow)
     val frameFlow = if (isDemo) fallbackFrameFlow else (controller?.frame ?: fallbackFrameFlow)
+    val vsyncMediaState = rememberPlayerVsyncMediaState(frameFlow, positionMillisFlow)
 
     // ---- 本地播放偏好（不落盘，一次会话内有效）----
     var mirror by remember { mutableStateOf(PlaybackMirrorMode.NORMAL) }
@@ -1495,7 +1500,8 @@ fun PlayerScreen(
             // PlayerViewportLayout 已为控制栏预留独立空间，浮层无需再额外避让控制栏。
             val overlayExtraBottom = 0f
             PlayerVideoLayer(
-                frameFlow = frameFlow,
+                frameProvider = vsyncMediaState.frameProvider,
+                positionProvider = vsyncMediaState.positionProvider,
                 demoFrame = demoFrameBitmap,
                 positionMillisFlow = positionMillisFlow,
                 media = state.media,
@@ -1516,6 +1522,7 @@ fun PlayerScreen(
                 warmFilter = warm,
                 resizeMode = resizeMode,
                 extraBottomInsetPx = overlayExtraBottom,
+                onViewportSizeChanged = { w, h -> controller?.updateViewportSize(w, h) },
                 modifier = Modifier.fillMaxSize(),
             )
 
@@ -1790,7 +1797,7 @@ fun PlayerScreen(
                         PlayerDensityStripSlot(
                             timestamps = danmakuTimestamps,
                             totalMillis = state.durationMillis,
-                            positionMillisFlow = positionMillisFlow,
+                            positionProvider = vsyncMediaState.positionProvider,
                             onSeek = seekTo,
                             giftMarkers = giftMarkers,
                             onGiftMarkerClick = { triggerPresetGiftClip(it.clipStartMs, it.clipEndMs, it.atMillis) },
@@ -1802,7 +1809,7 @@ fun PlayerScreen(
                     }
 
                     PlayerSeekBarSlot(
-                        positionMillisFlow = positionMillisFlow,
+                        positionProvider = vsyncMediaState.positionProvider,
                         durationMillis = state.durationMillis,
                         abRepeat = state.abRepeat,
                         bookmarks = state.bookmarks,
@@ -2379,9 +2386,72 @@ internal fun PlayerViewportLayout(
     }
 }
 
+private class PlayerVsyncMediaState(
+    val frameProvider: () -> ManagedSkiaFrame?,
+    val positionProvider: () -> Long,
+)
+
+/**
+ * VSync 推转拉合批泵：将视频帧与高频进度流合并为每次 `withFrameNanos` 至多 1 次原子 Snapshot 提交，
+ * 严禁在 PlayerScreen 根部读取 `.value`，确保画面、弹幕、进度条与密度波形同相位零抖动刷新。
+ */
+@Composable
+private fun rememberPlayerVsyncMediaState(
+    frameFlow: StateFlow<ManagedSkiaFrame?>,
+    positionMillisFlow: StateFlow<Long>,
+): PlayerVsyncMediaState {
+    val vsyncFrameState = remember(frameFlow) { mutableStateOf(frameFlow.value) }
+    val vsyncPositionState = remember(positionMillisFlow) { mutableLongStateOf(positionMillisFlow.value) }
+    val dirty = remember(frameFlow, positionMillisFlow) { AtomicBoolean(false) }
+    val wake = remember(frameFlow, positionMillisFlow) { Channel<Unit>(Channel.CONFLATED) }
+
+    LaunchedEffect(frameFlow) {
+        withContext(Dispatchers.Default) {
+            frameFlow.collect {
+                dirty.set(true)
+                wake.trySend(Unit)
+            }
+        }
+    }
+    LaunchedEffect(positionMillisFlow) {
+        withContext(Dispatchers.Default) {
+            positionMillisFlow.collect {
+                dirty.set(true)
+                wake.trySend(Unit)
+            }
+        }
+    }
+    LaunchedEffect(frameFlow, positionMillisFlow) {
+        while (isActive) {
+            if (!dirty.get()) {
+                wake.receive()
+            }
+            withFrameNanos {
+                dirty.set(false)
+                val nextFrame = frameFlow.value
+                if (vsyncFrameState.value !== nextFrame) {
+                    vsyncFrameState.value = nextFrame
+                }
+                val nextPos = positionMillisFlow.value
+                if (vsyncPositionState.longValue != nextPos) {
+                    vsyncPositionState.longValue = nextPos
+                }
+            }
+        }
+    }
+
+    return remember(vsyncFrameState, vsyncPositionState) {
+        PlayerVsyncMediaState(
+            frameProvider = { vsyncFrameState.value },
+            positionProvider = { vsyncPositionState.longValue },
+        )
+    }
+}
+
 @Composable
 private fun PlayerVideoLayer(
-    frameFlow: StateFlow<ManagedSkiaFrame?>,
+    frameProvider: () -> ManagedSkiaFrame?,
+    positionProvider: () -> Long,
     positionMillisFlow: StateFlow<Long>,
     media: MediaInfo,
     danmaku: List<DanmakuItem>,
@@ -2402,14 +2472,9 @@ private fun PlayerVideoLayer(
     resizeMode: PlaybackResizeMode,
     extraBottomInsetPx: Float = 0f,
     demoFrame: ImageBitmap? = null,
+    onViewportSizeChanged: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
-    // 仅持有 State 引用、不在组合阶段解包 .value，将高频读取隔离到视频/弹幕叶子 Canvas 绘制期。
-    val frameState = frameFlow.collectAsState()
-    val positionState = positionMillisFlow.collectAsState()
-    val frameProvider = remember(frameState) { { frameState.value } }
-    val positionProvider = remember(positionState) { { positionState.value } }
-
     PlayerSurface(
         frame = demoFrame,
         media = media,
@@ -2430,6 +2495,7 @@ private fun PlayerVideoLayer(
         positionMillisProvider = positionProvider,
         giftBannersEnabled = giftBannersEnabled,
         chatShowSampleWhenEmpty = chatShowSampleWhenEmpty,
+        onViewportSizeChanged = onViewportSizeChanged,
         modifier = modifier,
     )
     if ((danmakuEnabled && superChatEnabled && danmakuStyle.showSuperChat && danmaku.isNotEmpty()) ||
@@ -2670,21 +2736,19 @@ private fun PlayerSubtitleLayer(
 private fun PlayerDensityStripSlot(
     timestamps: List<Long>,
     totalMillis: Long,
-    positionMillisFlow: StateFlow<Long>,
+    positionProvider: () -> Long,
     onSeek: (Long) -> Unit,
     giftMarkers: List<GiftHighlightMarker>,
     onGiftMarkerClick: (GiftHighlightMarker) -> Unit,
     onGiftMarkerClip: (GiftHighlightMarker) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val positionState = positionMillisFlow.collectAsState()
-    val playheadProvider = remember(positionState) { { positionState.value } }
     DanmakuDensityStrip(
         timestamps = timestamps,
         totalMillis = totalMillis,
         height = 40.dp,
         playheadMillis = null,
-        playheadMillisProvider = playheadProvider,
+        playheadMillisProvider = positionProvider,
         onSeek = onSeek,
         onDarkSurface = true,
         viewportStartFraction = 0f,
@@ -2698,7 +2762,7 @@ private fun PlayerDensityStripSlot(
 
 @Composable
 private fun PlayerSeekBarSlot(
-    positionMillisFlow: StateFlow<Long>,
+    positionProvider: () -> Long,
     durationMillis: Long,
     abRepeat: com.liverec.desktop.player.PlaybackAbRepeat,
     bookmarks: List<com.liverec.desktop.player.PlaybackBookmark>,
@@ -2707,8 +2771,6 @@ private fun PlayerSeekBarSlot(
     onGiftMarkerClick: (GiftHighlightMarker) -> Unit,
     onGiftMarkerClip: (GiftHighlightMarker) -> Unit,
 ) {
-    val positionState = positionMillisFlow.collectAsState()
-    val positionProvider = remember(positionState) { { positionState.value } }
     PlayerSeekBar(
         positionMillis = 0L,
         durationMillis = durationMillis,

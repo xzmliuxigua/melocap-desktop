@@ -56,6 +56,9 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
+import com.liverec.desktop.player.ManagedSkiaFrame
+import com.liverec.desktop.player.drawManagedSkiaFrame
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.PointerType
@@ -208,9 +211,11 @@ internal fun computePreviewDanmakuMetrics(
  * 传入 [playheadMsProvider] 时将高频播放进度读取收敛到进度条、时间码、字幕与弹幕层内部，
  * 避免 30fps 播放期间触发整个工作台重组。
  */
+internal val EmptyPreviewImageFlow: StateFlow<ImageBitmap?> = MutableStateFlow(null)
+
 @Composable
 fun PreviewPanel(
-    frameFlow: StateFlow<ImageBitmap?>,
+    frameFlow: StateFlow<ImageBitmap?> = EmptyPreviewImageFlow,
     playing: Boolean,
     label: String,
     playheadMs: Long = 0L,
@@ -220,6 +225,7 @@ fun PreviewPanel(
     onSeek: (Long) -> Unit = {},
     onSeekFinished: () -> Unit = {},
     modifier: Modifier = Modifier,
+    skiaFrameFlow: StateFlow<ManagedSkiaFrame?>? = null,
     subtitleCues: List<com.liverec.desktop.translate.SubtitleCue> = emptyList(),
     subtitleStyle: com.liverec.desktop.data.SubtitleStyleConfig = com.liverec.desktop.data.SubtitleStyleConfig(),
     subtitleAdjusting: Boolean = false,
@@ -276,8 +282,10 @@ fun PreviewPanel(
         modifier = modifier,
     ) {
         val frameState = frameFlow.collectAsState()
+        val skiaFrameState = skiaFrameFlow?.collectAsState()
         PreviewVideoViewport(
             frameState = frameState,
+            skiaFrameState = skiaFrameState,
             hasContent = hasContent,
             subtitleCues = subtitleCues,
             playheadMsProvider = readPlayhead,
@@ -440,18 +448,20 @@ private fun PreviewVideoViewport(
     onSuperChatAdjustReset: (() -> Unit)? = null,
     onSuperChatAdjustDone: (() -> Unit)? = null,
     onTogglePlay: (() -> Unit)? = null,
+    skiaFrameState: State<ManagedSkiaFrame?>? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
-    val contentSize by remember(frameState, canvasWidth, canvasHeight) {
+    val contentSize by remember(frameState, skiaFrameState, canvasWidth, canvasHeight) {
         derivedStateOf {
+            val sf = skiaFrameState?.value
             val f = frameState.value
-            val w = f?.width?.takeIf { it > 0 } ?: canvasWidth
-            val h = f?.height?.takeIf { it > 0 } ?: canvasHeight
+            val w = sf?.width?.takeIf { it > 0 } ?: f?.width?.takeIf { it > 0 } ?: canvasWidth
+            val h = sf?.height?.takeIf { it > 0 } ?: f?.height?.takeIf { it > 0 } ?: canvasHeight
             IntSize(w, h)
         }
     }
-    val hasFrame by remember(frameState) {
-        derivedStateOf { frameState.value != null }
+    val hasFrame by remember(frameState, skiaFrameState) {
+        derivedStateOf { skiaFrameState?.value != null || frameState.value != null }
     }
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
@@ -476,6 +486,15 @@ private fun PreviewVideoViewport(
     ) {
         when {
             hasFrame -> Canvas(modifier = Modifier.fillMaxSize()) {
+                val sf = skiaFrameState?.value
+                if (sf != null) {
+                    if (sf.width <= 0 || sf.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
+                    val rect = computePreviewVideoContentRect(size.width, size.height, sf.width, sf.height)
+                    clipRect(0f, 0f, size.width, size.height) {
+                        drawManagedSkiaFrame(sf, rect.left, rect.top, rect.width, rect.height)
+                    }
+                    return@Canvas
+                }
                 val bmp = frameState.value ?: return@Canvas
                 if (bmp.width <= 0 || bmp.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
                 val rect = computePreviewVideoContentRect(size.width, size.height, bmp.width, bmp.height)
@@ -486,7 +505,7 @@ private fun PreviewVideoViewport(
                         rect.width.roundToInt().coerceAtLeast(1),
                         rect.height.roundToInt().coerceAtLeast(1),
                     ),
-                    filterQuality = FilterQuality.Medium,
+                    filterQuality = FilterQuality.Low,
                 )
             }
             hasContent -> Text(

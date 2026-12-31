@@ -20,8 +20,13 @@ internal interface LibMpvApi : Library {
     fun mpv_initialize(ctx: Pointer): Int
     fun mpv_terminate_destroy(ctx: Pointer)
     fun mpv_set_option_string(ctx: Pointer, name: String, data: String): Int
+    fun mpv_set_property(ctx: Pointer, name: String, format: Int, data: Pointer): Int
+    fun mpv_set_property_async(ctx: Pointer, replyUserdata: Long, name: String, format: Int, data: Pointer): Int
     fun mpv_set_property_string(ctx: Pointer, name: String, data: String): Int
+    fun mpv_get_property(ctx: Pointer, name: String, format: Int, data: Pointer): Int
     fun mpv_get_property_string(ctx: Pointer, name: String): Pointer?
+    fun mpv_observe_property(ctx: Pointer, replyUserdata: Long, name: String, format: Int): Int
+    fun mpv_unobserve_property(ctx: Pointer, registeredReplyUserdata: Long): Int
     fun mpv_free(data: Pointer)
     fun mpv_command(ctx: Pointer, args: Array<String?>): Int
     fun mpv_command_async(ctx: Pointer, replyUserdata: Long, args: Array<String?>): Int
@@ -53,13 +58,36 @@ internal interface LibMpvApi : Library {
         @JvmField var reply_userdata: Long = 0L
         @JvmField var data: Pointer? = null
     }
+
+    @Structure.FieldOrder("name", "format", "data")
+    class MpvEventProperty : Structure {
+        @JvmField var name: Pointer? = null
+        @JvmField var format: Int = 0
+        @JvmField var data: Pointer? = null
+
+        constructor() : super()
+        constructor(peer: Pointer?) : super(peer) {
+            read()
+        }
+    }
 }
 
 internal object LibMpvConst {
+    const val MPV_FORMAT_NONE = 0
+    const val MPV_FORMAT_STRING = 1
+    const val MPV_FORMAT_FLAG = 3
+    const val MPV_FORMAT_INT64 = 4
+    const val MPV_FORMAT_DOUBLE = 5
+
     const val MPV_EVENT_NONE = 0
     const val MPV_EVENT_SHUTDOWN = 1
+    const val MPV_EVENT_COMMAND_REPLY = 5
+    const val MPV_EVENT_START_FILE = 6
     const val MPV_EVENT_END_FILE = 7
     const val MPV_EVENT_FILE_LOADED = 8
+    const val MPV_EVENT_SEEK = 20
+    const val MPV_EVENT_PLAYBACK_RESTART = 21
+    const val MPV_EVENT_PROPERTY_CHANGE = 22
 
     const val MPV_END_FILE_REASON_EOF = 0
     const val MPV_END_FILE_REASON_STOP = 2

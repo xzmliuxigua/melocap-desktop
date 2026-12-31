@@ -19,6 +19,9 @@ import org.jetbrains.skia.SamplingMode
 import org.jetbrains.skia.Surface
 import java.awt.image.BufferedImage
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import javax.swing.SwingUtilities
+import org.jetbrains.skia.Shader
 
 /** 视频色域矩阵（默认 BT.709 有限范围，适配 720p/1080p/2K 主流直播与录播流）。 */
 enum class VideoColorSpace(internal val uniformId: Int) {
@@ -55,6 +58,9 @@ class ManagedSkiaFrame private constructor(
 
     private val refCount = AtomicInteger(1)
 
+    /** 帧级不可变 NV12 组合着色器缓存：同一帧被多次重绘（高刷屏/暂停悬停/弹幕重绘）时零 JNI 重建。 */
+    private val cachedNv12Shader = AtomicReference<Shader?>(null)
+
     val isNv12: Boolean get() = yPlaneImage != null && uvPlaneImage != null
 
     /** 兼容历史 BGRA 读取方；NV12 帧请使用 [drawToSkiaCanvas] 或 [toAwtImageOrNull]。 */
@@ -81,6 +87,7 @@ class ManagedSkiaFrame private constructor(
             val next = current - 1
             if (refCount.compareAndSet(current, next)) {
                 if (next == 0) {
+                    runCatching { cachedNv12Shader.getAndSet(null)?.close() }
                     runCatching { bgraImage?.close() }
                     runCatching { yPlaneImage?.close() }
                     runCatching { uvPlaneImage?.close() }
@@ -131,6 +138,7 @@ class ManagedSkiaFrame private constructor(
                     canvas = canvas,
                     yImg = yImg,
                     uvImg = uvImg,
+                    shaderCache = cachedNv12Shader,
                     srcW = width.toFloat(),
                     srcH = height.toFloat(),
                     dstLeft = dstLeft,
@@ -211,6 +219,9 @@ half4 main(vec2 coord) {
             runCatching { RuntimeEffect.makeForShader(NV12_SKSL) }.getOrNull()
         }
 
+        /** 仅限 Swing EDT 渲染线程复用的临时画笔；每次绘制后必须清空 shader，避免滞留上一帧原生像素内存。 */
+        private val edtNv12Paint: Paint by lazy { Paint() }
+
         /** 检查当前 Skiko/Skia 环境是否完整支持 NV12 GPU 着色器直绘。 */
         fun isNv12Supported(): Boolean = nv12EffectResult != null
 
@@ -270,21 +281,16 @@ half4 main(vec2 coord) {
             )
         }
 
-        private fun drawNv12Planes(
-            canvas: SkiaCanvas,
+        private fun getOrCreateNv12Shader(
             yImg: SkiaImage,
             uvImg: SkiaImage,
-            srcW: Float,
-            srcH: Float,
-            dstLeft: Float,
-            dstTop: Float,
-            dstWidth: Float,
-            dstHeight: Float,
             colorSpace: VideoColorSpace,
-        ): Boolean {
-            val effect = nv12EffectResult ?: return false
+            shaderCache: AtomicReference<Shader?>,
+        ): Shader? {
+            shaderCache.get()?.let { return it }
+            val effect = nv12EffectResult ?: return null
             val yShader = yImg.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR, null)
-            try {
+            val built = try {
                 val uvShader = uvImg.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR, null)
                 try {
                     val builder = RuntimeShaderBuilder(effect)
@@ -292,23 +298,7 @@ half4 main(vec2 coord) {
                         builder.child("yTex", yShader)
                         builder.child("uvTex", uvShader)
                         builder.uniform("colorSpace", colorSpace.uniformId)
-                        val combinedShader = builder.makeShader(null)
-                        try {
-                            Paint().use { paint ->
-                                paint.shader = combinedShader
-                                val saved = canvas.save()
-                                try {
-                                    canvas.translate(dstLeft, dstTop)
-                                    canvas.scale(dstWidth / srcW, dstHeight / srcH)
-                                    canvas.drawRect(SkiaRect.makeWH(srcW, srcH), paint)
-                                } finally {
-                                    canvas.restoreToCount(saved)
-                                }
-                            }
-                            return true
-                        } finally {
-                            combinedShader.close()
-                        }
+                        builder.makeShader(null)
                     } finally {
                         builder.close()
                     }
@@ -318,6 +308,46 @@ half4 main(vec2 coord) {
             } finally {
                 yShader.close()
             }
+            if (shaderCache.compareAndSet(null, built)) {
+                return built
+            }
+            // 并发首次绘制时复用赢家缓存，并立即释放多建的一份着色器。
+            runCatching { built.close() }
+            return shaderCache.get()
+        }
+
+        private fun drawNv12Planes(
+            canvas: SkiaCanvas,
+            yImg: SkiaImage,
+            uvImg: SkiaImage,
+            shaderCache: AtomicReference<Shader?>,
+            srcW: Float,
+            srcH: Float,
+            dstLeft: Float,
+            dstTop: Float,
+            dstWidth: Float,
+            dstHeight: Float,
+            colorSpace: VideoColorSpace,
+        ): Boolean {
+            val combinedShader = getOrCreateNv12Shader(yImg, uvImg, colorSpace, shaderCache) ?: return false
+            val drawWithPaint: (Paint) -> Unit = { paint ->
+                paint.shader = combinedShader
+                val saved = canvas.save()
+                try {
+                    canvas.translate(dstLeft, dstTop)
+                    canvas.scale(dstWidth / srcW, dstHeight / srcH)
+                    canvas.drawRect(SkiaRect.makeWH(srcW, srcH), paint)
+                } finally {
+                    canvas.restoreToCount(saved)
+                    paint.shader = null
+                }
+            }
+            if (SwingUtilities.isEventDispatchThread()) {
+                drawWithPaint(edtNv12Paint)
+            } else {
+                Paint().use(drawWithPaint)
+            }
+            return true
         }
     }
 }

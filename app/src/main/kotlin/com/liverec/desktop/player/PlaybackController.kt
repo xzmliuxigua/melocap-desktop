@@ -117,6 +117,13 @@ class PlaybackController private constructor(
 
     private var source: FfmpegVideoSource? = null
     @Volatile private var audio: AudioOutput? = null
+    @Volatile private var mpvEngine: LibMpvPlaybackEngine? = null
+    @Volatile private var mpvLoadSeq: Long = 0L
+    @Volatile private var mpvReadyToken: Long = -1L
+    @Volatile private var mpvLoading: Boolean = false
+    @Volatile private var mpvFallbackToFfmpeg: Boolean = false
+    @Volatile private var mpvViewportWidthPx: Int = 0
+    @Volatile private var mpvViewportHeightPx: Int = 0
     private var openJob: Job? = null
     private var playJob: Job? = null
     private val commandMutex = Mutex()
@@ -273,6 +280,16 @@ class PlaybackController private constructor(
             AppLog.i(TAG, "开始打开播放列表：${inputs.size} 项，首项=$firstName")
             val seq = ++commandSeq
             generation++
+            mpvLoadSeq++
+            mpvReadyToken = -1L
+            mpvLoading = false
+            mpvFallbackToFfmpeg = false
+            val staleMpv = mpvEngine
+            mpvEngine = null
+            staleMpv?.let { eng ->
+                eng.setPaused(true)
+                submitCleanupTask { runCatching { eng.close() } }
+            }
             paused = true
             playRequestedSinceOpen = false
             pendingSeekMillis = if (initialMarker == null && remoteInput?.isLive != true) startAtMillis.coerceAtLeast(0L) else 0L
@@ -392,6 +409,14 @@ class PlaybackController private constructor(
         }
     }
 
+    /** 上报播放器视口物理像素尺寸，供进程内 libmpv 按窗口自适应调整输出分辨率。 */
+    fun updateViewportSize(widthPx: Int, heightPx: Int) {
+        if (widthPx <= 0 || heightPx <= 0) return
+        mpvViewportWidthPx = widthPx
+        mpvViewportHeightPx = heightPx
+        mpvEngine?.updateViewportSize(widthPx, heightPx)
+    }
+
     fun play() {
         synchronized(pendingLock) {
             if (closed) return
@@ -400,6 +425,28 @@ class PlaybackController private constructor(
             playRequestedSinceOpen = true
             paused = false
             if (s.phase == PlaybackPhase.PREPARING) return
+            val activeMpv = mpvEngine
+            if (activeMpv != null && remoteInput == null && !mpvFallbackToFfmpeg && !mpvLoading && mpvReadyToken == mpvLoadSeq) {
+                if (s.phase == PlaybackPhase.ENDED) {
+                    if (playableFiles.size <= 1) {
+                        streamStartGlobalMillis = 0L
+                        segmentOffsetMillis = 0L
+                        resetClockAt(0L, keepPaused = false)
+                        _positionMillisFlow.value = 0L
+                        lastStateSyncNanos = System.nanoTime()
+                        _state.update { it.copy(phase = PlaybackPhase.PLAYING, positionMillis = 0L) }
+                        activeMpv.seekLocal(0L)
+                        activeMpv.setPaused(false)
+                    } else {
+                        schedulePrepareLocked(resolveSegment(0L), 0L, 0L)
+                    }
+                    return
+                }
+                resumeClock()
+                _state.update { it.copy(phase = PlaybackPhase.PLAYING) }
+                activeMpv.setPaused(false)
+                return
+            }
             if (s.phase == PlaybackPhase.ENDED) {
                 schedulePrepareLocked(resolveSegment(0L), 0L, 0L)
                 return
@@ -429,6 +476,19 @@ class PlaybackController private constructor(
             pauseClock()
             audioProbePos = -1L
             audioProbeNanos = 0L
+            val activeMpv = mpvEngine
+            if (activeMpv != null && remoteInput == null && !mpvFallbackToFfmpeg && !mpvLoading && mpvReadyToken == mpvLoadSeq) {
+                activeMpv.setPaused(true)
+                val pos = cappedPosition(
+                    segmentStarts.getOrElse(segmentIndex) { 0L } + activeMpv.currentLocalMillis(),
+                    _state.value.durationMillis,
+                )
+                resetClockAt(pos, keepPaused = true)
+                _positionMillisFlow.value = pos
+                lastStateSyncNanos = System.nanoTime()
+                _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = pos) }
+                return
+            }
             val current = currentPositionMillis()
             val pos = if (remoteInput == null) current else cappedPosition(current, _state.value.durationMillis)
             if (remoteInput != null) {
@@ -472,6 +532,31 @@ class PlaybackController private constructor(
             val target = globalMillis.coerceIn(0L, s.durationMillis)
             val idx = resolveSegment(target)
             val local = (target - segmentStarts[idx]).coerceAtLeast(0L)
+            val activeMpv = mpvEngine
+            if (activeMpv != null &&
+                remoteInput == null &&
+                !mpvFallbackToFfmpeg &&
+                !mpvLoading &&
+                mpvReadyToken == mpvLoadSeq &&
+                idx == segmentIndex &&
+                s.phase != PlaybackPhase.PREPARING &&
+                s.phase != PlaybackPhase.IDLE
+            ) {
+                // 同段零重启毫秒级 seek，不再销毁/重建子进程。
+                streamStartGlobalMillis = target
+                segmentOffsetMillis = local
+                resetClockAt(target, keepPaused = paused)
+                _positionMillisFlow.value = target
+                lastStateSyncNanos = System.nanoTime()
+                val nextPhase = if (s.phase == PlaybackPhase.ENDED) {
+                    if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
+                } else {
+                    s.phase
+                }
+                _state.update { it.copy(positionMillis = target, segmentIndex = idx, phase = nextPhase) }
+                activeMpv.seekLocal(local, exact = true)
+                return
+            }
             AppLog.i(TAG, "seek → ${formatPlayerClock(target)}（第 ${idx + 1} 段内 ${local}ms）")
             schedulePrepareLocked(idx, local, target)
         }
@@ -517,6 +602,12 @@ class PlaybackController private constructor(
         }
         _state.update { it.copy(speed = safe) }
 
+        val activeMpv = mpvEngine
+        if (activeMpv != null && remoteInput == null && !mpvFallbackToFfmpeg && !mpvLoading && mpvReadyToken == mpvLoadSeq) {
+            activeMpv.setSpeed(safe)
+            return
+        }
+
         val speedSeq = ++audioSpeedSeq
         val expectedGen = generation
         scope.launch {
@@ -541,12 +632,14 @@ class PlaybackController private constructor(
     fun setVolume(v: Float) {
         val safe = v.coerceIn(0f, 1f)
         audio?.setVolume(if (_state.value.muted) 0f else safe)
+        mpvEngine?.setVolume(safe)
         _state.update { it.copy(volume = safe) }
     }
 
     fun toggleMute() {
         val next = !_state.value.muted
         audio?.setVolume(if (next) 0f else _state.value.volume)
+        mpvEngine?.setMuted(next)
         _state.update { it.copy(muted = next) }
     }
 
@@ -816,6 +909,9 @@ class PlaybackController private constructor(
                 openJob?.cancel()
                 openJob = null
                 val detached = detachPlaybackLocked()
+                val detachedMpv = mpvEngine
+                mpvEngine = null
+                mpvLoadSeq++
                 val detachedProbe = probeProcess.detachActiveAndClose()
                 _frame.value = null
                 val framesToRelease = if (pendingClose.isEmpty()) {
@@ -831,6 +927,9 @@ class PlaybackController private constructor(
                     }
                 }
                 submitted += enqueueDetachedCleanup(detached)
+                detachedMpv?.let { eng ->
+                    submitted += submitCleanupTask { runCatching { eng.close() } }
+                }
                 if (framesToRelease.isNotEmpty()) {
                     submitted += submitCleanupTask {
                         framesToRelease.forEach { f -> f.release() }
@@ -964,6 +1063,11 @@ class PlaybackController private constructor(
     private fun detachPlaybackLocked(): DetachedPlayback {
         playJob?.cancel()
         playJob = null
+        // 切段或停止准备期间立即失效旧 libmpv token 并暂停，防止旧段进度/EOF 串台到新段
+        mpvLoadSeq++
+        mpvReadyToken = -1L
+        mpvLoading = false
+        mpvEngine?.setPaused(true)
         val src = source
         source = null
         val aud = audio
@@ -1024,6 +1128,9 @@ class PlaybackController private constructor(
             if (closed || expectedSeq != commandSeq) return
             previousTasks = enqueueDetachedCleanup(detachPlaybackLocked())
             if (!hasVideo && !info.hasAudio) {
+                val staleMpv = mpvEngine
+                mpvEngine = null
+                staleMpv?.let { eng -> submitCleanupTask { runCatching { eng.close() } } }
                 AppLog.w(TAG, "分段缺少可播放音视频流：${input.playbackName}")
                 _state.update {
                     it.copy(phase = PlaybackPhase.FAILED, error = "无法解码媒体流：${input.playbackName}")
@@ -1044,7 +1151,21 @@ class PlaybackController private constructor(
                 publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.ENDED)
                 return
             }
+        }
 
+        // 先回收上一段 FFmpeg 资源，避免与 libmpv 或新 FFmpeg 管道争抢声卡。
+        awaitCleanupFutures(previousTasks, abortOnInterrupt = false)
+        if (closed || expectedSeq != commandSeq) return
+
+        if (input is MediaInput.LocalFile && !mpvFallbackToFfmpeg) {
+            if (tryPrepareWithLibMpvLocked(input, info, hasVideo, index, localMillis, expectedSeq)) {
+                return
+            }
+            if (closed || expectedSeq != commandSeq) return
+        }
+
+        synchronized(pendingLock) {
+            if (closed || expectedSeq != commandSeq) return
             videoSource = if (hasVideo) {
                 FfmpegVideoSource(
                     ffmpegPath = ffmpegPath,
@@ -1062,10 +1183,6 @@ class PlaybackController private constructor(
             source = videoSource
             audio = output
         }
-
-        // 先回收上一段/上一次 seek 的解码进程与声卡，再启动新管道，避免双音轨争抢声卡且不持有 pendingLock。
-        awaitCleanupFutures(previousTasks, abortOnInterrupt = false)
-        if (closed || expectedSeq != commandSeq) return
 
         val sharedFlvPlan = if (input is MediaInput.LocalFile && !input.isLive) {
             FlvFastSeeker.locate(input.file, localMillis, requireVideoKeyframe = hasVideo)
@@ -1521,7 +1638,266 @@ class PlaybackController private constructor(
      * 有声卡且声卡真的在走，就以声卡为准——它不会被 GC 卡住，也不会因为
      * 界面卡顿而跳；否则退回 `nanoTime`，并扣掉暂停期间流逝的时间。
      */
+    private fun publishManagedFrame(candidate: ManagedSkiaFrame, expectedMpvToken: Long? = null) {
+        var staleFrame: ManagedSkiaFrame? = null
+        var evictedFrame: ManagedSkiaFrame? = null
+        synchronized(pendingLock) {
+            if (closed || (expectedMpvToken != null && expectedMpvToken != mpvLoadSeq)) {
+                staleFrame = candidate
+            } else {
+                if (pendingClose.size >= 3) {
+                    evictedFrame = pendingClose.removeFirst()
+                }
+                pendingClose.addLast(candidate)
+                _frame.value = candidate
+            }
+        }
+        staleFrame?.release()
+        evictedFrame?.release()
+    }
+
+    /** 尝试用进程内 `libmpv` 引擎加载本地分段；不可用或失败时自动回退 FFmpeg。 */
+    private fun tryPrepareWithLibMpvLocked(
+        input: MediaInput.LocalFile,
+        info: MediaInfo,
+        hasVideo: Boolean,
+        index: Int,
+        localMillis: Long,
+        expectedSeq: Int,
+    ): Boolean {
+        val api = LibMpvRuntime.loadOrNull(ffmpegPath) ?: return false
+        var engine = mpvEngine
+        if (engine != null && engine.videoEnabled != hasVideo) {
+            val oldEngine = engine
+            synchronized(pendingLock) {
+                if (mpvEngine === oldEngine) mpvEngine = null
+            }
+            val closeTask = submitCleanupTask { runCatching { oldEngine.close() } }
+            awaitCleanupFutures(listOf(closeTask), abortOnInterrupt = false)
+            if (closed || expectedSeq != commandSeq) return false
+            engine = null
+        }
+        if (engine == null) {
+            val created = LibMpvPlaybackEngine(
+                api = api,
+                videoEnabled = hasVideo,
+                onFrame = { token, frame -> publishManagedFrame(frame, token) },
+                onTimePos = ::onMpvTimePos,
+                onEof = ::onMpvEof,
+                onError = ::onMpvError,
+            )
+            if (!created.initialize()) {
+                mpvFallbackToFfmpeg = true
+                return false
+            }
+            if (mpvViewportWidthPx > 0 && mpvViewportHeightPx > 0) {
+                created.updateViewportSize(mpvViewportWidthPx, mpvViewportHeightPx)
+            }
+            val registered = synchronized(pendingLock) {
+                if (closed || expectedSeq != commandSeq) {
+                    false
+                } else {
+                    mpvEngine = created
+                    true
+                }
+            }
+            if (!registered) {
+                submitCleanupTask { runCatching { created.close() } }
+                return false
+            }
+            engine = created
+        }
+
+        val token: Long
+        val startPausedSnap: Boolean
+        val speedSnap: Float
+        val volumeSnap: Float
+        val mutedSnap: Boolean
+        synchronized(pendingLock) {
+            if (closed || expectedSeq != commandSeq) return false
+            token = ++mpvLoadSeq
+            mpvReadyToken = -1L
+            mpvLoading = true
+            startPausedSnap = paused
+            speedSnap = speed
+            val s = _state.value
+            volumeSnap = s.volume
+            mutedSnap = s.muted
+        }
+        val loaded = engine.loadFile(
+            file = input.file,
+            startMillis = localMillis,
+            startPaused = startPausedSnap,
+            speed = speedSnap,
+            volume = volumeSnap,
+            muted = mutedSnap,
+            videoWidth = info.width,
+            videoHeight = info.height,
+            fps = info.fps,
+            loadToken = token,
+        )
+        if (!loaded) {
+            if (closed || expectedSeq != commandSeq) return false
+            AppLog.w(TAG, "libmpv 无法加载 ${input.playbackName}，本会话自动回退 FFmpeg 管线")
+            val staleEngine = synchronized(pendingLock) {
+                mpvFallbackToFfmpeg = true
+                mpvLoadSeq++
+                mpvReadyToken = -1L
+                mpvLoading = false
+                mpvEngine.also { mpvEngine = null }
+            }
+            staleEngine?.let { eng -> submitCleanupTask { runCatching { eng.close() } } }
+            return false
+        }
+
+        synchronized(pendingLock) {
+            if (closed || expectedSeq != commandSeq || token != mpvLoadSeq) return false
+            mpvLoading = false
+            mpvReadyToken = token
+            // 若加载阻塞期间用户改过播放/倍速/音量/静音，立即补同步到 libmpv 避免状态脱节
+            val latestState = _state.value
+            if (paused != startPausedSnap) engine.setPaused(paused)
+            if (speed != speedSnap) engine.setSpeed(speed)
+            if (latestState.volume != volumeSnap) engine.setVolume(latestState.volume)
+            if (latestState.muted != mutedSnap) engine.setMuted(latestState.muted)
+            resetClock(keepPaused = paused)
+            _positionMillisFlow.value = streamStartGlobalMillis
+            lastStateSyncNanos = System.nanoTime()
+            val targetPhase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
+            publishPreparedState(info, index, hasVideo, targetPhase)
+        }
+        return true
+    }
+
+    private fun onMpvTimePos(token: Long, localMillis: Long) {
+        val abTarget: Long?
+        synchronized(pendingLock) {
+            val phase = _state.value.phase
+            if (closed ||
+                mpvFallbackToFfmpeg ||
+                mpvLoading ||
+                paused ||
+                token != mpvLoadSeq ||
+                token != mpvReadyToken ||
+                mpvEngine == null ||
+                phase == PlaybackPhase.PREPARING ||
+                phase == PlaybackPhase.ENDED
+            ) {
+                return
+            }
+            val global = segmentStarts.getOrElse(segmentIndex) { 0L } + localMillis
+            _positionMillisFlow.value = global
+            val nowNanos = System.nanoTime()
+            if (nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS) {
+                lastStateSyncNanos = nowNanos
+                _state.update { it.copy(positionMillis = global) }
+            }
+            abTarget = if (_state.value.abRepeat.isActive && _state.value.canSeek) {
+                checkAbRepeatLoopTarget(global, _state.value.abRepeat)
+            } else {
+                null
+            }
+        }
+        abTarget?.let(::seekTo)
+    }
+
+    private fun onMpvEof(token: Long) {
+        val activeMpv: LibMpvPlaybackEngine
+        val repeat: PlaybackRepeatMode
+        val curIndex: Int
+        synchronized(pendingLock) {
+            if (closed || mpvFallbackToFfmpeg || mpvLoading || token != mpvLoadSeq || token != mpvReadyToken || paused) {
+                return
+            }
+            activeMpv = mpvEngine ?: return
+            repeat = _state.value.repeatMode
+            curIndex = segmentIndex
+        }
+        val hasNext = curIndex < playableFiles.lastIndex
+        when {
+            repeat == PlaybackRepeatMode.ONE && playableFiles.size <= 1 -> {
+                synchronized(pendingLock) {
+                    if (closed || token != mpvLoadSeq || paused) return
+                    streamStartGlobalMillis = 0L
+                    segmentOffsetMillis = 0L
+                    resetClockAt(0L, keepPaused = false)
+                    _positionMillisFlow.value = 0L
+                    lastStateSyncNanos = System.nanoTime()
+                    _state.update { it.copy(positionMillis = 0L, phase = PlaybackPhase.PLAYING) }
+                }
+                activeMpv.seekLocal(0L, exact = true)
+                activeMpv.setPaused(false)
+            }
+
+            repeat == PlaybackRepeatMode.ONE -> {
+                synchronized(pendingLock) {
+                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                    paused = false
+                    schedulePrepareLocked(curIndex, 0L, segmentStarts.getOrElse(curIndex) { 0L })
+                }
+            }
+
+            hasNext -> {
+                val next = curIndex + 1
+                synchronized(pendingLock) {
+                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                    schedulePrepareLocked(next, 0L, segmentStarts.getOrElse(next) { 0L })
+                }
+            }
+
+            repeat == PlaybackRepeatMode.ALL -> {
+                synchronized(pendingLock) {
+                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                    paused = false
+                    schedulePrepareLocked(0, 0L, 0L)
+                }
+            }
+
+            else -> {
+                synchronized(pendingLock) {
+                    if (closed || token != mpvLoadSeq || paused) return
+                    paused = true
+                    val endPos = _state.value.durationMillis
+                    resetClockAt(endPos, keepPaused = true)
+                    _positionMillisFlow.value = endPos
+                    lastStateSyncNanos = System.nanoTime()
+                    _state.update { it.copy(phase = PlaybackPhase.ENDED, positionMillis = endPos) }
+                }
+                activeMpv.setPaused(true)
+            }
+        }
+    }
+
+    private fun onMpvError(token: Long, message: String) {
+        val currentIdx: Int
+        val currentLocal: Long
+        val seq: Int
+        synchronized(pendingLock) {
+            if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq) return
+            AppLog.w(TAG, "libmpv 播放中出错（$message），自动回退 FFmpeg 继续播放")
+            mpvFallbackToFfmpeg = true
+            mpvLoadSeq++
+            mpvReadyToken = -1L
+            mpvLoading = false
+            generation++
+            val stale = mpvEngine
+            mpvEngine = null
+            stale?.let { eng -> submitCleanupTask { runCatching { eng.close() } } }
+            currentIdx = segmentIndex
+            currentLocal = (_positionMillisFlow.value - segmentStarts.getOrElse(segmentIndex) { 0L }).coerceAtLeast(0L)
+            seq = ++commandSeq
+        }
+        openJob?.cancel()
+        openJob = launchGuardedCommand(seq, playableFiles.getOrNull(currentIdx)?.name ?: "分段", "回退 FFmpeg 播放") {
+            prepareSegmentLocked(currentIdx, currentLocal, seq)
+        }
+    }
+
     private fun currentPositionMillis(): Long {
+        val activeMpv = mpvEngine
+        if (activeMpv != null && remoteInput == null && !mpvFallbackToFfmpeg && !mpvLoading && mpvReadyToken == mpvLoadSeq) {
+            return segmentStarts.getOrElse(segmentIndex) { 0L } + activeMpv.currentLocalMillis()
+        }
         val audioLocal = audioClockMillis()
         if (audioLocal != null) {
             return segmentStarts.getOrElse(segmentIndex) { 0L } + audioLocal

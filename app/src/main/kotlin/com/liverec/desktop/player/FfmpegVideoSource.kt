@@ -61,7 +61,19 @@ class FfmpegVideoSource(
         singleFrame: Boolean = false,
         maxWidth: Int = 0,
         fastSeek: Boolean = false,
-    ) : this(ffmpegPath, MediaInput.LocalFile(file), info, poolSize, singleFrame, maxWidth, fastSeek)
+        preferNv12: Boolean = false,
+        preferHwaccel: Boolean = false,
+    ) : this(
+        ffmpegPath = ffmpegPath,
+        input = MediaInput.LocalFile(file),
+        info = info,
+        poolSize = poolSize,
+        singleFrame = singleFrame,
+        maxWidth = maxWidth,
+        fastSeek = fastSeek,
+        preferNv12 = preferNv12,
+        preferHwaccel = preferHwaccel,
+    )
 
     internal enum class DecodeTier(val isNv12: Boolean, val hwaccelName: String?) {
         D3D11_NV12(isNv12 = true, hwaccelName = "d3d11va"),
