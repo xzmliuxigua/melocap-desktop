@@ -79,9 +79,13 @@ object LocalAsrArchiveImporter {
             ) ?: return@withContext ModelImportResult.Failure(diagnoseUnsupportedStaging(staging))
 
             val (arch, _) = detected.second
+            val isNonSmallWhisper = arch == LocalAsrArch.WHISPER &&
+                LocalAsrModelCatalog.isNonSmallWhisperVariant(archiveName, detected.first)
             val finalId = when {
-                preset.architecture == arch || targetModelId.startsWith("custom-") -> targetModelId
-                else -> LocalAsrModelCatalog.findMatchingPreset(archiveName, arch)?.id
+                targetModelId.startsWith("custom-") -> targetModelId
+                isNonSmallWhisper -> "custom-whisper-${System.currentTimeMillis() % 10000}"
+                preset.architecture == arch -> targetModelId
+                else -> LocalAsrModelCatalog.findMatchingPreset(archiveName, arch, detected.first)?.id
                     ?: "custom-${arch.name.lowercase()}-${System.currentTimeMillis() % 10000}"
             }
 
@@ -241,13 +245,13 @@ object LocalAsrArchiveImporter {
         val allFiles = staging.walkTopDown().maxDepth(4).filter { it.isFile }.toList()
         return when {
             allFiles.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) } ->
-                "检测到流式 Transducer / Zipformer 模型（含 joiner.onnx），当前双端暂不支持该架构，请导入 01～08 离线 ONNX 模型包。"
+                "检测到流式 Transducer / Zipformer 模型（含 joiner.onnx），当前仅支持离线 NeMo Parakeet-TDT 架构，请导入 01～06 离线 ONNX 模型包。"
             allFiles.any { it.extension.equals("safetensors", ignoreCase = true) } ->
-                "检测到原始 PyTorch 权重（.safetensors），离线引擎仅支持导出后的 ONNX 模型包（如网盘 01～08）。"
+                "检测到原始 PyTorch 权重（.safetensors），离线引擎仅支持导出后的 ONNX 模型包（如网盘 01～06）。"
             allFiles.any { it.extension.equals("nemo", ignoreCase = true) } ->
-                "检测到 NVIDIA NeMo 格式权重（.nemo），离线引擎无法直接加载，请导入网盘 01～08 ONNX 模型包。"
+                "检测到 NVIDIA NeMo 格式权重（.nemo），离线引擎无法直接加载，请导入网盘 01～06 ONNX 模型包。"
             else ->
-                "压缩包内未检测到完整的 ONNX+tokens 模型包或 Whisper .bin/.gguf 权重（建议使用网盘 01～08 离线模型包）。"
+                "压缩包内未检测到完整的 ONNX+tokens 模型包或 Whisper .bin/.gguf 权重（建议使用网盘 01～06 离线模型包）。"
         }
     }
 
@@ -366,7 +370,9 @@ object LocalAsrArchiveImporter {
     ): Pair<File, Pair<LocalAsrArch, Map<String, File>>>? {
         LocalAsrModelCatalog.detectArchitecture(root, nameHints = nameHints, preferredArch = preferredArch)?.let { return root to it }
         root.walkTopDown().maxDepth(3).filter { it.isDirectory && it != root }.forEach { dir ->
-            LocalAsrModelCatalog.detectArchitecture(dir, nameHints = nameHints, preferredArch = preferredArch)?.let { return dir to it }
+            val relPath = runCatching { dir.relativeTo(root).path }.getOrNull().orEmpty()
+            val hints = if (relPath.isNotBlank()) nameHints + relPath else nameHints
+            LocalAsrModelCatalog.detectArchitecture(dir, nameHints = hints, preferredArch = preferredArch)?.let { return dir to it }
         }
         return null
     }

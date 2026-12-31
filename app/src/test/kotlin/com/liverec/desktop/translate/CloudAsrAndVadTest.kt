@@ -902,18 +902,18 @@ class CloudAsrAndVadTest {
                 try {
                     val whisperSrcDir = File(ggmlSafeguardDir, "whisper-pack").apply { mkdirs() }
                     val expectedBytes = ByteArray(256) { 5 }
-                    File(whisperSrcDir, "ggml-tiny.bin").writeBytes(expectedBytes)
-                    val whisperPreset = LocalAsrModelCatalog.getPresetById(whisperRoot, "whisper-tiny")
+                    File(whisperSrcDir, "ggml-small.bin").writeBytes(expectedBytes)
+                    val whisperPreset = LocalAsrModelCatalog.getPresetById(whisperRoot, "whisper-small")
                     val importedDir = BuiltInSubtitleRuntime.importPresetModelDir(whisperSrcDir, whisperPreset, whisperRoot)
-                    val dirProbe = LocalAsrModelCatalog.probe(whisperRoot, "whisper-tiny")
+                    val dirProbe = LocalAsrModelCatalog.probe(whisperRoot, "whisper-small")
                     assertTrue(dirProbe.isReady)
-                    assertEquals(File(importedDir, "ggml-tiny.bin").canonicalFile, dirProbe.files["whisper_ggml"]?.canonicalFile)
+                    assertEquals(File(importedDir, "ggml-small.bin").canonicalFile, dirProbe.files["whisper_ggml"]?.canonicalFile)
                     assertTrue(dirProbe.files["whisper_ggml"]!!.readBytes().contentEquals(expectedBytes))
 
-                    // Importing a differently named z.bin via importPresetModelFile must supersede ggml-tiny.bin cleanly
+                    // Importing a differently named z.bin via importPresetModelFile must supersede ggml-small.bin cleanly
                     val zBinSrc = File(ggmlSafeguardDir, "z.bin").apply { writeBytes(ByteArray(192) { 3 }) }
                     val importedZ = BuiltInSubtitleRuntime.importPresetModelFile(zBinSrc, whisperPreset, whisperRoot)
-                    val zProbe = LocalAsrModelCatalog.probe(whisperRoot, "whisper-tiny")
+                    val zProbe = LocalAsrModelCatalog.probe(whisperRoot, "whisper-small")
                     assertTrue(zProbe.isReady)
                     assertEquals(importedZ.canonicalFile, zProbe.files["whisper_ggml"]?.canonicalFile)
                 } finally {

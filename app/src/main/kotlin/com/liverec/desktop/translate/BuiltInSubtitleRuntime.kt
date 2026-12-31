@@ -595,12 +595,20 @@ object BuiltInSubtitleRuntime {
                 "不能将目录复制到自身、子目录或父目录中：${sourceDir.name}"
             }
         }
-        val valid = LocalAsrModelCatalog.checkFilesForArch(
-            dir = sourceDir,
-            arch = preset.architecture,
-            allowFireRedWithoutMarker = (preset.architecture == LocalAsrArch.FIRE_RED_ASR),
-        ) != null || (preset.architecture == LocalAsrArch.WHISPER &&
-            LocalAsrModelCatalog.detectArchitecture(sourceDir, preferredArch = LocalAsrArch.WHISPER)?.first == LocalAsrArch.WHISPER)
+        val parentName = sourceDir.parentFile?.name.orEmpty()
+        val hasUnsupportedAncestor = LocalAsrModelCatalog.isUnsupportedStreamingTransducerName(parentName)
+        val allowNemoFromParent = preset.architecture == LocalAsrArch.NEMO_TRANSDUCER &&
+            !hasUnsupportedAncestor &&
+            LocalAsrModelCatalog.isNemoTransducerName(parentName)
+        val valid = !hasUnsupportedAncestor && (
+            LocalAsrModelCatalog.checkFilesForArch(
+                dir = sourceDir,
+                arch = preset.architecture,
+                allowFireRedWithoutMarker = (preset.architecture == LocalAsrArch.FIRE_RED_ASR),
+                allowNemoWithoutMarker = allowNemoFromParent,
+            ) != null || (preset.architecture == LocalAsrArch.WHISPER &&
+                LocalAsrModelCatalog.detectArchitecture(sourceDir, preferredArch = LocalAsrArch.WHISPER)?.first == LocalAsrArch.WHISPER)
+            )
         require(valid) { "所选目录未包含完整的 ${preset.shortName} 权重文件，已保留原有模型" }
         if (srcCanon == dstCanon) return target
         return copyIntoManagedDir(sourceDir, asrParent, explicitTargetName = cleanId)

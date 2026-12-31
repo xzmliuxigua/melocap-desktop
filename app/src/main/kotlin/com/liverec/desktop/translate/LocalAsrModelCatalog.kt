@@ -10,6 +10,7 @@ enum class LocalAsrArch {
     SENSE_VOICE,
     PARAFORMER,
     WHISPER,
+    NEMO_TRANSDUCER,
     MOONSHINE,
     QWEN3_ASR,
     FIRE_RED_ASR,
@@ -43,9 +44,9 @@ object LocalAsrModelCatalog {
 
     const val DEFAULT_MODEL_ID = "sensevoice-small"
 
-    const val BACKUP_QUARK_URL = "https://pan.quark.cn/s/9384054ab880"
-    const val BACKUP_BAIDU_URL = "https://pan.baidu.com/s/1-AbTHM6BJnjf8zqVF3flwg?pwd=mich"
-    const val BACKUP_BAIDU_PWD = "mich"
+    const val BACKUP_QUARK_URL = "https://pan.quark.cn/s/5b819d7ff521"
+    const val BACKUP_BAIDU_URL = ""
+    const val BACKUP_BAIDU_PWD = ""
     const val RUNTIME_RELEASE_URL = "https://github.com/k2-fsa/sherpa-onnx/releases"
 
     val PRESETS: List<LocalAsrModelPreset> = listOf(
@@ -57,122 +58,148 @@ object LocalAsrModelCatalog {
             brandColorLong = 0xFF10B981,
             badge = "按需离线导入 · 零流量",
             description = "阿里开源轻量多语种语音模型，中英日韩粤混说识别速度快；安装包不预装权重，请按需导入离线模型包后使用。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/iic/SenseVoiceSmall",
-            mirrorUrl = "https://hf-mirror.com/FunAudioLLM/SenseVoiceSmall",
-            sizeMb = 239,
+            domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-sense-voice-zh-en-ja-ko-yue",
+            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+            sizeMb = 226,
             supportedLangs = listOf("zh", "en", "ja", "ko", "yue", "auto"),
             architecture = LocalAsrArch.SENSE_VOICE,
             hint = "离线推荐：纯本机运行、隐私安全，搭配 sherpa-onnx-offline.exe 可全速离线识别。",
         ),
         LocalAsrModelPreset(
             id = "paraformer-zh",
-            name = "Paraformer 中文 (普通话 · 约220MB)",
+            name = "Paraformer 中文 (普通话 · 约200MB)",
             shortName = "Paraformer",
             badgeText = "PF",
             brandColorLong = 0xFF3B82F6,
             badge = "纯中文高精",
             description = "阿里达摩院非自回归中文标杆模型，普通话断句、标点与长句准确率表现突出。",
             domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-paraformer-zh",
-            mirrorUrl = "https://hf-mirror.com/k2-fsa/sherpa-onnx-paraformer-zh-2024-03-09",
-            sizeMb = 220,
+            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-paraformer-zh-2024-03-09",
+            sizeMb = 200,
             supportedLangs = listOf("zh"),
             architecture = LocalAsrArch.PARAFORMER,
             hint = "下载或导入后自动以 sherpa-onnx Paraformer 引擎加载。",
         ),
         LocalAsrModelPreset(
-            id = "whisper-tiny",
-            name = "Whisper Tiny (OpenAI 多语种 · 约75MB)",
-            shortName = "Whisper Tiny",
-            badgeText = "WT",
-            brandColorLong = 0xFF64748B,
-            badge = "极速轻量",
-            description = "OpenAI Whisper 极简版，支持全球 99 种语言识别，占用 CPU 与内存很少。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-whisper-tiny",
-            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-tiny",
-            sizeMb = 75,
+            id = "whisper-small",
+            name = "Whisper Small (99 语种兜底 · 约358MB)",
+            shortName = "Whisper Small",
+            badgeText = "WS",
+            brandColorLong = 0xFF0D9488,
+            badge = "99语种兜底",
+            description = "OpenAI Whisper 中等规模版本，覆盖全球 99 种语言，小语种长视频效果稳健。",
+            domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-whisper-small",
+            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-small",
+            sizeMb = 358,
             supportedLangs = listOf("all"),
             architecture = LocalAsrArch.WHISPER,
             hint = "支持 sherpa-onnx Whisper ONNX 权重，也兼容 whisper-cli.exe (.bin/.gguf)。",
         ),
         LocalAsrModelPreset(
-            id = "whisper-small",
-            name = "Whisper Small (OpenAI 多语种 · 约460MB)",
-            shortName = "Whisper Small",
-            badgeText = "WS",
-            brandColorLong = 0xFF0D9488,
-            badge = "多语均衡",
-            description = "OpenAI Whisper 中等规模版本，英文与欧美小语种准确度显著高于 Tiny。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-whisper-small",
-            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-small",
-            sizeMb = 460,
-            supportedLangs = listOf("all"),
-            architecture = LocalAsrArch.WHISPER,
-            hint = "推荐桌面 CPU/GPU 运行；小语种长视频效果稳健。",
-        ),
-        LocalAsrModelPreset(
-            id = "whisper-large-v3-turbo",
-            name = "Whisper Large v3 Turbo (约650MB)",
-            shortName = "Whisper v3 Turbo",
-            badgeText = "W3",
-            brandColorLong = 0xFF9333EA,
-            badge = "旗舰精度",
-            description = "OpenAI Large-v3 蒸馏加速版，嘈杂背景音与专有名词识别准确度高。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/pengzhendong/sherpa-onnx-whisper-large-v3-turbo",
-            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-large-v3-turbo",
-            sizeMb = 650,
-            supportedLangs = listOf("all"),
-            architecture = LocalAsrArch.WHISPER,
-            hint = "体积较大、算力消耗高，适合录完后由后台队列离线批处理。",
-        ),
-        LocalAsrModelPreset(
-            id = "moonshine-tiny",
-            name = "Moonshine Tiny (英文专用 · 约60MB)",
-            shortName = "Moonshine",
-            badgeText = "MS",
-            brandColorLong = 0xFF0284C7,
-            badge = "英语极速",
-            description = "专为轻量化优化的纯英文语音识别模型，推理延迟比 Whisper Tiny 更低。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/AI-ModelScope/sherpa-onnx-moonshine-tiny-en-int8",
-            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-moonshine-tiny-en-int8",
-            sizeMb = 60,
-            supportedLangs = listOf("en"),
-            architecture = LocalAsrArch.MOONSHINE,
-            hint = "纯英文技术会议 / 海外主播录播首选。",
+            id = "parakeet-tdt-v3",
+            name = "Parakeet-TDT v3 (NVIDIA · 欧美25语种 · 约641MB)",
+            shortName = "Parakeet v3",
+            badgeText = "PK",
+            brandColorLong = 0xFF76B900,
+            badge = "欧美极速标点",
+            description = "NVIDIA 开源新一代 FastConformer-TDT 模型，支持英德法西俄等 25 种欧洲语言，自带大小写与标点且推理速度远快于 Whisper。",
+            domesticDownloadUrl = "https://www.modelscope.cn/models/fenghs/parakeet-tdt-0.6b-v3-sherpa-onnx-nemo-transducer",
+            mirrorUrl = "https://hf-mirror.com/csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+            sizeMb = 641,
+            supportedLangs = listOf("en", "de", "fr", "es", "ru", "all"),
+            architecture = LocalAsrArch.NEMO_TRANSDUCER,
+            hint = "英语及欧美 25 语种直播录播首选；需配套 sherpa-onnx-offline.exe。",
         ),
         LocalAsrModelPreset(
             id = "qwen3-asr-0.6b",
-            name = "Qwen3-ASR 0.6B (阿里千问 · 约600MB)",
+            name = "Qwen3-ASR 0.6B (阿里千问 · 方言 · 约814MB)",
             shortName = "Qwen3-ASR",
             badgeText = "Q3",
             brandColorLong = 0xFFEA580C,
             badge = "新锐方言",
             description = "阿里千问多语种端侧语音识别模型，增强方言与复杂 BGM 抗干扰能力。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/Qwen/Qwen3-ASR-0.6B",
-            mirrorUrl = "https://hf-mirror.com/Qwen/Qwen3-ASR-0.6B",
-            sizeMb = 600,
+            domesticDownloadUrl = "https://www.modelscope.cn/models/jkman2023/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+            mirrorUrl = "https://hf-mirror.com/csukuangfj2/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25",
+            sizeMb = 814,
             supportedLangs = listOf("zh", "en", "ja", "ko", "yue", "all"),
             architecture = LocalAsrArch.QWEN3_ASR,
             hint = "支持方言与复杂音频背景，需配套新版 sherpa-onnx-offline.exe。",
         ),
         LocalAsrModelPreset(
             id = "fire-red-asr",
-            name = "FireRedASR (小红书 · 中文 · 约1.1GB)",
-            shortName = "FireRedASR",
+            name = "FireRedASR2 (小红书二代 · 中文 · 约1.18GB)",
+            shortName = "FireRedASR2",
             badgeText = "FR",
             brandColorLong = 0xFFE11D48,
-            badge = "小红书开源",
-            description = "小红书开源工业级中文语音模型，极快语速、直播与歌词语音场景错字率低。",
-            domesticDownloadUrl = "https://www.modelscope.cn/models/FireRedTeam/FireRedASR",
-            mirrorUrl = "https://hf-mirror.com/FireRedTeam/FireRedASR",
-            sizeMb = 1100,
+            badge = "中文精度旗舰",
+            description = "小红书开源工业级二代中文语音模型，极快语速、直播带货与歌词语音场景错字率更低。",
+            domesticDownloadUrl = "https://www.modelscope.cn/models/adaada88/sherpa-onnx-fire-red-asr2-aed-zh-en-int8",
+            mirrorUrl = "https://hf-mirror.com/csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26",
+            sizeMb = 1178,
             supportedLangs = listOf("zh", "en"),
             architecture = LocalAsrArch.FIRE_RED_ASR,
-            hint = "模型约 1.1GB，建议预留充足磁盘空间。",
+            hint = "模型约 1.18GB，建议预留充足磁盘空间。",
+        ),
+    )
+
+    /** 已从主推荐列表精简但仍兼容探测/运行/删除的老预设（仅当磁盘已有权重时在列表中展示）。 */
+    val LEGACY_PRESETS: List<LocalAsrModelPreset> = listOf(
+        LocalAsrModelPreset(
+            id = "whisper-tiny",
+            name = "Whisper Tiny (旧版已装)",
+            shortName = "Whisper Tiny",
+            badgeText = "WT",
+            brandColorLong = 0xFF64748B,
+            badge = "已装旧版",
+            description = "已安装的旧版 Whisper Tiny 离线模型，可继续用于识别或一键删除释放空间。",
+            domesticDownloadUrl = "",
+            mirrorUrl = "",
+            sizeMb = 75,
+            supportedLangs = listOf("all"),
+            architecture = LocalAsrArch.WHISPER,
+            hint = "兼容已导入的旧版权重，可直接继续使用或删除释放磁盘空间。",
+        ),
+        LocalAsrModelPreset(
+            id = "whisper-large-v3-turbo",
+            name = "Whisper v3 Turbo (旧版已装)",
+            shortName = "Whisper v3 Turbo",
+            badgeText = "W3",
+            brandColorLong = 0xFF9333EA,
+            badge = "已装旧版",
+            description = "已安装的旧版 Whisper Large v3 Turbo 离线模型，可继续用于识别或一键删除释放空间。",
+            domesticDownloadUrl = "",
+            mirrorUrl = "",
+            sizeMb = 650,
+            supportedLangs = listOf("all"),
+            architecture = LocalAsrArch.WHISPER,
+            hint = "兼容已导入的旧版权重，可直接继续使用或删除释放磁盘空间。",
+        ),
+        LocalAsrModelPreset(
+            id = "moonshine-tiny",
+            name = "Moonshine Tiny (旧版已装)",
+            shortName = "Moonshine",
+            badgeText = "MS",
+            brandColorLong = 0xFF0284C7,
+            badge = "已装旧版",
+            description = "已安装的旧版 Moonshine Tiny 离线模型，可继续用于识别或一键删除释放空间。",
+            domesticDownloadUrl = "",
+            mirrorUrl = "",
+            sizeMb = 60,
+            supportedLangs = listOf("en"),
+            architecture = LocalAsrArch.MOONSHINE,
+            hint = "兼容已导入的旧版权重，可直接继续使用或删除释放磁盘空间。",
         ),
     )
 
     private const val CUSTOM_MODELS_REL_PATH = "models/asr/custom_models.json"
     private val customLock = Any()
+
+    fun getInstalledLegacyPresets(rootDir: File?): List<LocalAsrModelPreset> {
+        if (rootDir == null) return emptyList()
+        return LEGACY_PRESETS.filter { preset ->
+            probe(rootDir, preset.id).isReady
+        }
+    }
 
     fun getCustomPresets(rootDir: File?): List<LocalAsrModelPreset> {
         if (rootDir == null) return emptyList()
@@ -221,11 +248,12 @@ object LocalAsrModelCatalog {
     }
 
     fun getAllPresets(rootDir: File? = BuiltInSubtitleRuntime.root()): List<LocalAsrModelPreset> =
-        PRESETS + getCustomPresets(rootDir)
+        PRESETS + getInstalledLegacyPresets(rootDir) + getCustomPresets(rootDir)
 
     fun getPresetById(rootDir: File?, modelId: String): LocalAsrModelPreset =
         PRESETS.firstOrNull { it.id == modelId }
             ?: getCustomPresets(rootDir).firstOrNull { it.id == modelId }
+            ?: LEGACY_PRESETS.firstOrNull { it.id == modelId }
             ?: PRESETS.first()
 
     fun registerCustomModel(rootDir: File, preset: LocalAsrModelPreset) {
@@ -350,7 +378,7 @@ object LocalAsrModelCatalog {
                 it.isFile && it.length() > 0L && it.extension.lowercase() in setOf("bin", "gguf")
             }
             val matched = hits.firstOrNull { it.name.contains(keyword, ignoreCase = true) }
-                ?: hits.firstOrNull { modelId == "whisper-tiny" || dir.name.equals(modelId, ignoreCase = true) }
+                ?: hits.firstOrNull { modelId == "whisper-small" || dir.name.equals(modelId, ignoreCase = true) }
             if (matched != null) {
                 return LocalAsrProbeResult(
                     isReady = true,
@@ -374,8 +402,14 @@ object LocalAsrModelCatalog {
             }
             val subdirs = dir.listFiles { f -> f.isDirectory } ?: emptyArray()
             val parentHasFireRed = architecture == LocalAsrArch.FIRE_RED_ASR && isFireRedName(dir.name)
+            val parentHasNemo = architecture == LocalAsrArch.NEMO_TRANSDUCER && isNemoTransducerName(dir.name)
             for (sub in subdirs) {
-                val subFiles = checkFilesForArch(sub, architecture, allowFireRedWithoutMarker = parentHasFireRed)
+                val subFiles = checkFilesForArch(
+                    dir = sub,
+                    arch = architecture,
+                    allowFireRedWithoutMarker = parentHasFireRed,
+                    allowNemoWithoutMarker = parentHasNemo,
+                )
                 if (subFiles != null) {
                     return LocalAsrProbeResult(isReady = true, modelDir = sub, files = subFiles)
                 }
@@ -391,21 +425,58 @@ object LocalAsrModelCatalog {
             raw.contains("fire-red", ignoreCase = true) ||
             raw.contains("fire_red", ignoreCase = true)
 
+    internal fun isNemoTransducerName(raw: String): Boolean =
+        raw.contains("parakeet", ignoreCase = true) ||
+            raw.contains("nemo", ignoreCase = true) ||
+            raw.contains("tdt", ignoreCase = true)
+
+    internal fun isUnsupportedStreamingTransducerName(raw: String): Boolean =
+        raw.contains("zipformer", ignoreCase = true) ||
+            raw.contains("streaming", ignoreCase = true) ||
+            raw.contains("x_asr", ignoreCase = true) ||
+            raw.contains("x-asr", ignoreCase = true) ||
+            raw.contains("xasr", ignoreCase = true) ||
+            raw.contains("icefall", ignoreCase = true) ||
+            raw.contains("stateless", ignoreCase = true) ||
+            raw.contains("-epoch-", ignoreCase = true) ||
+            raw.contains("_epoch_", ignoreCase = true) ||
+            raw.contains("-chunk-", ignoreCase = true) ||
+            raw.contains("_chunk_", ignoreCase = true)
+
     fun hasTransducerJoiner(dir: File): Boolean {
         if (!dir.isDirectory) return false
         val files = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return false
         return files.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
     }
 
-    fun findMatchingPreset(archiveOrDirName: String, arch: LocalAsrArch): LocalAsrModelPreset? {
-        if (arch == LocalAsrArch.WHISPER) {
-            val lower = archiveOrDirName.lowercase()
-            return when {
-                lower.contains("turbo") || lower.contains("large") -> PRESETS.firstOrNull { it.id == "whisper-large-v3-turbo" }
-                lower.contains("small") -> PRESETS.firstOrNull { it.id == "whisper-small" }
-                lower.contains("tiny") -> PRESETS.firstOrNull { it.id == "whisper-tiny" }
-                else -> PRESETS.firstOrNull { it.architecture == arch }
+    fun isNonSmallWhisperVariant(archiveOrDirName: String, detectedDir: File? = null): Boolean {
+        val hint = buildString {
+            append(archiveOrDirName)
+            if (detectedDir != null) {
+                append(' ')
+                append(detectedDir.name)
+                detectedDir.listFiles()?.forEach {
+                    append(' ')
+                    append(it.name)
+                }
             }
+        }.lowercase()
+        if (hint.contains("small")) return false
+        return hint.contains("turbo") ||
+            hint.contains("large") ||
+            hint.contains("tiny") ||
+            hint.contains("medium") ||
+            hint.contains("base")
+    }
+
+    fun findMatchingPreset(
+        archiveOrDirName: String,
+        arch: LocalAsrArch,
+        detectedDir: File? = null,
+    ): LocalAsrModelPreset? {
+        if (arch == LocalAsrArch.WHISPER) {
+            if (isNonSmallWhisperVariant(archiveOrDirName, detectedDir)) return null
+            return PRESETS.firstOrNull { it.id == "whisper-small" }
         }
         return PRESETS.firstOrNull { it.architecture == arch }
     }
@@ -426,13 +497,21 @@ object LocalAsrModelCatalog {
         if (!dir.isDirectory) return null
         val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
         val hasJoiner = allFiles.any { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
-        if (hasJoiner) return null
 
         val combinedHints = buildList {
             add(dir.name)
             addAll(nameHints)
             allFiles.forEach { add(it.name) }
         }.joinToString(" ")
+
+        if (hasJoiner) {
+            if (isUnsupportedStreamingTransducerName(combinedHints)) return null
+            val hasBpeVocab = allFiles.any { it.name.equals("bpe.vocab", ignoreCase = true) }
+            val allowNemo = isNemoTransducerName(combinedHints) || hasBpeVocab
+            if (!allowNemo) return null
+            val nemo = checkFilesForArch(dir, LocalAsrArch.NEMO_TRANSDUCER, allowNemoWithoutMarker = true)
+            return nemo?.let { LocalAsrArch.NEMO_TRANSDUCER to it }
+        }
 
         val hasParaformer = combinedHints.contains("paraformer", ignoreCase = true)
         val hasFireRed = isFireRedName(combinedHints)
@@ -490,6 +569,7 @@ object LocalAsrModelCatalog {
         dir: File,
         arch: LocalAsrArch,
         allowFireRedWithoutMarker: Boolean = false,
+        allowNemoWithoutMarker: Boolean = false,
     ): Map<String, File>? {
         if (!dir.isDirectory) return null
         val allFiles = dir.listFiles()?.filter { it.isFile && it.length() > 0L } ?: return null
@@ -500,25 +580,57 @@ object LocalAsrModelCatalog {
                 val hasEncDec = allFiles.any { it.name.contains("encoder", ignoreCase = true) } &&
                     allFiles.any { it.name.contains("decoder", ignoreCase = true) }
                 if (hasEncDec || hasJoiner) return null
-                val modelFile = allFiles.firstOrNull { it.name == "model.int8.onnx" }
-                    ?: allFiles.firstOrNull { it.name == "model.onnx" }
-                    ?: allFiles.firstOrNull { it.name.endsWith(".onnx") && !it.name.contains("vad") }
-                val tokensFile = allFiles.firstOrNull { it.name == "tokens.txt" }
-                    ?: allFiles.firstOrNull { it.name.endsWith(".txt") && it.name.contains("tokens") }
+                val modelFile = allFiles.firstOrNull { it.name.equals("model.int8.onnx", ignoreCase = true) }
+                    ?: allFiles.firstOrNull { it.name.equals("model.onnx", ignoreCase = true) }
+                    ?: allFiles.firstOrNull { it.name.endsWith(".onnx", ignoreCase = true) && !it.name.contains("vad", ignoreCase = true) }
+                val tokensFile = allFiles.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
+                    ?: allFiles.firstOrNull { it.name.endsWith(".txt", ignoreCase = true) && it.name.contains("tokens", ignoreCase = true) }
                 if (modelFile != null && tokensFile != null) {
                     return mapOf("model_file" to modelFile, "tokens_file" to tokensFile)
                 }
             }
             LocalAsrArch.WHISPER -> {
                 if (hasJoiner) return null
-                val encFiles = allFiles.filter { it.name.contains("encoder", ignoreCase = true) && it.name.endsWith(".onnx") }
-                val decFiles = allFiles.filter { it.name.contains("decoder", ignoreCase = true) && it.name.endsWith(".onnx") }
-                val tokensFile = allFiles.firstOrNull { it.name.contains("tokens", ignoreCase = true) && it.name.endsWith(".txt") }
-                    ?: allFiles.firstOrNull { it.name == "tokens.txt" }
+                val encFiles = allFiles.filter { it.name.contains("encoder", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+                val decFiles = allFiles.filter { it.name.contains("decoder", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+                val tokensFile = allFiles.firstOrNull { it.name.contains("tokens", ignoreCase = true) && it.name.endsWith(".txt", ignoreCase = true) }
+                    ?: allFiles.firstOrNull { it.name.equals("tokens.txt", ignoreCase = true) }
                 if (encFiles.isNotEmpty() && decFiles.isNotEmpty() && tokensFile != null) {
                     val enc = encFiles.firstOrNull { it.name.contains("int8", ignoreCase = true) } ?: encFiles.first()
                     val dec = decFiles.firstOrNull { it.name.contains("int8", ignoreCase = true) } ?: decFiles.first()
                     return mapOf("encoder_file" to enc, "decoder_file" to dec, "tokens_file" to tokensFile)
+                }
+            }
+            LocalAsrArch.NEMO_TRANSDUCER -> {
+                if (!hasJoiner) return null
+                if (isUnsupportedStreamingTransducerName(dir.name) ||
+                    allFiles.any { isUnsupportedStreamingTransducerName(it.name) }
+                ) {
+                    return null
+                }
+                val hasBpeVocab = allFiles.any { it.name.equals("bpe.vocab", ignoreCase = true) }
+                val hasNemoMarker = allowNemoWithoutMarker ||
+                    hasBpeVocab ||
+                    isNemoTransducerName(dir.name) ||
+                    allFiles.any { isNemoTransducerName(it.name) }
+                if (!hasNemoMarker) return null
+                val encFiles = allFiles.filter { it.name.contains("encoder", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+                val decFiles = allFiles.filter { it.name.contains("decoder", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+                val joinerFiles = allFiles.filter { it.name.contains("joiner", ignoreCase = true) && it.name.endsWith(".onnx", ignoreCase = true) }
+                val tokensFile = allFiles.firstOrNull { it.name == "tokens.txt" }
+                    ?: allFiles.firstOrNull { it.name.contains("tokens", ignoreCase = true) && it.name.endsWith(".txt", ignoreCase = true) }
+                if (encFiles.isNotEmpty() && decFiles.isNotEmpty() && joinerFiles.isNotEmpty() && tokensFile != null) {
+                    val enc = encFiles.firstOrNull { it.name.contains("int8", ignoreCase = true) } ?: encFiles.first()
+                    val dec = decFiles.firstOrNull { it.name.contains("int8", ignoreCase = true) } ?: decFiles.first()
+                    val joiner = joinerFiles.firstOrNull { it.name.contains("int8", ignoreCase = true) } ?: joinerFiles.first()
+                    val bpeVocab = allFiles.firstOrNull { it.name.equals("bpe.vocab", ignoreCase = true) }
+                    return buildMap {
+                        put("encoder_file", enc)
+                        put("decoder_file", dec)
+                        put("joiner_file", joiner)
+                        put("tokens_file", tokensFile)
+                        if (bpeVocab != null) put("bpe_vocab", bpeVocab)
+                    }
                 }
             }
             LocalAsrArch.MOONSHINE -> {
