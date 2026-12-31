@@ -551,6 +551,7 @@ internal fun <T, K : Any> DraggableCardGrid(
     verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(12.dp),
     dragEnabled: Boolean = true,
     allowMotion: Boolean = true,
+    animatePlacement: Boolean = true,
     cardCornerRadius: Dp = 18.dp,
     showScrollbar: Boolean = true,
     itemContent: @Composable (item: T, isDraggingPlaceholder: Boolean, isDragOverlay: Boolean, dragActive: Boolean) -> Unit,
@@ -605,6 +606,7 @@ internal fun <T, K : Any> DraggableCardGrid(
     val isDark = AppleColors.isDark
     val isWindowResizing = LocalIsWindowResizing.current
     val effectiveItemMotion = allowMotion && !isWindowResizing
+    val effectivePlacementMotion = effectiveItemMotion && animatePlacement
     val gridFocusRequester = remember { FocusRequester() }
 
     Box(
@@ -740,7 +742,7 @@ internal fun <T, K : Any> DraggableCardGrid(
                     .animateItem(
                         // 禁用网格项默认淡入，避免保活切页或列表重挂载时全部卡片首帧透明度归零闪黑
                         fadeInSpec = null,
-                        placementSpec = if (effectiveItemMotion) AppMotion.PlacementSpring else null,
+                        placementSpec = if (effectivePlacementMotion) AppMotion.PlacementSpring else null,
                         fadeOutSpec = if (effectiveItemMotion) tween(AppMotion.QuickDurationMs) else null,
                     )
                     .onGloballyPositioned { coords ->

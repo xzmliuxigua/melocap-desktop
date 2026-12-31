@@ -2563,16 +2563,42 @@ private object PassBleedMasks {
     val legacyMaskStops = floatArrayOf(0.00f, 0.34f, 0.68f, 0.92f, 1.00f)
     val legacyMaskColors = maskColors(floatArrayOf(0.96f, 0.88f, 0.34f, 0.00f, 0.00f))
     val radialStops01 = floatArrayOf(0f, 1f)
+
+    // 进程级 0..1 单位坐标固定色渐变着色器：绘图时按当前宽高缩放，卡片宽度变化全程 0 次原生 Shader 重建。
+    val lightB1HMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, lightB1MaskColors, lightB1MaskStops)
+    }
+    val lightB2HMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, lightB2MaskColors, lightB2MaskStops)
+    }
+    val stdB1HMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, stdB1HMaskColors, stdB1HMaskStops)
+    }
+    val stdB2HMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, stdB2HMaskColors, stdB2HMaskStops)
+    }
+    val legacyHMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, legacyMaskColors, legacyMaskStops)
+    }
+    val stdB1VMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 0f, 1f, stdB1VMaskColors, stdB1VMaskStops)
+    }
+    val stdB2VMaskUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 0f, 1f, stdB2VMaskColors, stdB2VMaskStops)
+    }
+    val stdB2VignetteUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 0f, 1f, stdB2VignetteColors, stdB2VignetteStops)
+    }
+    val legacyVignetteUnitShader: SkiaShader by lazy {
+        SkiaShader.makeLinearGradient(0f, 0f, 0f, 1f, legacyVignetteColors, legacyVignetteStops)
+    }
 }
 
 /**
- * 缓存卡片纵向/横向/覆盖层 Skia 渐变着色器与可复用 [SkiaPaint]（零每帧 JNI 对象分配，
- * 尺寸或主题/主色变化时精确失效重建），离开组合时通过 [DisposableEffect] 统一关闭释放原生内存。
+ * 缓存卡片颜色相关 0..1 单位坐标 Skia 叠加着色器与可复用 [SkiaPaint]（零每帧 JNI 对象分配，
+ * 仅在主题或主色变化时失效重建；尺寸变化全程复用），离开组合时通过 [DisposableEffect] 统一关闭释放原生内存。
  */
 private class BleedHeightShaders {
-    private var cachedH: Float = -1f
-    private var cachedW: Float = -1f
-    private var cachedSharpW: Float = -1f
     private var cachedOverlayInit: Boolean = false
     private var cachedOverlayDark: Boolean = false
     private var cachedOverlayBaseArgb: Int = 0
@@ -2581,45 +2607,13 @@ private class BleedHeightShaders {
     private var cachedOverlayWindowBgArgb: Int = 0
     private var closed: Boolean = false
     private var reusablePaint: SkiaPaint? = null
-    private var stdB1VMaskShader: SkiaShader? = null
-    private var stdB2VMaskShader: SkiaShader? = null
-    private var stdB2VignetteShader: SkiaShader? = null
-    private var legacyVignetteShader: SkiaShader? = null
-    private var lightB1HMaskShader: SkiaShader? = null
-    private var lightB2HMaskShader: SkiaShader? = null
-    private var stdB1HMaskShader: SkiaShader? = null
-    private var stdB2HMaskShader: SkiaShader? = null
-    private var legacyHMaskShader: SkiaShader? = null
     private var lightB1OverlayShader: SkiaShader? = null
     private var stdB1DarkOverlayShader: SkiaShader? = null
     private var stdB1LightOverlayShader: SkiaShader? = null
     private var legacyDarkOverlayShader: SkiaShader? = null
     private var legacyLightOverlayShader: SkiaShader? = null
 
-    private fun ensureHeight(h: Float) {
-        if (cachedH != h) {
-            closeVerticalShaders()
-            cachedH = h
-        }
-    }
-
-    private fun ensureWidth(w: Float) {
-        if (cachedW != w) {
-            closeHorizontalShaders()
-            cachedW = w
-        }
-    }
-
-    private fun ensureSharpWidth(sharpW: Float) {
-        if (cachedSharpW != sharpW) {
-            stdB2HMaskShader?.takeIf { !it.isClosed }?.close()
-            stdB2HMaskShader = null
-            cachedSharpW = sharpW
-        }
-    }
-
     private fun ensureOverlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2632,12 +2626,8 @@ private class BleedHeightShaders {
             cachedOverlayAccentArgb != accentArgb ||
             cachedOverlayCardBgArgb != cardBgArgb ||
             cachedOverlayWindowBgArgb != windowBgArgb
-        if (cachedW != w || colorChanged) {
+        if (colorChanged) {
             closeOverlayShaders()
-            if (cachedW != w) {
-                closeHorizontalShaders()
-                cachedW = w
-            }
             cachedOverlayInit = true
             cachedOverlayDark = isDark
             cachedOverlayBaseArgb = baseArgb
@@ -2645,29 +2635,6 @@ private class BleedHeightShaders {
             cachedOverlayCardBgArgb = cardBgArgb
             cachedOverlayWindowBgArgb = windowBgArgb
         }
-    }
-
-    private fun closeVerticalShaders() {
-        stdB1VMaskShader?.takeIf { !it.isClosed }?.close()
-        stdB1VMaskShader = null
-        stdB2VMaskShader?.takeIf { !it.isClosed }?.close()
-        stdB2VMaskShader = null
-        stdB2VignetteShader?.takeIf { !it.isClosed }?.close()
-        stdB2VignetteShader = null
-        legacyVignetteShader?.takeIf { !it.isClosed }?.close()
-        legacyVignetteShader = null
-    }
-
-    private fun closeHorizontalShaders() {
-        lightB1HMaskShader?.takeIf { !it.isClosed }?.close()
-        lightB1HMaskShader = null
-        lightB2HMaskShader?.takeIf { !it.isClosed }?.close()
-        lightB2HMaskShader = null
-        stdB1HMaskShader?.takeIf { !it.isClosed }?.close()
-        stdB1HMaskShader = null
-        legacyHMaskShader?.takeIf { !it.isClosed }?.close()
-        legacyHMaskShader = null
-        closeOverlayShaders()
     }
 
     private fun closeOverlayShaders() {
@@ -2688,107 +2655,7 @@ private class BleedHeightShaders {
         return reusablePaint?.takeIf { !it.isClosed } ?: SkiaPaint().also { reusablePaint = it }
     }
 
-    fun stdB1VMask(h: Float): SkiaShader? {
-        if (closed) return null
-        ensureHeight(h)
-        return stdB1VMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, 0f, h,
-                PassBleedMasks.stdB1VMaskColors,
-                PassBleedMasks.stdB1VMaskStops,
-            ).also { stdB1VMaskShader = it }
-    }
-
-    fun stdB2VMask(h: Float): SkiaShader? {
-        if (closed) return null
-        ensureHeight(h)
-        return stdB2VMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, 0f, h,
-                PassBleedMasks.stdB2VMaskColors,
-                PassBleedMasks.stdB2VMaskStops,
-            ).also { stdB2VMaskShader = it }
-    }
-
-    fun stdB2Vignette(h: Float): SkiaShader? {
-        if (closed) return null
-        ensureHeight(h)
-        return stdB2VignetteShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, 0f, h,
-                PassBleedMasks.stdB2VignetteColors,
-                PassBleedMasks.stdB2VignetteStops,
-            ).also { stdB2VignetteShader = it }
-    }
-
-    fun legacyVignette(h: Float): SkiaShader? {
-        if (closed) return null
-        ensureHeight(h)
-        return legacyVignetteShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, 0f, h,
-                PassBleedMasks.legacyVignetteColors,
-                PassBleedMasks.legacyVignetteStops,
-            ).also { legacyVignetteShader = it }
-    }
-
-    fun lightB1HMask(w: Float): SkiaShader? {
-        if (closed) return null
-        ensureWidth(w)
-        return lightB1HMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, w, 0f,
-                PassBleedMasks.lightB1MaskColors,
-                PassBleedMasks.lightB1MaskStops,
-            ).also { lightB1HMaskShader = it }
-    }
-
-    fun lightB2HMask(w: Float): SkiaShader? {
-        if (closed) return null
-        ensureWidth(w)
-        return lightB2HMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, w, 0f,
-                PassBleedMasks.lightB2MaskColors,
-                PassBleedMasks.lightB2MaskStops,
-            ).also { lightB2HMaskShader = it }
-    }
-
-    fun stdB1HMask(w: Float): SkiaShader? {
-        if (closed) return null
-        ensureWidth(w)
-        return stdB1HMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, w, 0f,
-                PassBleedMasks.stdB1HMaskColors,
-                PassBleedMasks.stdB1HMaskStops,
-            ).also { stdB1HMaskShader = it }
-    }
-
-    fun stdB2HMask(sharpW: Float): SkiaShader? {
-        if (closed) return null
-        ensureSharpWidth(sharpW)
-        return stdB2HMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, sharpW, 0f,
-                PassBleedMasks.stdB2HMaskColors,
-                PassBleedMasks.stdB2HMaskStops,
-            ).also { stdB2HMaskShader = it }
-    }
-
-    fun legacyHMask(w: Float): SkiaShader? {
-        if (closed) return null
-        ensureWidth(w)
-        return legacyHMaskShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(
-                0f, 0f, w, 0f,
-                PassBleedMasks.legacyMaskColors,
-                PassBleedMasks.legacyMaskStops,
-            ).also { legacyHMaskShader = it }
-    }
-
     fun lightB1Overlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2797,14 +2664,13 @@ private class BleedHeightShaders {
         colors: IntArray,
     ): SkiaShader? {
         if (closed) return null
-        ensureOverlay(w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
+        ensureOverlay(isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
         return lightB1OverlayShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(0f, 0f, w, 0f, colors, PassBleedMasks.lightB1OverlayStops)
+            ?: SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, colors, PassBleedMasks.lightB1OverlayStops)
                 .also { lightB1OverlayShader = it }
     }
 
     fun stdB1DarkOverlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2813,14 +2679,13 @@ private class BleedHeightShaders {
         colors: IntArray,
     ): SkiaShader? {
         if (closed) return null
-        ensureOverlay(w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
+        ensureOverlay(isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
         return stdB1DarkOverlayShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(0f, 0f, w, 0f, colors, PassBleedMasks.stdB1OverlayStops)
+            ?: SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, colors, PassBleedMasks.stdB1OverlayStops)
                 .also { stdB1DarkOverlayShader = it }
     }
 
     fun stdB1LightOverlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2829,14 +2694,13 @@ private class BleedHeightShaders {
         colors: IntArray,
     ): SkiaShader? {
         if (closed) return null
-        ensureOverlay(w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
+        ensureOverlay(isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
         return stdB1LightOverlayShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(0f, 0f, w, 0f, colors, PassBleedMasks.stdB1LightOverlayStops)
+            ?: SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, colors, PassBleedMasks.stdB1LightOverlayStops)
                 .also { stdB1LightOverlayShader = it }
     }
 
     fun legacyDarkOverlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2845,14 +2709,13 @@ private class BleedHeightShaders {
         colors: IntArray,
     ): SkiaShader? {
         if (closed) return null
-        ensureOverlay(w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
+        ensureOverlay(isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
         return legacyDarkOverlayShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(0f, 0f, w, 0f, colors, PassBleedMasks.legacyHOverlayStops)
+            ?: SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, colors, PassBleedMasks.legacyHOverlayStops)
                 .also { legacyDarkOverlayShader = it }
     }
 
     fun legacyLightOverlay(
-        w: Float,
         isDark: Boolean,
         baseArgb: Int,
         accentArgb: Int,
@@ -2861,24 +2724,18 @@ private class BleedHeightShaders {
         colors: IntArray,
     ): SkiaShader? {
         if (closed) return null
-        ensureOverlay(w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
+        ensureOverlay(isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb)
         return legacyLightOverlayShader?.takeIf { !it.isClosed }
-            ?: SkiaShader.makeLinearGradient(0f, 0f, w, 0f, colors, PassBleedMasks.legacyLightHOverlayStops)
+            ?: SkiaShader.makeLinearGradient(0f, 0f, 1f, 0f, colors, PassBleedMasks.legacyLightHOverlayStops)
                 .also { legacyLightOverlayShader = it }
     }
 
     fun close() {
         if (closed) return
         closed = true
-        closeVerticalShaders()
-        closeHorizontalShaders()
-        stdB2HMaskShader?.takeIf { !it.isClosed }?.close()
-        stdB2HMaskShader = null
+        closeOverlayShaders()
         reusablePaint?.takeIf { !it.isClosed }?.close()
         reusablePaint = null
-        cachedH = -1f
-        cachedW = -1f
-        cachedSharpW = -1f
         cachedOverlayInit = false
         cachedOverlayDark = false
         cachedOverlayBaseArgb = 0
@@ -2940,23 +2797,54 @@ private fun drawSkiaSourceOrRadial(
     }
 }
 
-private fun applySkiaShaderMask(
+private fun applySkiaUnitHorizontalMask(
     canvas: org.jetbrains.skia.Canvas,
     paint: SkiaPaint,
-    shader: SkiaShader,
+    unitShader: SkiaShader,
+    spanW: Float,
     rect: SkiaRect,
 ) {
+    if (!spanW.isFinite() || spanW <= 0.01f) return
     paint.isAntiAlias = true
     paint.blendMode = SkiaBlendMode.DST_IN
     paint.colorFilter = null
-    paint.shader = shader
+    paint.shader = unitShader
+    val saveCount = canvas.save()
     try {
+        canvas.scale(spanW, 1f)
         // 外扩遮罩填充矩形，确保 Mitchell/线性抗锯齿在边界产生的亚像素也被完全乘零，消除 1px 接缝亮线。
         canvas.drawRect(
-            SkiaRect.makeLTRB(rect.left - 4f, rect.top - 4f, rect.right + 8f, rect.bottom + 4f),
+            SkiaRect.makeLTRB((rect.left - 4f) / spanW, rect.top - 4f, (rect.right + 8f) / spanW, rect.bottom + 4f),
             paint,
         )
     } finally {
+        canvas.restoreToCount(saveCount)
+        paint.shader = null
+        paint.blendMode = SkiaBlendMode.SRC_OVER
+    }
+}
+
+private fun applySkiaUnitVerticalMask(
+    canvas: org.jetbrains.skia.Canvas,
+    paint: SkiaPaint,
+    unitShader: SkiaShader,
+    spanH: Float,
+    rect: SkiaRect,
+) {
+    if (!spanH.isFinite() || spanH <= 0.01f) return
+    paint.isAntiAlias = true
+    paint.blendMode = SkiaBlendMode.DST_IN
+    paint.colorFilter = null
+    paint.shader = unitShader
+    val saveCount = canvas.save()
+    try {
+        canvas.scale(1f, spanH)
+        canvas.drawRect(
+            SkiaRect.makeLTRB(rect.left - 4f, (rect.top - 4f) / spanH, rect.right + 8f, (rect.bottom + 4f) / spanH),
+            paint,
+        )
+    } finally {
+        canvas.restoreToCount(saveCount)
         paint.shader = null
         paint.blendMode = SkiaBlendMode.SRC_OVER
     }
@@ -2974,23 +2862,68 @@ private fun applySkiaLinearMask(
     rect: SkiaRect,
 ) {
     SkiaShader.makeLinearGradient(x0, y0, x1, y1, maskColors, stops).use { shader ->
-        applySkiaShaderMask(canvas, paint, shader, rect)
+        paint.isAntiAlias = true
+        paint.blendMode = SkiaBlendMode.DST_IN
+        paint.colorFilter = null
+        paint.shader = shader
+        try {
+            canvas.drawRect(
+                SkiaRect.makeLTRB(rect.left - 4f, rect.top - 4f, rect.right + 8f, rect.bottom + 4f),
+                paint,
+            )
+        } finally {
+            paint.shader = null
+            paint.blendMode = SkiaBlendMode.SRC_OVER
+        }
     }
 }
 
-private fun applySkiaShaderOverlay(
+private fun applySkiaUnitHorizontalOverlay(
     canvas: org.jetbrains.skia.Canvas,
     paint: SkiaPaint,
-    shader: SkiaShader,
+    unitShader: SkiaShader,
+    spanW: Float,
     rect: SkiaRect,
 ) {
+    if (!spanW.isFinite() || spanW <= 0.01f) return
     paint.isAntiAlias = false
     paint.blendMode = SkiaBlendMode.SRC_OVER
     paint.colorFilter = null
-    paint.shader = shader
+    paint.shader = unitShader
+    val saveCount = canvas.save()
     try {
-        canvas.drawRect(rect, paint)
+        canvas.scale(spanW, 1f)
+        canvas.drawRect(
+            SkiaRect.makeLTRB(rect.left / spanW, rect.top, rect.right / spanW, rect.bottom),
+            paint,
+        )
     } finally {
+        canvas.restoreToCount(saveCount)
+        paint.shader = null
+    }
+}
+
+private fun applySkiaUnitVerticalOverlay(
+    canvas: org.jetbrains.skia.Canvas,
+    paint: SkiaPaint,
+    unitShader: SkiaShader,
+    spanH: Float,
+    rect: SkiaRect,
+) {
+    if (!spanH.isFinite() || spanH <= 0.01f) return
+    paint.isAntiAlias = false
+    paint.blendMode = SkiaBlendMode.SRC_OVER
+    paint.colorFilter = null
+    paint.shader = unitShader
+    val saveCount = canvas.save()
+    try {
+        canvas.scale(1f, spanH)
+        canvas.drawRect(
+            SkiaRect.makeLTRB(rect.left, rect.top / spanH, rect.right, rect.bottom / spanH),
+            paint,
+        )
+    } finally {
+        canvas.restoreToCount(saveCount)
         paint.shader = null
     }
 }
@@ -3007,7 +2940,15 @@ private fun applySkiaLinearOverlay(
     rect: SkiaRect,
 ) {
     SkiaShader.makeLinearGradient(x0, y0, x1, y1, colors, stops).use { shader ->
-        applySkiaShaderOverlay(canvas, paint, shader, rect)
+        paint.isAntiAlias = false
+        paint.blendMode = SkiaBlendMode.SRC_OVER
+        paint.colorFilter = null
+        paint.shader = shader
+        try {
+            canvas.drawRect(rect, paint)
+        } finally {
+            paint.shader = null
+        }
     }
 }
 
@@ -3243,10 +3184,10 @@ private fun PassAvatarBleedCore(
                                 sampling = SamplingMode.LINEAR,
                             )
                             val ov = heightShaders.lightB1Overlay(
-                                w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, lightB1OverlayColors,
+                                isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, lightB1OverlayColors,
                             )
                             if (ov != null) {
-                                applySkiaShaderOverlay(skiaCanvas, paint, ov, fullRect)
+                                applySkiaUnitHorizontalOverlay(skiaCanvas, paint, ov, w, fullRect)
                             } else {
                                 applySkiaLinearOverlay(
                                     canvas = skiaCanvas,
@@ -3260,9 +3201,9 @@ private fun PassAvatarBleedCore(
                                     rect = fullRect,
                                 )
                             }
-                            val hMask = heightShaders.lightB1HMask(w)
+                            val hMask = PassBleedMasks.lightB1HMaskUnitShader.takeIf { !it.isClosed }
                             if (hMask != null) {
-                                applySkiaShaderMask(skiaCanvas, paint, hMask, fullRect)
+                                applySkiaUnitHorizontalMask(skiaCanvas, paint, hMask, w, fullRect)
                             } else {
                                 applySkiaLinearMask(
                                     canvas = skiaCanvas,
@@ -3296,9 +3237,9 @@ private fun PassAvatarBleedCore(
                             radialEdgeColor = baseColor.copy(alpha = 0.78f),
                             sampling = sharpSampling,
                         )
-                        val hMask = heightShaders.lightB2HMask(w)
+                        val hMask = PassBleedMasks.lightB2HMaskUnitShader.takeIf { !it.isClosed }
                         if (hMask != null) {
-                            applySkiaShaderMask(skiaCanvas, paint, hMask, fullRect)
+                            applySkiaUnitHorizontalMask(skiaCanvas, paint, hMask, w, fullRect)
                         } else {
                             applySkiaLinearMask(
                                 canvas = skiaCanvas,
@@ -3342,15 +3283,15 @@ private fun PassAvatarBleedCore(
                             )
                             val ov = if (isDark) {
                                 heightShaders.stdB1DarkOverlay(
-                                    w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, stdB1DarkOverlayColors,
+                                    isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, stdB1DarkOverlayColors,
                                 )
                             } else {
                                 heightShaders.stdB1LightOverlay(
-                                    w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, stdB1LightOverlayColors,
+                                    isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, stdB1LightOverlayColors,
                                 )
                             }
                             if (ov != null) {
-                                applySkiaShaderOverlay(skiaCanvas, paint, ov, fullRect)
+                                applySkiaUnitHorizontalOverlay(skiaCanvas, paint, ov, w, fullRect)
                             } else if (isDark) {
                                 applySkiaLinearOverlay(
                                     canvas = skiaCanvas,
@@ -3376,9 +3317,9 @@ private fun PassAvatarBleedCore(
                                     rect = fullRect,
                                 )
                             }
-                            val hMask = heightShaders.stdB1HMask(w)
+                            val hMask = PassBleedMasks.stdB1HMaskUnitShader.takeIf { !it.isClosed }
                             if (hMask != null) {
-                                applySkiaShaderMask(skiaCanvas, paint, hMask, fullRect)
+                                applySkiaUnitHorizontalMask(skiaCanvas, paint, hMask, w, fullRect)
                             } else {
                                 applySkiaLinearMask(
                                     canvas = skiaCanvas,
@@ -3392,9 +3333,9 @@ private fun PassAvatarBleedCore(
                                     rect = fullRect,
                                 )
                             }
-                            val vMask = heightShaders.stdB1VMask(h)
+                            val vMask = PassBleedMasks.stdB1VMaskUnitShader.takeIf { !it.isClosed }
                             if (vMask != null) {
-                                applySkiaShaderMask(skiaCanvas, paint, vMask, fullRect)
+                                applySkiaUnitVerticalMask(skiaCanvas, paint, vMask, h, fullRect)
                             } else {
                                 applySkiaLinearMask(
                                     canvas = skiaCanvas,
@@ -3430,9 +3371,9 @@ private fun PassAvatarBleedCore(
                             sampling = sharpSampling,
                         )
                         if (isDark) {
-                            val vignette = heightShaders.stdB2Vignette(h)
+                            val vignette = PassBleedMasks.stdB2VignetteUnitShader.takeIf { !it.isClosed }
                             if (vignette != null) {
-                                applySkiaShaderOverlay(skiaCanvas, paint, vignette, sharpRect)
+                                applySkiaUnitVerticalOverlay(skiaCanvas, paint, vignette, h, sharpRect)
                             } else {
                                 applySkiaLinearOverlay(
                                     canvas = skiaCanvas,
@@ -3447,9 +3388,9 @@ private fun PassAvatarBleedCore(
                                 )
                             }
                         }
-                        val hMask = heightShaders.stdB2HMask(sharpW)
+                        val hMask = PassBleedMasks.stdB2HMaskUnitShader.takeIf { !it.isClosed }
                         if (hMask != null) {
-                            applySkiaShaderMask(skiaCanvas, paint, hMask, sharpRect)
+                            applySkiaUnitHorizontalMask(skiaCanvas, paint, hMask, sharpW, sharpRect)
                         } else {
                             applySkiaLinearMask(
                                 canvas = skiaCanvas,
@@ -3463,9 +3404,9 @@ private fun PassAvatarBleedCore(
                                 rect = sharpRect,
                             )
                         }
-                        val vMask = heightShaders.stdB2VMask(h)
+                        val vMask = PassBleedMasks.stdB2VMaskUnitShader.takeIf { !it.isClosed }
                         if (vMask != null) {
-                            applySkiaShaderMask(skiaCanvas, paint, vMask, sharpRect)
+                            applySkiaUnitVerticalMask(skiaCanvas, paint, vMask, h, sharpRect)
                         } else {
                             applySkiaLinearMask(
                                 canvas = skiaCanvas,
@@ -3499,9 +3440,9 @@ private fun PassAvatarBleedCore(
                         sampling = sharpSampling,
                     )
                     if (isDark) {
-                        val vignette = heightShaders.legacyVignette(h)
+                        val vignette = PassBleedMasks.legacyVignetteUnitShader.takeIf { !it.isClosed }
                         if (vignette != null) {
-                            applySkiaShaderOverlay(skiaCanvas, paint, vignette, fullRect)
+                            applySkiaUnitVerticalOverlay(skiaCanvas, paint, vignette, h, fullRect)
                         } else {
                             applySkiaLinearOverlay(
                                 canvas = skiaCanvas,
@@ -3516,10 +3457,10 @@ private fun PassAvatarBleedCore(
                             )
                         }
                         val ov = heightShaders.legacyDarkOverlay(
-                            w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, legacyDarkOverlayColors,
+                            isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, legacyDarkOverlayColors,
                         )
                         if (ov != null) {
-                            applySkiaShaderOverlay(skiaCanvas, paint, ov, fullRect)
+                            applySkiaUnitHorizontalOverlay(skiaCanvas, paint, ov, w, fullRect)
                         } else {
                             applySkiaLinearOverlay(
                                 canvas = skiaCanvas,
@@ -3535,10 +3476,10 @@ private fun PassAvatarBleedCore(
                         }
                     } else {
                         val ov = heightShaders.legacyLightOverlay(
-                            w, isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, legacyLightOverlayColors,
+                            isDark, baseArgb, accentArgb, cardBgArgb, windowBgArgb, legacyLightOverlayColors,
                         )
                         if (ov != null) {
-                            applySkiaShaderOverlay(skiaCanvas, paint, ov, fullRect)
+                            applySkiaUnitHorizontalOverlay(skiaCanvas, paint, ov, w, fullRect)
                         } else {
                             applySkiaLinearOverlay(
                                 canvas = skiaCanvas,
@@ -3553,9 +3494,9 @@ private fun PassAvatarBleedCore(
                             )
                         }
                     }
-                    val hMask = heightShaders.legacyHMask(w)
+                    val hMask = PassBleedMasks.legacyHMaskUnitShader.takeIf { !it.isClosed }
                     if (hMask != null) {
-                        applySkiaShaderMask(skiaCanvas, paint, hMask, fullRect)
+                        applySkiaUnitHorizontalMask(skiaCanvas, paint, hMask, w, fullRect)
                     } else {
                         applySkiaLinearMask(
                             canvas = skiaCanvas,

@@ -3,6 +3,8 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -59,8 +62,11 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.data.*
@@ -936,21 +942,20 @@ private fun MonitorWorkbenchBody(
             val inspectorTargetVisible = wide && showInspector
             val inspectorPanelWidth = 252.dp
             val inspectorTotalSlotWidth = 252.8.dp
+            val inspectorShadowWidth = 14.dp
             val isWindowResizing = LocalIsWindowResizing.current
             LaunchedEffect(wide) {
                 if (!wide) {
                     onAutoHideInspectorWhenNarrow()
                 }
             }
-            // 收起动画期间冻结最近展示的抽屉 ID，避免 selectedId 置空后中途闪切为总览面板。
-            var lastDrawerTargetId by remember { mutableStateOf(selectedId) }
-            LaunchedEffect(inspectorTargetVisible, selectedId) {
-                if (inspectorTargetVisible) {
-                    lastDrawerTargetId = selectedId
-                }
+            // 收起动画期间用无订阅引用同步冻结最近展示的抽屉 ID，零额外重组且避免 selectedId 置空后闪切总览面板。
+            val lastDrawerTargetRef = remember { object { var id: String? = selectedId } }
+            if (inspectorTargetVisible) {
+                lastDrawerTargetRef.id = selectedId
             }
 
-            // 同一进度同时驱动「左侧列表右留白」与「右侧边栏水平位移」，确保开合过程左/右边界 0 缝隙同速共推，彻底消除跳变与遮挡
+            // 临界阻尼弹簧驱动抽屉进度，仅在 Layout / drawBehind 阶段读取，实现零每帧重组与快速打断无缝衔接
             val drawerAnim = remember { Animatable(if (inspectorTargetVisible) 1f else 0f) }
             LaunchedEffect(inspectorTargetVisible, isWindowResizing) {
                 val target = if (inspectorTargetVisible) 1f else 0f
@@ -959,196 +964,241 @@ private fun MonitorWorkbenchBody(
                 } else {
                     drawerAnim.animateTo(
                         targetValue = target,
-                        animationSpec = tween(
-                            durationMillis = if (inspectorTargetVisible) 260 else 210,
-                            easing = AppMotion.EaseDrawer,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = if (inspectorTargetVisible) 620f else 780f,
+                            visibilityThreshold = 0.002f,
                         ),
                     )
                 }
             }
-            val drawerProgress = if (wide) drawerAnim.value.coerceIn(0f, 1f) else 0f
-            val drawerTarget = if (inspectorTargetVisible) 1f else 0f
-            val isDrawerAnimating = wide &&
-                (drawerAnim.isRunning || kotlin.math.abs(drawerAnim.value - drawerTarget) > 0.001f)
-            val animatedReservedEndDp = inspectorTotalSlotWidth * drawerProgress
+            val inspectorTargetVisibleState = rememberUpdatedState(inspectorTargetVisible)
+            val drawerMounted by remember(wide, drawerAnim) {
+                derivedStateOf { wide && (inspectorTargetVisibleState.value || drawerAnim.value > 0.002f) }
+            }
+            val isDrawerAnimating by remember(wide, drawerAnim) {
+                derivedStateOf {
+                    if (!wide) {
+                        false
+                    } else {
+                        val target = if (inspectorTargetVisibleState.value) 1f else 0f
+                        drawerAnim.isRunning || kotlin.math.abs(drawerAnim.value - target) > 0.002f
+                    }
+                }
+            }
+            val drawerProgressProvider = remember(drawerAnim) { { drawerAnim.value } }
             var drawerWasVisible by remember { mutableStateOf(inspectorTargetVisible) }
             SideEffect { drawerWasVisible = inspectorTargetVisible }
 
-            Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
-                // 抽屉 260ms 推拉期间宽度每帧变化，临时对左侧卡片启用轻量缩放态，杜绝 12 卡×5=60 个原生 Shader 每帧反复重建；落定即恢复完整质感
-                CompositionLocalProvider(
-                    LocalIsWindowResizing provides (isWindowResizing || isDrawerAnimating),
-                ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp + animatedReservedEndDp, top = 12.dp)
-                        .guideAnchor(GuideAnchorId.MONITOR_CONTENT_AREA),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    if (streamers.isNotEmpty()) MonitorFilterSearchBar(
-                        totalCount = streamers.size,
-                        liveCount = rows.count { it.isLive },
-                        recordingCount = activeSessions.count { it.phase == Phase.RECORDING || it.phase == Phase.PREPARING },
-                        replayCount = bufferingReplayKeys.size,
-                        queuedCount = statuses.values.count { it.phase == MonitorPhase.QUEUED },
-                        attentionCount = attention.size,
-                        maxConcurrentRecordings = config.maxConcurrentRecordings,
-                        selectedFilter = filterKind,
-                        searchQuery = searchQuery,
-                        allowRecordingPulse = allowRecordingPulse,
-                        attentionFocus = attentionFocus,
-                        viewMode = viewMode,
-                        onViewChange = onViewChange,
-                        onSelectFilter = onSelectFilter,
-                        onSearchQueryChange = onSearchQueryChange,
-                        onAttentionClick = { onOpenAttention(wide) },
-                        ms = ms,
-                    )
+            val liveCount = remember(rows) { rows.count { it.isLive } }
+            val recordingCount = remember(activeSessions) {
+                activeSessions.count { it.phase == Phase.RECORDING || it.phase == Phase.PREPARING }
+            }
+            val queuedCount = remember(statuses) { statuses.values.count { it.phase == MonitorPhase.QUEUED } }
+            val currentWide by rememberUpdatedState(wide)
+            val currentStreamers by rememberUpdatedState(streamers)
+            val currentOnReorderStreamers by rememberUpdatedState(onReorderStreamers)
+            val currentOnRoomAction by rememberUpdatedState(onRoomAction)
+            val currentOnAddMarker by rememberUpdatedState(onAddMarker)
+            val currentOnSplitSegment by rememberUpdatedState(onSplitSegment)
+            val currentOnOpenRoom by rememberUpdatedState(onOpenRoom)
+            val currentOnOpenAttention by rememberUpdatedState(onOpenAttention)
+            val onAttentionClick = remember { { currentOnOpenAttention(currentWide) } }
 
-                    if (visibleRows.isEmpty()) {
-                        val emptyConfig = streamers.isEmpty()
-                        DesktopStatePanel(
-                            state = DesktopContentState.Empty(
-                                if (emptyConfig) Icons.Default.LiveTv else Icons.Outlined.Radar,
-                                if (emptyConfig) ms.emptyNoStreamersTitle else ms.emptyNoMatchesTitle,
-                                if (emptyConfig) ms.emptyNoStreamersBody else ms.emptyNoMatchesBody,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(bottom = 18.dp)
-                                .appleCardSurface(AppDimens.RadiusCard),
-                            action = if (emptyConfig) {
-                                {
-                                    AddRoomButton(
-                                        onAdd,
-                                        Modifier
-                                            .focusRequester(addFocus)
-                                            .height(36.dp)
-                                            .guideAnchor(GuideAnchorId.MONITOR_ADD_STREAMER),
-                                    )
-                                }
-                            } else {
-                                { MonitorButton(ms.clearFiltersLabel, onClearFilters, tonal = true) }
-                            },
+            MonitorSplitDrawerLayout(
+                wide = wide,
+                drawerSlotWidth = inspectorTotalSlotWidth,
+                drawerShadowWidth = inspectorShadowWidth,
+                drawerProgressProvider = drawerProgressProvider,
+                showDrawer = drawerMounted,
+                modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds(),
+                mainContent = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = 24.dp, end = 24.dp, top = 12.dp)
+                            .guideAnchor(GuideAnchorId.MONITOR_CONTENT_AREA),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (streamers.isNotEmpty()) MonitorFilterSearchBar(
+                            totalCount = streamers.size,
+                            liveCount = liveCount,
+                            recordingCount = recordingCount,
+                            replayCount = bufferingReplayKeys.size,
+                            queuedCount = queuedCount,
+                            attentionCount = attention.size,
+                            maxConcurrentRecordings = config.maxConcurrentRecordings,
+                            selectedFilter = filterKind,
+                            searchQuery = searchQuery,
+                            allowRecordingPulse = allowRecordingPulse,
+                            attentionFocus = attentionFocus,
+                            viewMode = viewMode,
+                            onViewChange = onViewChange,
+                            onSelectFilter = onSelectFilter,
+                            onSearchQueryChange = onSearchQueryChange,
+                            onAttentionClick = onAttentionClick,
+                            ms = ms,
+                            wide = wide,
+                            drawerSlotWidth = inspectorTotalSlotWidth,
+                            drawerProgressProvider = drawerProgressProvider,
                         )
-                    } else {
-                        val isDark = AppleColors.isDark
-                        DraggableCardGrid(
-                            items = visibleRows,
-                            key = { it.streamer.id },
-                            columns = colCount,
-                            gridState = gridState,
-                            verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp),
-                            cardCornerRadius = if (compact) 10.dp else AppDimens.RoomCardRadius,
-                            contentPadding = PaddingValues(start = 4.dp, top = 6.dp, end = 12.dp, bottom = 22.dp),
-                            dragEnabled = visibleRows.size > 1,
-                            allowMotion = allowRecordingPulse,
-                            itemBorderColor = { row -> PlatformBrand.accentBarOf(row.streamer.platform, isDark) },
-                            onReorderCommit = { reorderedVisibleIds ->
-                                val nextAllIds = applyVisibleSubsetOrder(
-                                    allIds = streamers.map { it.id },
-                                    reorderedVisibleIds = reorderedVisibleIds,
-                                )
-                                onReorderStreamers(nextAllIds)
-                            },
-                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                        ) { row, isPlaceholder, isDragOverlay, dragActive ->
-                            val streamer = row.streamer
-                            val replay = replayFor(row)
-                            val cardLabel = roomLabelsOf(
-                                streamer.platform.key,
-                                streamer.roomId,
-                                streamer.recordName,
-                                directory,
-                            ).main
-                            val activeSession = sessionFor(row)
-                            PlatformPassCard(
-                                compact = compact,
-                                row = row,
-                                label = cardLabel,
-                                entry = directory[streamer.sessionKey],
-                                session = activeSession,
-                                allowMotion = allowRecordingPulse,
-                                selected = wide && showInspector && streamer.id == selectedId,
-                                restoreFocus = restoreRoomId == streamer.id,
-                                onFocusRestored = onRestoreFocusCleared,
-                                onDetails = { onOpenRoom(streamer.id, wide) },
-                                onAction = { action ->
-                                    when (action) {
-                                        MonitorRoomAction.Mark -> activeSession?.let(onAddMarker)
-                                        MonitorRoomAction.SplitSegment -> activeSession?.let(onSplitSegment)
-                                        else -> onRoomAction(streamer, action)
-                                    }
-                                },
-                                replaySession = replay,
-                                isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
-                                hotkeyLabel = hotkeyLabel,
-                                isReplayPinned = streamer.sessionKey == pinnedReplayKey,
-                                isDragOverlay = isDragOverlay,
-                                suppressHover = dragActive || isPlaceholder,
-                                showDragHint = visibleRows.size > 1,
-                                markOverlay = if (activeSession != null && activeSession.phase == Phase.RECORDING) {
+
+                        if (visibleRows.isEmpty()) {
+                            val emptyConfig = streamers.isEmpty()
+                            DesktopStatePanel(
+                                state = DesktopContentState.Empty(
+                                    if (emptyConfig) Icons.Default.LiveTv else Icons.Outlined.Radar,
+                                    if (emptyConfig) ms.emptyNoStreamersTitle else ms.emptyNoMatchesTitle,
+                                    if (emptyConfig) ms.emptyNoStreamersBody else ms.emptyNoMatchesBody,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxWidth()
+                                    .padding(bottom = 18.dp)
+                                    .appleCardSurface(AppDimens.RadiusCard),
+                                action = if (emptyConfig) {
                                     {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                        ) {
-                                            LiveCardSplitButton(
-                                                pending = activeSession.splitPending,
-                                                onClick = { onSplitSegment(activeSession) },
-                                                modifier = if (isDragOverlay) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.testTag("monitor-split:${streamer.id}")
-                                                },
-                                            )
-                                            LiveCardMarkPill(
-                                                markerCount = activeSession.markers.size,
-                                                allowMotion = allowRecordingPulse,
-                                                onClick = { onAddMarker(activeSession) },
-                                                modifier = if (isDragOverlay) {
-                                                    Modifier
-                                                } else {
-                                                    Modifier.testTag("monitor-mark:${streamer.id}")
-                                                },
-                                            )
-                                        }
+                                        AddRoomButton(
+                                            onAdd,
+                                            Modifier
+                                                .focusRequester(addFocus)
+                                                .height(36.dp)
+                                                .guideAnchor(GuideAnchorId.MONITOR_ADD_STREAMER),
+                                        )
                                     }
                                 } else {
-                                    null
+                                    { MonitorButton(ms.clearFiltersLabel, onClearFilters, tonal = true) }
                                 },
                             )
+                        } else {
+                            val isDark = AppleColors.isDark
+                            val gridKey = remember { { row: MonitorRowModel -> row.streamer.id } }
+                            val gridBorderColor = remember(isDark) {
+                                { row: MonitorRowModel -> PlatformBrand.accentBarOf(row.streamer.platform, isDark) }
+                            }
+                            val gridOnReorder = remember {
+                                { reorderedVisibleIds: List<String> ->
+                                    val nextAllIds = applyVisibleSubsetOrder(
+                                        allIds = currentStreamers.map { it.id },
+                                        reorderedVisibleIds = reorderedVisibleIds,
+                                    )
+                                    currentOnReorderStreamers(nextAllIds)
+                                }
+                            }
+                            DraggableCardGrid(
+                                items = visibleRows,
+                                key = gridKey,
+                                columns = colCount,
+                                gridState = gridState,
+                                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 14.dp),
+                                cardCornerRadius = if (compact) 10.dp else AppDimens.RoomCardRadius,
+                                contentPadding = PaddingValues(start = 4.dp, top = 6.dp, end = 12.dp, bottom = 22.dp),
+                                dragEnabled = visibleRows.size > 1,
+                                allowMotion = allowRecordingPulse,
+                                animatePlacement = !isDrawerAnimating,
+                                itemBorderColor = gridBorderColor,
+                                onReorderCommit = gridOnReorder,
+                                modifier = Modifier.weight(1f).fillMaxWidth(),
+                            ) { row, isPlaceholder, isDragOverlay, dragActive ->
+                                val streamer = row.streamer
+                                val replay = replayFor(row)
+                                val cardLabel = remember(streamer.platform.key, streamer.roomId, streamer.recordName, directory) {
+                                    roomLabelsOf(
+                                        streamer.platform.key,
+                                        streamer.roomId,
+                                        streamer.recordName,
+                                        directory,
+                                    ).main
+                                }
+                                val activeSession = sessionFor(row)
+                                val currentActiveSession by rememberUpdatedState(activeSession)
+                                val currentStreamer by rememberUpdatedState(streamer)
+                                val onCardDetails = remember(streamer.id) {
+                                    { currentOnOpenRoom(streamer.id, currentWide) }
+                                }
+                                val onCardAction = remember<(MonitorRoomAction) -> Unit>(streamer.id) {
+                                    { action ->
+                                        when (action) {
+                                            MonitorRoomAction.Mark -> currentActiveSession?.let(currentOnAddMarker)
+                                            MonitorRoomAction.SplitSegment -> currentActiveSession?.let(currentOnSplitSegment)
+                                            else -> currentOnRoomAction(currentStreamer, action)
+                                        }
+                                    }
+                                }
+                                PlatformPassCard(
+                                    compact = compact,
+                                    row = row,
+                                    label = cardLabel,
+                                    entry = directory[streamer.sessionKey],
+                                    session = activeSession,
+                                    allowMotion = allowRecordingPulse,
+                                    selected = wide && showInspector && streamer.id == selectedId,
+                                    restoreFocus = restoreRoomId == streamer.id,
+                                    onFocusRestored = onRestoreFocusCleared,
+                                    onDetails = onCardDetails,
+                                    onAction = onCardAction,
+                                    replaySession = replay,
+                                    isHotkeyTarget = streamer.sessionKey == hotkeyTargetKey,
+                                    hotkeyLabel = hotkeyLabel,
+                                    isReplayPinned = streamer.sessionKey == pinnedReplayKey,
+                                    isDragOverlay = isDragOverlay,
+                                    suppressHover = dragActive || isPlaceholder,
+                                    showDragHint = visibleRows.size > 1,
+                                    markOverlay = if (activeSession != null && activeSession.phase == Phase.RECORDING) {
+                                        {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                LiveCardSplitButton(
+                                                    pending = activeSession.splitPending,
+                                                    onClick = { onSplitSegment(activeSession) },
+                                                    modifier = if (isDragOverlay) {
+                                                        Modifier
+                                                    } else {
+                                                        Modifier.testTag("monitor-split:${streamer.id}")
+                                                    },
+                                                )
+                                                LiveCardMarkPill(
+                                                    markerCount = activeSession.markers.size,
+                                                    allowMotion = allowRecordingPulse,
+                                                    onClick = { onAddMarker(activeSession) },
+                                                    modifier = if (isDragOverlay) {
+                                                        Modifier
+                                                    } else {
+                                                        Modifier.testTag("monitor-mark:${streamer.id}")
+                                                    },
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                            }
                         }
                     }
-                }
-                }
-
-                // 右侧检视抽屉：与左侧列边距共用 drawerAnim，自带渐隐边界投射与纯 GPU 平滑推拉，刚开启时不叠内部水平位移
-                if (wide && (inspectorTargetVisible || drawerAnim.value > 0.002f)) {
+                },
+                drawerContent = {
                     val isDarkDrawer = AppleColors.isDark
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                val p = drawerAnim.value
-                                translationX = (1f - p) * inspectorTotalSlotWidth.toPx()
-                                alpha = (0.15f + p * 0.85f).coerceIn(0f, 1f)
-                            },
-                    ) {
+                    val shadowBrush = remember(isDarkDrawer) {
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            0.62f to Color.Black.copy(alpha = if (isDarkDrawer) 0.04f else 0.018f),
+                            1f to Color.Black.copy(alpha = if (isDarkDrawer) 0.16f else 0.065f),
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxSize()) {
                         Box(
                             modifier = Modifier
-                                .width(14.dp)
+                                .width(inspectorShadowWidth)
                                 .fillMaxHeight()
-                                .background(
-                                    Brush.horizontalGradient(
-                                        0f to Color.Transparent,
-                                        0.62f to Color.Black.copy(alpha = if (isDarkDrawer) 0.04f else 0.018f),
-                                        1f to Color.Black.copy(alpha = if (isDarkDrawer) 0.16f else 0.065f),
-                                    ),
-                                ),
+                                .drawBehind {
+                                    val p = drawerProgressProvider().coerceIn(0f, 1f)
+                                    if (p > 0.002f) {
+                                        drawRect(brush = shadowBrush, alpha = p)
+                                    }
+                                },
                         )
                         Row(
                             modifier = Modifier
@@ -1175,7 +1225,7 @@ private fun MonitorWorkbenchBody(
                             Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
                             val panelModifier = Modifier.width(inspectorPanelWidth).fillMaxHeight().background(AppleColors.SidebarBackground)
                             AnimatedContent(
-                                targetState = if (inspectorTargetVisible) selectedId else lastDrawerTargetId,
+                                targetState = if (inspectorTargetVisible) selectedId else lastDrawerTargetRef.id,
                                 transitionSpec = {
                                     if (isWindowResizing || !drawerWasVisible) {
                                         androidx.compose.animation.EnterTransition.None togetherWith
@@ -1249,8 +1299,8 @@ private fun MonitorWorkbenchBody(
                             }
                         }
                     }
-                }
-            }
+                },
+            )
         }
         when (overlay) {
             MonitorOverlay.Attention -> MonitorDetailDialog(ms.overviewTitle, onDismissOverlay) {
@@ -1287,6 +1337,44 @@ private fun MonitorWorkbenchBody(
                 }
             }
             null -> Unit
+        }
+    }
+}
+
+@Composable
+private fun MonitorSplitDrawerLayout(
+    wide: Boolean,
+    drawerSlotWidth: Dp,
+    drawerShadowWidth: Dp,
+    drawerProgressProvider: () -> Float,
+    showDrawer: Boolean,
+    mainContent: @Composable () -> Unit,
+    drawerContent: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Layout(
+        modifier = modifier,
+        content = {
+            Box { mainContent() }
+            if (showDrawer) {
+                Box { drawerContent() }
+            }
+        },
+    ) { measurables, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val p = if (wide) drawerProgressProvider().coerceIn(0f, 1f) else 0f
+        val slotPx = drawerSlotWidth.roundToPx().coerceAtMost(w)
+        val shadowPx = drawerShadowWidth.roundToPx()
+        val reservedEndPx = (slotPx * p).roundToInt().coerceIn(0, slotPx)
+        val mainWidth = (w - reservedEndPx).coerceAtLeast(0)
+
+        val mainPlaceable = measurables[0].measure(Constraints.fixed(mainWidth, h))
+        val drawerPlaceable = measurables.getOrNull(1)?.measure(Constraints.fixed(slotPx + shadowPx, h))
+
+        layout(w, h) {
+            mainPlaceable.placeRelative(0, 0)
+            drawerPlaceable?.placeRelative(w - shadowPx - reservedEndPx, 0)
         }
     }
 }
@@ -1434,6 +1522,9 @@ private fun MonitorFilterSearchBar(
     onSearchQueryChange: (String) -> Unit,
     onAttentionClick: () -> Unit,
     ms: MonitorStrings,
+    wide: Boolean = false,
+    drawerSlotWidth: Dp = 0.dp,
+    drawerProgressProvider: () -> Float = { 0f },
 ) {
     Layout(modifier = Modifier.fillMaxWidth(), content = {
         FlowRow(
@@ -1543,15 +1634,86 @@ private fun MonitorFilterSearchBar(
     }) { children, constraints ->
         val width = constraints.maxWidth
         val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val gapPx = 12.dp.roundToPx()
+        val minToolsPx = 342.dp.roundToPx()
+        val maxToolsPx = 414.dp.roundToPx()
+        val rowGapPx = 8.dp.roundToPx()
+        val p = if (wide) drawerProgressProvider().coerceIn(0f, 1f) else 0f
+        val slotPx = if (wide) drawerSlotWidth.roundToPx() else 0
+        val reservedEndPx = (slotPx * p).roundToInt().coerceIn(0, slotPx)
+        val closedWidth = width + reservedEndPx
+        val openWidth = (closedWidth - slotPx).coerceAtLeast(0)
+
         val filters = children[0].measure(loose)
-        val remaining = width - filters.width - 12.dp.roundToPx()
-        val stacked = remaining < 342.dp.roundToPx()
-        val toolsWidth = if (stacked) width else minOf(remaining, 414.dp.roundToPx())
-        val tools = children[1].measure(loose.copy(minWidth = toolsWidth, maxWidth = toolsWidth))
-        val height = if (stacked) filters.height + 8.dp.roundToPx() + tools.height else maxOf(filters.height, tools.height)
-        layout(width, height) {
-            filters.placeRelative(0, if (stacked) 0 else (height - filters.height) / 2)
-            tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
+        val stackedClosed = (closedWidth - filters.width - gapPx) < minToolsPx
+        val stackedOpen = (openWidth - filters.width - gapPx) < minToolsPx
+
+        if (!wide || slotPx <= 0 || stackedClosed == stackedOpen || p <= 0.001f || p >= 0.999f) {
+            val remaining = width - filters.width - gapPx
+            val stacked = remaining < minToolsPx
+            val toolsWidth = if (stacked) width else minOf(remaining, maxToolsPx)
+            val tools = children[1].measure(loose.copy(minWidth = toolsWidth, maxWidth = toolsWidth))
+            val height = if (stacked) filters.height + rowGapPx + tools.height else maxOf(filters.height, tools.height)
+            layout(width, height) {
+                filters.placeRelative(0, if (stacked) 0 else (height - filters.height) / 2)
+                tools.placeRelative(width - tools.width, if (stacked) height - tools.height else (height - tools.height) / 2)
+            }
+        } else {
+            // 在 0..0.55 区间内完成栏高从单行到双行的完整展开，确保 tools 淡入阶段（p >= 0.55）零外溢、零压边。
+            val heightT = (p / 0.55f).coerceIn(0f, 1f)
+            if (p <= 0.30f) {
+                val outT = (p / 0.30f).coerceIn(0f, 1f)
+                val toolsMinW = minOf(200.dp.roundToPx(), width)
+                val toolsWidth = minOf((width - filters.width - gapPx).coerceAtLeast(0), maxToolsPx)
+                    .coerceAtLeast(toolsMinW)
+                val tools = children[1].measure(loose.copy(minWidth = toolsWidth, maxWidth = toolsWidth))
+                val height0 = maxOf(filters.height, tools.height)
+                val height1 = filters.height + rowGapPx + tools.height
+                val height = (height0 + (height1 - height0) * heightT).roundToInt()
+                val shiftY = 4.dp.toPx() * outT
+                layout(width, height) {
+                    filters.placeRelative(0, (height0 - filters.height) / 2)
+                    tools.placeRelativeWithLayer(
+                        x = width - tools.width,
+                        y = (height0 - tools.height) / 2,
+                    ) {
+                        alpha = 1f - outT
+                        translationY = shiftY
+                    }
+                }
+            } else if (p < 0.55f) {
+                val tools = children[1].measure(loose.copy(minWidth = width, maxWidth = width))
+                val height0 = maxOf(filters.height, tools.height)
+                val height1 = filters.height + rowGapPx + tools.height
+                val height = (height0 + (height1 - height0) * heightT).roundToInt()
+                layout(width, height) {
+                    filters.placeRelative(0, ((height0 - filters.height) / 2).coerceAtLeast(0))
+                    tools.placeRelativeWithLayer(
+                        x = 0,
+                        y = (height - tools.height).coerceAtLeast(filters.height),
+                    ) {
+                        alpha = 0f
+                    }
+                }
+            } else {
+                val inT = ((p - 0.55f) / 0.40f).coerceIn(0f, 1f)
+                val tools = children[1].measure(loose.copy(minWidth = width, maxWidth = width))
+                val height0 = maxOf(filters.height, tools.height)
+                val height1 = filters.height + rowGapPx + tools.height
+                val height = height1
+                val toolsY = (height - tools.height).coerceAtLeast(filters.height + rowGapPx)
+                val shiftY = -4.dp.toPx() * (1f - inT)
+                layout(width, height) {
+                    filters.placeRelative(0, ((height0 - filters.height) / 2 * (1f - inT)).roundToInt())
+                    tools.placeRelativeWithLayer(
+                        x = 0,
+                        y = toolsY,
+                    ) {
+                        alpha = inT
+                        translationY = shiftY
+                    }
+                }
+            }
         }
     }
 }

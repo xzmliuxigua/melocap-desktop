@@ -37,13 +37,30 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.scene.CanvasLayersComposeScene
+import androidx.compose.ui.scene.ComposeSceneContext
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsOwner
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asComposeImageBitmap
+import com.liverec.desktop.ui.components.PassAvatarBleed
+import com.liverec.desktop.ui.components.StreamerAvatarVisual
+import org.jetbrains.skia.Bitmap
+import org.jetbrains.skia.Surface
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.editing.ExportJob
@@ -964,6 +981,257 @@ class Batch6UiRedesignTest {
                 )
                 scene.capture("batch6-monitor-shell-light-1030-detail.png")
             }
+        }
+    }
+
+    @OptIn(ExperimentalComposeUiApi::class, InternalComposeUiApi::class)
+    @Test
+    fun `monitor drawer transition animates smoothly without overlap jump or glow downgrade`() {
+        val streamers = sampleStreamers()
+        val size = IntSize(1160, 680)
+        SwingUtilities.invokeAndWait {
+            val owners = mutableListOf<SemanticsOwner>()
+            val surface = Surface.makeRasterN32Premul(size.width, size.height)
+            val context = object : ComposeSceneContext {
+                override val platformContext = object : PlatformContext by PlatformContext.Empty {
+                    override val windowInfo = object : WindowInfo {
+                        override val isWindowFocused = true
+                        override val containerSize = size
+                    }
+                    override val semanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
+                        override fun onSemanticsOwnerAppended(owner: SemanticsOwner) { owners += owner }
+                        override fun onSemanticsOwnerRemoved(owner: SemanticsOwner) { owners -= owner }
+                        override fun onSemanticsChange(owner: SemanticsOwner) {}
+                        override fun onLayoutChange(owner: SemanticsOwner, semanticsNodeId: Int) {}
+                    }
+                }
+            }
+            val scene = CanvasLayersComposeScene(density = Density(1f), size = size, composeSceneContext = context)
+            try {
+                scene.setContent {
+                    LiveRecDesktopTheme(isDark = true) {
+                        Row(Modifier.fillMaxSize().background(AppleColors.WindowBackground)) {
+                            Box(Modifier.width(196.8.dp).fillMaxHeight().background(AppleColors.SidebarBackground))
+                            Box(Modifier.width(0.8.dp).fillMaxHeight().background(AppleColors.HairlineBorder))
+                            Box(Modifier.weight(1f).fillMaxHeight()) {
+                                MonitorWorkbench(
+                                    streamers = streamers,
+                                    statuses = emptyMap(),
+                                    activeSessions = emptyList(),
+                                    directory = emptyMap(),
+                                    config = MonitorConfig(),
+                                    isMonitoring = true,
+                                    allowRecordingPulse = true,
+                                    onAdd = {},
+                                    onBatchCheck = {},
+                                    onManualRecord = {},
+                                    onSniffer = {},
+                                    onToggleScheduling = {},
+                                    onRoomAction = { _, _ -> },
+                                    onOpenSettings = {},
+                                    wideThreshold = 820.dp,
+                                )
+                            }
+                        }
+                    }
+                }
+                var frameTime = System.nanoTime()
+                fun step(deltaMs: Long = 16L) {
+                    frameTime += deltaMs * 1_000_000L
+                    surface.canvas.clear(org.jetbrains.skia.Color.TRANSPARENT)
+                    scene.render(surface.canvas.asComposeCanvas(), frameTime)
+                }
+                fun nodes(): List<SemanticsNode> {
+                    fun walk(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::walk)
+                    return owners.flatMap { walk(it.rootSemanticsNode) }
+                }
+                fun findTag(tag: String): SemanticsNode? =
+                    nodes().firstOrNull { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
+                fun maxRegionLuma(
+                    x0Raw: Float,
+                    x1Raw: Float,
+                    y0Raw: Float,
+                    y1Raw: Float,
+                ): Double {
+                    val x0 = x0Raw.toInt().coerceIn(0, size.width - 1)
+                    val x1 = x1Raw.toInt().coerceIn(x0, size.width - 1)
+                    val y0 = y0Raw.toInt().coerceIn(0, size.height - 1)
+                    val y1 = y1Raw.toInt().coerceIn(y0, size.height - 1)
+                    val w = (x1 - x0 + 1).coerceAtLeast(1)
+                    val h = (y1 - y0 + 1).coerceAtLeast(1)
+                    val region = Bitmap()
+                    try {
+                        region.allocN32Pixels(w, h)
+                        assertTrue("读取离屏区域像素失败", surface.readPixels(region, x0, y0))
+                        var maxLuma = 0.0
+                        for (y in 0 until h) {
+                            for (x in 0 until w) {
+                                val argb = region.getColor(x, y)
+                                val r = (argb shr 16) and 0xFF
+                                val g = (argb shr 8) and 0xFF
+                                val b = argb and 0xFF
+                                val luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                                if (luma > maxLuma) maxLuma = luma
+                            }
+                        }
+                        return maxLuma
+                    } finally {
+                        region.close()
+                    }
+                }
+                // 采样卡片顶沿中右玻璃高光带（仅非降级态绘制，LocalIsWindowResizing = true 时整条消失）。
+                fun maxTopGlassRibbonLuma(cardBounds: androidx.compose.ui.geometry.Rect): Double = maxRegionLuma(
+                    x0Raw = cardBounds.left + cardBounds.width * 0.65f,
+                    x1Raw = cardBounds.left + cardBounds.width * 0.85f,
+                    y0Raw = cardBounds.top + 1f,
+                    y1Raw = cardBounds.top + 5f,
+                )
+
+                repeat(4) { step(16L) }
+                val s1InitialBounds = findTag("monitor-row:s1")!!.boundsInRoot
+                val s2InitialBounds = findTag("monitor-row:s2")!!.boundsInRoot
+                val replayBefore = findTag("monitor-kpi-replay")!!.boundsInRoot
+                val attentionBefore = findTag("monitor-attention")!!.boundsInRoot
+                val baselineRibbonLuma = maxTopGlassRibbonLuma(s1InitialBounds)
+                assertTrue("基线状态下卡片顶沿应绘制玻璃高光带 (luma=$baselineRibbonLuma)", baselineRibbonLuma > 150.0)
+
+                val trigger = findTag("monitor-details:s1")!!
+                assertTrue(trigger.config[SemanticsActions.OnClick].action?.invoke() == true)
+
+                var prevS1Top = s1InitialBounds.top
+                var prevDetailLeft = Float.MAX_VALUE
+                var maxSingleFrameTopJump = 0f
+                var sawIntermediateDrawer = false
+                for (i in 0 until 24) {
+                    step(16L)
+                    val s1 = findTag("monitor-row:s1")!!
+                    val s2 = findTag("monitor-row:s2")!!
+                    val detail = findTag("monitor-detail")
+                    val topDelta = kotlin.math.abs(s1.boundsInRoot.top - prevS1Top)
+                    if (topDelta > maxSingleFrameTopJump) maxSingleFrameTopJump = topDelta
+                    prevS1Top = s1.boundsInRoot.top
+                    if (detail != null && detail.boundsInRoot.width > 0f) {
+                        assertTrue(
+                            "展开过渡第 $i 帧右列卡片不应被抽屉遮挡 (s2.right=${s2.boundsInRoot.right}, detail.left=${detail.boundsInRoot.left})",
+                            s2.boundsInRoot.right <= detail.boundsInRoot.left + 2f,
+                        )
+                        if (detail.boundsInRoot.left > 910f && detail.boundsInRoot.left < 1155f) {
+                            sawIntermediateDrawer = true
+                            val midRibbonLuma = maxTopGlassRibbonLuma(s1.boundsInRoot)
+                            assertTrue(
+                                "抽屉滑行期间卡片不得降级卸掉顶沿玻璃高光带 (frame=$i, luma=$midRibbonLuma, base=$baselineRibbonLuma)",
+                                midRibbonLuma > 140.0,
+                            )
+                        }
+                        assertTrue(
+                            "展开过渡中抽屉左缘应单调向左推进 (frame=$i, prev=$prevDetailLeft, cur=${detail.boundsInRoot.left})",
+                            detail.boundsInRoot.left <= prevDetailLeft + 0.5f,
+                        )
+                        prevDetailLeft = detail.boundsInRoot.left
+                    }
+                }
+                assertTrue("应采样到抽屉展开中间帧", sawIntermediateDrawer)
+                assertTrue("单行切双行筛选栏过渡期间卡片首行单帧跳动应小于 20px (实际=$maxSingleFrameTopJump)", maxSingleFrameTopJump < 20f)
+                val s1SettledOpenBounds = findTag("monitor-row:s1")!!.boundsInRoot
+                val replayAfter = findTag("monitor-kpi-replay")!!.boundsInRoot
+                val attentionAfter = findTag("monitor-attention")!!.boundsInRoot
+                assertTrue(
+                    "1160dp 含侧栏展开抽屉后筛选栏应确实从单行切换至双行 (init=${s1InitialBounds.top}, open=${s1SettledOpenBounds.top}, s1=$s1InitialBounds, s2=$s2InitialBounds, replayBefore=$replayBefore, attentionBefore=$attentionBefore, replayAfter=$replayAfter, attentionAfter=$attentionAfter)",
+                    s1SettledOpenBounds.top > s1InitialBounds.top + 20f,
+                )
+                assertTrue("展开完成后应显示检视详情", findTag("monitor-detail") != null)
+
+                val closeBtn = nodes().firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.Text)?.joinToString("") { t -> t.text } == "关闭详情"
+                }!!
+                assertTrue(closeBtn.config[SemanticsActions.OnClick].action?.invoke() == true)
+                var closeTopJump = 0f
+                var prevCloseDetailLeft = findTag("monitor-detail")?.boundsInRoot?.left ?: 0f
+                var sawClosingMidFrame = false
+                for (i in 0 until 24) {
+                    step(16L)
+                    val s1 = findTag("monitor-row:s1")!!
+                    val s2 = findTag("monitor-row:s2")!!
+                    val detail = findTag("monitor-detail")
+                    assertTrue("收起滑行期间不应闪切为总览面板", findTag("monitor-context") == null)
+                    val topDelta = kotlin.math.abs(s1.boundsInRoot.top - prevS1Top)
+                    if (topDelta > closeTopJump) closeTopJump = topDelta
+                    prevS1Top = s1.boundsInRoot.top
+                    if (detail != null && detail.boundsInRoot.width > 0f) {
+                        assertTrue(
+                            "收起过渡第 $i 帧右列卡片不应被抽屉遮挡",
+                            s2.boundsInRoot.right <= detail.boundsInRoot.left + 2f,
+                        )
+                        assertTrue(
+                            "收起过渡中抽屉左缘应单调向右退出 (frame=$i, prev=$prevCloseDetailLeft, cur=${detail.boundsInRoot.left})",
+                            detail.boundsInRoot.left >= prevCloseDetailLeft - 0.5f,
+                        )
+                        prevCloseDetailLeft = detail.boundsInRoot.left
+                        if (detail.boundsInRoot.left > 910f && detail.boundsInRoot.left < 1155f) {
+                            sawClosingMidFrame = true
+                            val midRibbonLuma = maxTopGlassRibbonLuma(s1.boundsInRoot)
+                            assertTrue(
+                                "收起滑行期间卡片不得降级卸掉顶沿玻璃高光带 (frame=$i, luma=$midRibbonLuma)",
+                                midRibbonLuma > 140.0,
+                            )
+                        }
+                    }
+                }
+                assertTrue("应采样到抽屉收起中间帧", sawClosingMidFrame)
+                assertTrue("收起双行回单行期间卡片首行单帧跳动应小于 20px (实际=$closeTopJump)", closeTopJump < 20f)
+                repeat(10) { step(30L) }
+                assertTrue("收起完成后检视详情应卸载", findTag("monitor-detail") == null)
+            } finally {
+                scene.close()
+                surface.close()
+            }
+        }
+    }
+
+    @Test
+    fun `avatar bleed unit shaders render cleanly across widths and themes`() {
+        val skiaBitmap = Bitmap().apply {
+            allocN32Pixels(64, 64)
+            erase(0xFF4A90E2.toInt())
+        }
+        val testAvatar: ImageBitmap = skiaBitmap.asComposeImageBitmap()
+        try {
+            val visual = StreamerAvatarVisual(
+                bitmap = testAvatar,
+                dominantColor = Color(0xFF4A90E2),
+                glyph = "测",
+                cacheKey = "unit-shader-test",
+            )
+            for (dark in listOf(false, true)) {
+                for (splitMode in listOf(true, false)) {
+                    for (widthDp in listOf(220, 168)) {
+                        SwingUtilities.invokeAndWait {
+                            TypographyScene(IntSize(widthDp, 174), 1f) {
+                                LiveRecDesktopTheme(isDark = dark) {
+                                    PassAvatarBleed(
+                                        visual = visual,
+                                        isDark = dark,
+                                        glowAlpha = 0f,
+                                        normX = 0f,
+                                        normY = 0f,
+                                        splitMode = splitMode,
+                                        cleanLightSurface = !dark && splitMode,
+                                        isFastResize = false,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                            }.use { scene ->
+                                scene.render()
+                                val img = scene.snapshot()
+                                val sample = img.getRGB(16, img.height / 2)
+                                assertTrue("单位着色器路径应输出可见非透明像素 (dark=$dark, split=$splitMode, w=$widthDp)", (sample ushr 24) > 0)
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            skiaBitmap.close()
         }
     }
 }
