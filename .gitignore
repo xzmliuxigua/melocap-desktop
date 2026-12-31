@@ -14,3 +14,7 @@ local.properties
 /LiveRecDesktop-*-portable/
 /LiveRecDesktop-*-portable.zip
 /LiveRecDesktop-*-portable.zip.sha256
+
+# Rust 共享核心构建产物（源码纳入版本控制，编译输出不提交）
+/rust/target/
+/rust/dist/
