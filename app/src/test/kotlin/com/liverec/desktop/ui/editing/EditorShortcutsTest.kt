@@ -153,6 +153,9 @@ class EditorShortcutsTest {
         assertEquals(EditorShortcut.NEXT_SEAM, EditorShortcut.resolveKey(Key.RightBracket, ctrl = false, shift = false, textEditing = false))
         assertEquals(EditorShortcut.PREV_SEAM, EditorShortcut.resolveKey(Key.DirectionUp, ctrl = false, shift = false, textEditing = false))
         assertEquals(EditorShortcut.NEXT_SEAM, EditorShortcut.resolveKey(Key.DirectionDown, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.TOOL_SELECT, EditorShortcut.resolveKey(Key.A, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.TOOL_RAZOR, EditorShortcut.resolveKey(Key.B, ctrl = false, shift = false, textEditing = false))
+        assertEquals(EditorShortcut.SELECT_ALL, EditorShortcut.resolveKey(Key.A, ctrl = true, shift = false, textEditing = false))
         assertNull(EditorShortcut.resolveKey(Key.Q, ctrl = true, shift = false, textEditing = false))
         assertNull(EditorShortcut.resolveKey(Key.Q, ctrl = false, shift = false, textEditing = true))
     }

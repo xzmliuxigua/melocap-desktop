@@ -43,8 +43,12 @@ fun clampStageFraction(
  *
  * - 无弹幕密度条：外边距(6) + 容器上下内边距(10) + 工具条(32) + 间距(4) + 标尺(24) + 主轨(76) + 水平滚动条(10) = 162dp
  * - 有弹幕密度条：额外叠加弹幕密度条(30dp) + 与主轨间距(4dp) = 196dp
+ * - 有独立字幕轨：额外叠加字幕轨(34dp) + 间距(4dp) = +38dp
  */
-fun minTimelineHeightDp(hasDanmaku: Boolean): Float = if (hasDanmaku) 196f else 162f
+fun minTimelineHeightDp(hasDanmaku: Boolean, showSubtitleTrack: Boolean = false): Float {
+    val base = if (hasDanmaku) 196f else 162f
+    return if (showSubtitleTrack) base + 38f else base
+}
 
 /**
  * 依据当前窗口净高计算上半工作台的默认初始比例：

@@ -394,6 +394,7 @@ object MagnetSnap {
         edgeStartMillis: Long,
         hasLeftOrigin: Boolean,
         danmakuPeaksMs: List<Long> = emptyList(),
+        extraTargetsMs: List<Long> = emptyList(),
     ): List<MagnetTarget> {
         val primary = trimCandidates(
             segments = segments,
@@ -401,7 +402,7 @@ object MagnetSnap {
             playheadMs = playheadMs,
             excludeEdgeMillis = edgeStartMillis,
         )
-        val targets = ArrayList<MagnetTarget>(primary.size + danmakuPeaksMs.size + 1)
+        val targets = ArrayList<MagnetTarget>(primary.size + danmakuPeaksMs.size + extraTargetsMs.size + 1)
         for (ms in primary) {
             targets += MagnetTarget(ms, priority = 2)
         }
@@ -409,9 +410,39 @@ object MagnetSnap {
             val originPriority = if (playheadMs == edgeStartMillis) 2 else 1
             targets += MagnetTarget(edgeStartMillis, priority = originPriority)
         }
+        for (extra in extraTargetsMs) {
+            if (!hasLeftOrigin && abs(extra - edgeStartMillis) <= 1L) continue
+            targets += MagnetTarget(extra, priority = 1)
+        }
         for (peak in danmakuPeaksMs) {
             if (!hasLeftOrigin && abs(peak - edgeStartMillis) <= 1L) continue
             targets += MagnetTarget(peak, priority = 0)
+        }
+        return targets
+    }
+
+    /**
+     * 构造字幕块移动/边缘缩放时的跨轨磁吸目标：
+     * - 播放头与主轨片段接缝为 `priority = 2`；
+     * - 其它字幕块的起止边界为 `priority = 1`；
+     * - 弹幕波峰为 `priority = 0`。
+     */
+    fun subtitleSnapTargets(
+        seamsMillis: List<Long>,
+        playheadMs: Long,
+        otherSubtitleEdgesMs: List<Long>,
+        danmakuPeaksMs: List<Long> = emptyList(),
+    ): List<MagnetTarget> {
+        val targets = ArrayList<MagnetTarget>(seamsMillis.size + otherSubtitleEdgesMs.size + danmakuPeaksMs.size + 1)
+        targets += MagnetTarget(playheadMs.coerceAtLeast(0L), priority = 2)
+        for (seam in seamsMillis) {
+            targets += MagnetTarget(seam.coerceAtLeast(0L), priority = 2)
+        }
+        for (edge in otherSubtitleEdgesMs) {
+            targets += MagnetTarget(edge.coerceAtLeast(0L), priority = 1)
+        }
+        for (peak in danmakuPeaksMs) {
+            targets += MagnetTarget(peak.coerceAtLeast(0L), priority = 0)
         }
         return targets
     }

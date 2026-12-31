@@ -111,6 +111,8 @@ class PanelWeightsTest {
     fun `动态最小时间线高度按弹幕有无精确区分并守住底部轨道`() {
         assertEquals(162f, minTimelineHeightDp(hasDanmaku = false), 0.001f)
         assertEquals(196f, minTimelineHeightDp(hasDanmaku = true), 0.001f)
+        assertEquals(200f, minTimelineHeightDp(hasDanmaku = false, showSubtitleTrack = true), 0.001f)
+        assertEquals(234f, minTimelineHeightDp(hasDanmaku = true, showSubtitleTrack = true), 0.001f)
 
         // 980x640 最小窗口扣掉顶栏后约 569dp，有弹幕时时间线至少保住 196dp（含 30dp 密度条与 4dp 间距）
         val splitHeight = 569f

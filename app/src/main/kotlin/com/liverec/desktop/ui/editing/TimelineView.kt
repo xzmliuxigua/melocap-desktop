@@ -40,12 +40,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.LastPage
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.FirstPage
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
@@ -131,8 +140,13 @@ import com.liverec.desktop.ui.guide.guideAnchor
 import androidx.compose.ui.zIndex
 import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.EditorSubtitleItem
+import com.liverec.desktop.editing.MAX_SUBTITLE_LANES
 import com.liverec.desktop.editing.TrimEdge
+import com.liverec.desktop.editing.WaveformPeaks
+import com.liverec.desktop.editing.assignSubtitleLanes
 import com.liverec.desktop.editing.canSplitAt
 import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.sanitizeSpeed
@@ -261,6 +275,36 @@ fun TimelineView(
     onSplitAtMillis: ((Long) -> Unit)? = null,
     onTimelineBounds: ((Rect) -> Unit)? = null,
     onToggleDisableSelected: (() -> Unit)? = null,
+    subtitleItems: List<EditorSubtitleItem> = emptyList(),
+    showSubtitleTrack: Boolean = false,
+    selectedSubtitleId: String? = null,
+    subtitleTrackHidden: Boolean = false,
+    subtitleTrackLocked: Boolean = false,
+    mainTrackLocked: Boolean = false,
+    mainTrackMuted: Boolean = false,
+    toolMode: EditorToolMode = EditorToolMode.SELECT,
+    onToolModeChange: ((EditorToolMode) -> Unit)? = null,
+    onToggleSubtitleHidden: (() -> Unit)? = null,
+    onToggleSubtitleLocked: (() -> Unit)? = null,
+    onToggleMainLocked: (() -> Unit)? = null,
+    onToggleMainMuted: (() -> Unit)? = null,
+    onSelectSubtitle: ((String) -> Unit)? = null,
+    onSubtitleGestureStart: (() -> Unit)? = null,
+    onSubtitleGestureEnd: (() -> Unit)? = null,
+    onMoveSubtitleFromOrigin: ((String, Long) -> Unit)? = null,
+    onTrimSubtitleFromOrigin: ((String, TrimEdge, Long) -> Unit)? = null,
+    onCommitSubtitleText: ((String, String) -> Unit)? = null,
+    onSplitSubtitleAt: ((String, Long) -> Unit)? = null,
+    onMergeNextSubtitle: ((String) -> Unit)? = null,
+    onDeleteSubtitle: ((String) -> Unit)? = null,
+    onAddSubtitleAt: ((Long) -> Unit)? = null,
+    onTextEditingChange: ((Boolean) -> Unit)? = null,
+    segmentMaterials: Map<String, ClipMaterial> = emptyMap(),
+    waveformPeaksByPath: Map<String, WaveformPeaks> = emptyMap(),
+    thumbCache: TimelineThumbnailCache? = null,
+    showWaveforms: Boolean = true,
+    showMultiFrameThumbs: Boolean = true,
+    onToggleDanmakuCollapse: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -339,6 +383,11 @@ fun TimelineView(
         seamTargets + danmakuPeakTargets
     }
     val dragSnapTargetsState = rememberUpdatedState(dragSnapTargets)
+    val hoverTimeMsState = remember { mutableStateOf<Long?>(null) }
+    val subtitleLaneCount = remember(subtitleItems) {
+        (assignSubtitleLanes(subtitleItems, MAX_SUBTITLE_LANES).maxOfOrNull { it.lane + 1 } ?: 1)
+            .coerceIn(1, MAX_SUBTITLE_LANES)
+    }
     val tailPaddingPx = with(density) { 48.dp.toPx() }
     val tailPaddingPxState = rememberUpdatedState(tailPaddingPx)
     val wheelStepPx = with(density) { 84.dp.toPx() }
@@ -758,11 +807,24 @@ fun TimelineView(
                 onToggleDisableSelected = onToggleDisableSelected,
                 onQuickSave = onQuickSave,
                 onToggleMagnet = onToggleMagnet,
+                toolMode = toolMode,
+                onToolModeChange = onToolModeChange,
+                mainTrackLocked = mainTrackLocked,
+                readPlayheadMs = readPlayheadMs,
+                totalMs = totalMs,
                 onFit = {
                     wheelDriver.cancel()
                     rawScrollPxState.floatValue = 0f
                     pendingAnchoredPx = TimelineMetrics.fitPxPerSecond(totalMsState.value, usableViewportPx)
                     onFit(viewportPx)
+                },
+                onStepZoom = { factor ->
+                    val vp = viewportPx
+                    val phX = TimelineMetrics.xForTime(readPlayheadMs(), pxState.value)
+                    val phLocal = phX - scrollPxState.value
+                    val anchor = if (phLocal in 0f..vp) phLocal else vp / 2f
+                    val nextPx = TimelineMetrics.stepZoomPxPerSecond(pxState.value, factor, minPxState.value)
+                    applyAnchoredZoomPx(nextPx, anchor)
                 },
                 onZoomChange = { newZoom ->
                     val vp = viewportPx
@@ -784,6 +846,19 @@ fun TimelineView(
                     segmentCount = segments.size,
                     showDensityRow = showDensityRow,
                     showGiftMarkerTrack = showGiftStrip,
+                    showSubtitleTrack = showSubtitleTrack,
+                    subtitleCount = subtitleItems.size,
+                    subtitleLaneCount = subtitleLaneCount,
+                    subtitleHidden = subtitleTrackHidden,
+                    subtitleLocked = subtitleTrackLocked,
+                    mainLocked = mainTrackLocked,
+                    mainMuted = mainTrackMuted,
+                    onToggleSubtitleHidden = onToggleSubtitleHidden,
+                    onToggleSubtitleLocked = onToggleSubtitleLocked,
+                    onAddSubtitle = onAddSubtitleAt?.let { add -> { add(readPlayheadMs()) } },
+                    onToggleMainLocked = onToggleMainLocked,
+                    onToggleMainMuted = onToggleMainMuted,
+                    onToggleDanmakuCollapse = onToggleDanmakuCollapse,
                     verticalScrollState = trackScrollVert,
                 )
 
@@ -818,6 +893,7 @@ fun TimelineView(
                                         onScrubStart = handleScrubStart,
                                         onScrubEnd = handleScrubEnd,
                                         onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
+                                        onHoverTime = { hoverTimeMsState.value = it },
                                         onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
                                         onRegisterEdgeReeval = { activeEdgeReeval.value = it },
                                     )
@@ -934,6 +1010,38 @@ fun TimelineView(
                                         }
                                     }
 
+                                    if (showSubtitleTrack) {
+                                        SubtitleTrackContent(
+                                            items = subtitleItems,
+                                            selectedSubtitleId = selectedSubtitleId,
+                                            laneCount = subtitleLaneCount,
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPx = viewportPx,
+                                            toolMode = toolMode,
+                                            locked = subtitleTrackLocked,
+                                            hidden = subtitleTrackHidden,
+                                            seamsMillisState = seamsMillisState,
+                                            danmakuPeakMillisState = danmakuPeakMillisState,
+                                            isMagnetActive = isMagnetCurrentlyActive,
+                                            readPlayheadMs = readPlayheadMs,
+                                            onSnapGuide = { snapGuideTimeMsState.value = it },
+                                            onSelectSubtitle = { id -> onSelectSubtitle?.invoke(id) },
+                                            onSeek = { ms -> seekWithSnap(ms, isDrag = false) },
+                                            onEditGestureStart = { onSubtitleGestureStart?.invoke() },
+                                            onEditGestureEnd = { onSubtitleGestureEnd?.invoke() },
+                                            onMoveSubtitleFromOrigin = { id, delta -> onMoveSubtitleFromOrigin?.invoke(id, delta) },
+                                            onTrimSubtitleFromOrigin = { id, edge, delta -> onTrimSubtitleFromOrigin?.invoke(id, edge, delta) },
+                                            onCommitInlineText = { id, text -> onCommitSubtitleText?.invoke(id, text) },
+                                            onSplitSubtitleAt = { id, ms -> onSplitSubtitleAt?.invoke(id, ms) },
+                                            onMergeNextSubtitle = { id -> onMergeNextSubtitle?.invoke(id) },
+                                            onDeleteSubtitle = { id -> onDeleteSubtitle?.invoke(id) },
+                                            onAddSubtitleAt = { ms -> onAddSubtitleAt?.invoke(ms) },
+                                            onTextEditingChange = { editing -> onTextEditingChange?.invoke(editing) },
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                    }
+
                                     Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
                                         TrackContent(
                                             segments = segments,
@@ -948,6 +1056,14 @@ fun TimelineView(
                                             mediaWidthPxState = mediaWidthPxState,
                                             segmentCovers = segmentCovers,
                                             coverCache = coverCache,
+                                            segmentMaterials = segmentMaterials,
+                                            waveformPeaksByPath = waveformPeaksByPath,
+                                            thumbCache = thumbCache,
+                                            showWaveforms = showWaveforms,
+                                            showMultiFrameThumbs = showMultiFrameThumbs,
+                                            toolMode = toolMode,
+                                            mainTrackLocked = mainTrackLocked,
+                                            mainTrackMuted = mainTrackMuted,
                                             onSelect = onSelect,
                                             onSelectWithModifiers = onSelectWithModifiers,
                                             onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
@@ -1023,6 +1139,17 @@ fun TimelineView(
                                     rulerHeight = 24.dp,
                                     modifier = Modifier.matchParentSize().zIndex(22f),
                                 )
+
+                                // 鼠标悬浮标尺预览竖线与精确时间码气泡（参考剪映快速定位）
+                                HoverGuideOverlay(
+                                    hoverTimeMsState = hoverTimeMsState,
+                                    pxPerSecond = pxPerSecond,
+                                    scrollPxState = scrollPxState,
+                                    viewportWidthPxState = viewportPxState,
+                                    rulerHeight = 24.dp,
+                                    enabled = !isUserScrubbingState.value && !isInternalDraggingState.value,
+                                    modifier = Modifier.matchParentSize().zIndex(19f),
+                                )
                             }
                             }
                             if (trackScrollVert.maxValue > 0) {
@@ -1085,10 +1212,17 @@ private fun TimelineToolbar(
     onToggleMagnet: () -> Unit,
     onFit: () -> Unit,
     onZoomChange: (Float) -> Unit,
+    toolMode: EditorToolMode = EditorToolMode.SELECT,
+    onToolModeChange: ((EditorToolMode) -> Unit)? = null,
+    mainTrackLocked: Boolean = false,
+    readPlayheadMs: () -> Long = { 0L },
+    totalMs: Long = 0L,
+    onStepZoom: ((Float) -> Unit)? = null,
 ) {
     val toolbarScroll = rememberScrollState()
     val hasDisableHandler = onToggleDisableSelected != null || onToggleDisable != null
-    val neededToolbarDp = 295f +
+    val neededToolbarDp = 360f +
+        (if (onToolModeChange != null) 70f else 0f) +
         (if (onTrimLeftToPlayhead != null) 34f else 0f) +
         (if (onTrimRightToPlayhead != null) 34f else 0f) +
         (if (onFreezeFrame != null) 34f else 0f) +
@@ -1112,26 +1246,47 @@ private fun TimelineToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+            if (onToolModeChange != null) {
+                ToolIcon(
+                    icon = Icons.Default.NearMe,
+                    description = tr("选择指针工具 (A)"),
+                    enabled = true,
+                    onClick = { onToolModeChange(EditorToolMode.SELECT) },
+                    active = toolMode == EditorToolMode.SELECT,
+                )
+                ToolIcon(
+                    icon = Icons.Default.ContentCut,
+                    description = tr("剃刀切割工具：单击片段或字幕直接切开 (B)"),
+                    enabled = true,
+                    onClick = {
+                        onToolModeChange(
+                            if (toolMode == EditorToolMode.RAZOR) EditorToolMode.SELECT else EditorToolMode.RAZOR,
+                        )
+                    },
+                    active = toolMode == EditorToolMode.RAZOR,
+                )
+                Box(modifier = Modifier.padding(horizontal = 3.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+            }
             ToolIcon(Icons.AutoMirrored.Filled.Undo, tr("撤销 (Ctrl+Z)"), canUndo, onUndo)
             ToolIcon(Icons.AutoMirrored.Filled.Redo, tr("重做 (Ctrl+Y)"), canRedo, onRedo)
             ToolIcon(Icons.Default.Save, tr("保存草稿 (Ctrl+S)"), true, onQuickSave)
             Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-            ToolIcon(Icons.Default.ContentCut, tr("在播放头处分割 (S)"), canSplit, onSplit)
-            ToolIcon(Icons.Default.Delete, tr("删除选中片段 (Delete)"), hasSelection, onDelete)
+            ToolIcon(Icons.Default.ContentCut, tr("在播放头处分割 (S)"), canSplit && !mainTrackLocked, onSplit)
+            ToolIcon(Icons.Default.Delete, tr("删除选中片段 (Delete)"), hasSelection && !mainTrackLocked, onDelete)
             if (onTrimLeftToPlayhead != null) {
-                ToolIcon(Icons.Default.FirstPage, tr("裁剪至播放头左侧 (Q)"), canTrimLeft, onTrimLeftToPlayhead)
+                ToolIcon(Icons.Default.FirstPage, tr("裁剪至播放头左侧 (Q)"), canTrimLeft && !mainTrackLocked, onTrimLeftToPlayhead)
             }
             if (onTrimRightToPlayhead != null) {
-                ToolIcon(Icons.AutoMirrored.Filled.LastPage, tr("裁剪至播放头右侧 (W)"), canTrimRight, onTrimRightToPlayhead)
+                ToolIcon(Icons.AutoMirrored.Filled.LastPage, tr("裁剪至播放头右侧 (W)"), canTrimRight && !mainTrackLocked, onTrimRightToPlayhead)
             }
             if (onFreezeFrame != null) {
-                ToolIcon(Icons.Default.PhotoCamera, tr("在播放头定格 (3s)"), hasSelection, onFreezeFrame)
+                ToolIcon(Icons.Default.PhotoCamera, tr("在播放头定格 (3s)"), hasSelection && !mainTrackLocked, onFreezeFrame)
             }
             if (onToggleReverse != null) {
                 ToolIcon(
                     icon = Icons.Default.Replay,
                     description = if (selectedReversed) tr("关闭视频倒放") else tr("开启视频倒放"),
-                    enabled = selectedIsVideo,
+                    enabled = selectedIsVideo && !mainTrackLocked,
                     onClick = { onToggleReverse(selectedIndex) },
                     active = selectedIsVideo && selectedReversed,
                 )
@@ -1141,7 +1296,7 @@ private fun TimelineToolbar(
                 ToolIcon(
                     icon = if (selectedDisabled) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                     description = if (selectedDisabled) tr("启用选中片段 (V)") else tr("隐藏选中片段 (V)"),
-                    enabled = hasSelection,
+                    enabled = hasSelection && !mainTrackLocked,
                     onClick = toggleDisableHandler,
                     active = hasSelection && selectedDisabled,
                 )
@@ -1207,15 +1362,24 @@ private fun TimelineToolbar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
+            TimelineTimecodeBadge(readPlayheadMs = readPlayheadMs, totalMs = totalMs)
             Box(modifier = Modifier.width(0.8.dp).height(16.dp).background(EditorColors.Divider))
             Text(
                 text = TimelineMetrics.formatZoomScale(pxPerSecond),
                 color = EditorColors.TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 11.5.sp,
                 style = TabularNumberStyle,
                 maxLines = 1,
-                modifier = Modifier.padding(start = 4.dp),
+                modifier = Modifier.padding(start = 2.dp),
             )
+            if (onStepZoom != null) {
+                ToolIcon(
+                    icon = Icons.Default.Remove,
+                    description = tr("缩小时间线 (Ctrl+-)"),
+                    enabled = pxPerSecond > minPxPerSecond + 1e-4f,
+                    onClick = { onStepZoom(1f / 1.25f) },
+                )
+            }
             Slider(
                 value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
                 onValueChange = onZoomChange,
@@ -1225,8 +1389,16 @@ private fun TimelineToolbar(
                     activeTrackColor = EditorColors.Accent,
                     inactiveTrackColor = EditorColors.Raised,
                 ),
-                modifier = Modifier.width(116.dp),
+                modifier = Modifier.width(96.dp),
             )
+            if (onStepZoom != null) {
+                ToolIcon(
+                    icon = Icons.Default.Add,
+                    description = tr("放大时间线 (Ctrl++)"),
+                    enabled = pxPerSecond < TimelineMetrics.MAX_PX_PER_SECOND - 0.1f,
+                    onClick = { onStepZoom(1.25f) },
+                )
+            }
         }
     }
 }
@@ -1449,11 +1621,32 @@ private fun TrackHead(
     showDensityRow: Boolean,
     showGiftMarkerTrack: Boolean,
     verticalScrollState: androidx.compose.foundation.ScrollState,
+    showSubtitleTrack: Boolean = false,
+    subtitleCount: Int = 0,
+    subtitleLaneCount: Int = 1,
+    subtitleHidden: Boolean = false,
+    subtitleLocked: Boolean = false,
+    mainLocked: Boolean = false,
+    mainMuted: Boolean = false,
+    onToggleSubtitleHidden: (() -> Unit)? = null,
+    onToggleSubtitleLocked: (() -> Unit)? = null,
+    onAddSubtitle: (() -> Unit)? = null,
+    onToggleMainLocked: (() -> Unit)? = null,
+    onToggleMainMuted: (() -> Unit)? = null,
+    onToggleDanmakuCollapse: (() -> Unit)? = null,
 ) {
     val giftColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
+    val hasInteractiveTrackControls = showSubtitleTrack ||
+        onToggleSubtitleHidden != null ||
+        onToggleSubtitleLocked != null ||
+        onAddSubtitle != null ||
+        onToggleMainLocked != null ||
+        onToggleMainMuted != null ||
+        onToggleDanmakuCollapse != null
+    val headWidth = if (hasInteractiveTrackControls) 96.dp else 80.dp
     Column(
         modifier = Modifier
-            .width(80.dp)
+            .width(headWidth)
             .fillMaxHeight()
             .padding(end = 6.dp),
     ) {
@@ -1477,23 +1670,33 @@ private fun TrackHead(
                 )
             }
             if (showDensityRow) {
-                Box(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(30.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(EditorColors.Raised.copy(alpha = 0.45f))
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(horizontal = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = tr("弹幕高能"),
                         color = EditorColors.Accent.copy(alpha = 0.90f),
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    if (onToggleDanmakuCollapse != null) {
+                        TrackHeadMiniIcon(
+                            icon = Icons.Default.ExpandLess,
+                            tooltip = tr("收起弹幕密度条"),
+                            active = false,
+                            onClick = onToggleDanmakuCollapse,
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
@@ -1510,11 +1713,85 @@ private fun TrackHead(
                     Text(
                         text = tr("礼物打点"),
                         color = giftColor,
-                        fontSize = 10.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+            if (showSubtitleTrack) {
+                val subHeight = subtitleTrackHeightDp(subtitleLaneCount)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(subHeight)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(EditorColors.SubtitleClipBase.copy(alpha = 0.42f))
+                        .border(0.7.dp, EditorColors.SubtitleClipStroke.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Subtitles,
+                                contentDescription = null,
+                                tint = EditorColors.SubtitleClipStroke,
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = tr("字幕"),
+                                color = EditorColors.TextPrimary,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                            if (onAddSubtitle != null) {
+                                TrackHeadMiniIcon(
+                                    icon = Icons.Default.Add,
+                                    tooltip = tr("在播放头新建字幕"),
+                                    active = false,
+                                    onClick = onAddSubtitle,
+                                )
+                            }
+                            if (onToggleSubtitleHidden != null) {
+                                TrackHeadMiniIcon(
+                                    icon = if (subtitleHidden) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    tooltip = if (subtitleHidden) tr("显示字幕轨预览") else tr("隐藏字幕轨预览"),
+                                    active = subtitleHidden,
+                                    onClick = onToggleSubtitleHidden,
+                                )
+                            }
+                            if (onToggleSubtitleLocked != null) {
+                                TrackHeadMiniIcon(
+                                    icon = if (subtitleLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                                    tooltip = if (subtitleLocked) tr("解锁字幕轨") else tr("锁定字幕轨（防误拖）"),
+                                    active = subtitleLocked,
+                                    onClick = onToggleSubtitleLocked,
+                                )
+                            }
+                        }
+                    }
+                    if (subHeight >= 46.dp) {
+                        Text(
+                            text = tr("{0} 条", subtitleCount),
+                            color = EditorColors.TextSecondary,
+                            fontSize = 10.sp,
+                            style = TabularNumberStyle,
+                        )
+                    }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
@@ -1524,26 +1801,118 @@ private fun TrackHead(
                     .height(76.dp)
                     .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
                     .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.Center,
+                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = if (showGiftMarkerTrack) tr("主轨 · 高能") else tr("主轨"),
-                    color = if (showGiftMarkerTrack) giftColor else EditorColors.TextPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = tr("{0} 段", segmentCount),
-                    color = EditorColors.TextSecondary,
-                    fontSize = 12.sp,
-                    style = TabularNumberStyle,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (showGiftMarkerTrack) tr("主轨 · 高能") else tr("主轨"),
+                        color = if (showGiftMarkerTrack) giftColor else EditorColors.TextPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$segmentCount",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 10.5.sp,
+                        style = TabularNumberStyle,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onToggleMainMuted != null) {
+                        TrackHeadMiniIcon(
+                            icon = if (mainMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                            tooltip = if (mainMuted) tr("取消主轨静音") else tr("主轨一键静音"),
+                            active = mainMuted,
+                            onClick = onToggleMainMuted,
+                        )
+                    }
+                    if (onToggleMainLocked != null) {
+                        TrackHeadMiniIcon(
+                            icon = if (mainLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                            tooltip = if (mainLocked) tr("解锁主轨") else tr("锁定主轨（防误拖误切）"),
+                            active = mainLocked,
+                            onClick = onToggleMainLocked,
+                        )
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun TrackHeadMiniIcon(
+    icon: ImageVector,
+    tooltip: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    AppTooltip(text = tooltip) {
+        Box(
+            modifier = Modifier
+                .size(18.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (active) EditorColors.Accent.copy(alpha = 0.20f) else Color.Transparent)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = tooltip,
+                tint = if (active) EditorColors.Accent else EditorColors.TextSecondary,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TimelineTimecodeBadge(
+    readPlayheadMs: () -> Long,
+    totalMs: Long,
+) {
+    // 按 100ms 十分之一秒取整，避免 30fps/60fps 播放期间逐毫秒无意义重组
+    val currentTenths by remember(readPlayheadMs) {
+        derivedStateOf { (readPlayheadMs().coerceAtLeast(0L) + 50L) / 100L }
+    }
+    val currentMs = currentTenths * 100L
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(EditorColors.Raised.copy(alpha = 0.72f))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+    ) {
+        Text(
+            text = TimelineMetrics.formatPreciseTimecode(currentMs),
+            color = EditorColors.Accent,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            style = TabularNumberStyle,
+            maxLines = 1,
+        )
+        Text(
+            text = "/ ${TimelineMetrics.formatRulerLabel(totalMs)}",
+            color = EditorColors.TextSecondary,
+            fontSize = 11.sp,
+            style = TabularNumberStyle,
+            maxLines = 1,
+        )
     }
 }
 
@@ -1559,6 +1928,7 @@ private fun TimeRuler(
     onScrubStart: () -> Unit,
     onScrubEnd: () -> Unit,
     onSeek: (Long, Boolean) -> Unit,
+    onHoverTime: (Long?) -> Unit = {},
     onEdgeDragRootX: (Float?) -> Unit = {},
     onRegisterEdgeReeval: ((() -> Unit)?) -> Unit = {},
 ) {
@@ -1566,6 +1936,7 @@ private fun TimeRuler(
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
+    val currentOnHoverTime by rememberUpdatedState(onHoverTime)
     val currentOnEdgeDragRootX by rememberUpdatedState(onEdgeDragRootX)
     val currentOnRegisterEdgeReeval by rememberUpdatedState(onRegisterEdgeReeval)
     val rulerCoords = remember { CoordsHolder() }
@@ -1598,6 +1969,27 @@ private fun TimeRuler(
             .clipToBounds()
             .onGloballyPositioned { rulerCoords.coords = it }
             .pointerHoverIcon(PointerIcon.Hand)
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        when (event.type) {
+                            PointerEventType.Move, PointerEventType.Enter -> {
+                                val pos = event.changes.firstOrNull()?.position
+                                if (pos != null) {
+                                    val contentX = TimelineMetrics.clampPlayheadContentX(
+                                        pos.x + scrollPxState.value,
+                                        mediaWidthPxState.value,
+                                    )
+                                    currentOnHoverTime(TimelineMetrics.timeForX(contentX, currentPxPerSecond))
+                                }
+                            }
+                            PointerEventType.Exit -> currentOnHoverTime(null)
+                            else -> Unit
+                        }
+                    }
+                }
+            }
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -1670,8 +2062,10 @@ private fun TimeRuler(
         val lastStep = (lastPx / stepPx).toInt().coerceAtLeast(firstStep)
 
         val tickWidth = 1.dp.toPx().coerceAtLeast(1f)
-        val majorHeight = 6.dp.toPx()
-        val minorHeight = 3.dp.toPx()
+        val majorHeight = 7.dp.toPx()
+        val minorHeight = 3.5.dp.toPx()
+        val subDivisions = TimelineMetrics.rulerSubdivisions(pxPerSecond, stepSeconds)
+        val subStepMs = (stepSeconds.toLong() * 1000L) / subDivisions.toLong()
         val labelPadX = 4.dp.toPx()
         val labelTopY = 1.dp.toPx()
         val dividerHeight = 0.8.dp.toPx()
@@ -1698,13 +2092,19 @@ private fun TimeRuler(
                 )
             }
 
-            val midScreenX = TimelineMetrics.xForTime(timeMs + stepSeconds * 500L, pxPerSecond) - scrollPx
-            if (midScreenX in -4f..(size.width + 4f)) {
-                drawRect(
-                    color = minorTickColor,
-                    topLeft = Offset(midScreenX, size.height - minorHeight),
-                    size = Size(tickWidth, minorHeight),
-                )
+            if (subStepMs > 0L) {
+                for (sub in 1 until subDivisions) {
+                    val subScreenX = TimelineMetrics.xForTime(timeMs + sub * subStepMs, pxPerSecond) - scrollPx
+                    if (subScreenX in -4f..(size.width + 4f)) {
+                        val isHalf = subDivisions % 2 == 0 && sub == subDivisions / 2
+                        val h = if (isHalf) minorHeight * 1.35f else minorHeight
+                        drawRect(
+                            color = minorTickColor,
+                            topLeft = Offset(subScreenX, size.height - h),
+                            size = Size(tickWidth, h),
+                        )
+                    }
+                }
             }
         }
 
@@ -1730,6 +2130,14 @@ private fun TrackContent(
     mediaWidthPxState: State<Float>,
     segmentCovers: Map<String, File>,
     coverCache: CoverFrameCache,
+    segmentMaterials: Map<String, ClipMaterial> = emptyMap(),
+    waveformPeaksByPath: Map<String, WaveformPeaks> = emptyMap(),
+    thumbCache: TimelineThumbnailCache? = null,
+    showWaveforms: Boolean = true,
+    showMultiFrameThumbs: Boolean = true,
+    toolMode: EditorToolMode = EditorToolMode.SELECT,
+    mainTrackLocked: Boolean = false,
+    mainTrackMuted: Boolean = false,
     onSelect: (Int) -> Unit,
     onSelectWithModifiers: ((index: Int, ctrl: Boolean, shift: Boolean) -> Unit)? = null,
     onSeek: (Long, Boolean) -> Unit,
@@ -1787,6 +2195,8 @@ private fun TrackContent(
     val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
     val currentOnSelect by rememberUpdatedState(onSelect)
     val currentOnSelectWithModifiers by rememberUpdatedState(onSelectWithModifiers)
+    val currentToolMode by rememberUpdatedState(toolMode)
+    val currentMainLocked by rememberUpdatedState(mainTrackLocked)
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnScrubStart by rememberUpdatedState(onScrubStart)
     val currentOnScrubEnd by rememberUpdatedState(onScrubEnd)
@@ -1994,6 +2404,9 @@ private fun TrackContent(
                         )
 
                         if (visualSlice != null) {
+                            val visLeftRatio = if (w > 0f) ((scrollPx + visualSlice.screenLeftPx - contentLeftPx) / w).coerceIn(0f, 1f) else 0f
+                            val visRightRatio = if (w > 0f) ((scrollPx + visualSlice.screenLeftPx + visualSlice.clippedWidthPx - contentLeftPx) / w).coerceIn(visLeftRatio, 1f) else 1f
+                            val videoSeg = segment as? ClipSegment.Video
                             ClipBlock(
                                 index = index,
                                 selected = isSelected,
@@ -2004,9 +2417,19 @@ private fun TrackContent(
                                 cover = segmentCovers[segment.id],
                                 coverCache = coverCache,
                                 dragging = isDragged,
-                                reversed = (segment as? ClipSegment.Video)?.reversed == true,
+                                reversed = videoSeg?.reversed == true,
                                 disabled = segment.disabled,
-                                muted = (segment as? ClipSegment.Video)?.muted == true,
+                                muted = mainTrackMuted || videoSeg?.muted == true,
+                                segment = segment,
+                                material = if (showMultiFrameThumbs || showWaveforms) segmentMaterials[segment.id] else null,
+                                waveformPeaksByPath = if (showWaveforms) waveformPeaksByPath else emptyMap(),
+                                thumbCache = if (showMultiFrameThumbs) thumbCache else null,
+                                screenLeftPx = visualSlice.screenLeftPx,
+                                clippedWidthPx = visualSlice.clippedWidthPx,
+                                totalBlockWidthPx = w,
+                                visibleLeftRatio = visLeftRatio,
+                                visibleRightRatio = visRightRatio,
+                                volume = videoSeg?.volume ?: 1f,
                                 modifier = Modifier
                                     .offset { IntOffset(visualSlice.screenLeftPx.roundToInt(), 0) }
                                     .zIndex(if (isDragged) 10f else 1f)
@@ -2112,6 +2535,13 @@ private fun TrackContent(
                                     .fillMaxHeight()
                                     .zIndex(if (isDragged) 11f else 2f)
                                     .onGloballyPositioned { hitBoxCoords.coords = it }
+                                    .pointerHoverIcon(
+                                        when {
+                                            mainTrackLocked -> PointerIcon.Default
+                                            toolMode == EditorToolMode.RAZOR -> PointerIcon(Cursor.getPredefinedCursor(Cursor.CROSSHAIR_CURSOR))
+                                            else -> PointerIcon.Default
+                                        },
+                                    )
                                     .pointerInput(segment.id, index) {
                                         awaitPointerEventScope {
                                             while (true) {
@@ -2229,9 +2659,14 @@ private fun TrackContent(
 
                                             try {
                                                 val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
-                                                    change.consume()
+                                                    if (!currentMainLocked && currentToolMode == EditorToolMode.SELECT) {
+                                                        change.consume()
+                                                    }
                                                 }
                                                 if (drag != null) {
+                                                    if (currentMainLocked || currentToolMode != EditorToolMode.SELECT) {
+                                                        return@awaitEachGesture
+                                                    }
                                                     if (segmentsState.value.size <= 1) {
                                                         singleScrubStarted = true
                                                         currentOnScrubStart()
@@ -2324,6 +2759,29 @@ private fun TrackContent(
                                             if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
                                             val up = waitForUpOrCancellation() ?: return@awaitEachGesture
                                             val tapOffset = up.position
+                                            if (currentToolMode == EditorToolMode.RAZOR && !currentMainLocked) {
+                                                val listNow = segmentsState.value
+                                                if (index in listNow.indices) {
+                                                    val segStart = clipOffsetOf(listNow, index)
+                                                    val segEnd = segStart + listNow[index].durationMillis
+                                                    val coords = hitBoxCoords.coords
+                                                    val clickedMs = if (coords != null && coords.isAttached && trackLeftInRoot.isFinite()) {
+                                                        val rootX = coords.localToRoot(tapOffset).x
+                                                        val contentX = (rootX - trackLeftInRoot + scrollPxState.value).coerceAtLeast(0f)
+                                                        TimelineMetrics.timeForX(contentX, currentPxPerSecond).coerceIn(segStart, segEnd)
+                                                    } else {
+                                                        segStart
+                                                    }
+                                                    val splitHandler = currentOnSplitAtMillis
+                                                    if (splitHandler != null) {
+                                                        splitHandler(clickedMs)
+                                                    } else {
+                                                        currentOnSeek(clickedMs, false)
+                                                        currentOnSplit()
+                                                    }
+                                                }
+                                                return@awaitEachGesture
+                                            }
                                             val modHandler = currentOnSelectWithModifiers
                                             if ((lastTapCtrl || lastTapShift) && modHandler != null) {
                                                 modHandler(index, lastTapCtrl, lastTapShift)
@@ -2350,8 +2808,8 @@ private fun TrackContent(
                             }
                         }
 
-                        // 左右裁剪手柄：常驻命中热区（未悬停/未选中时仅隐藏视觉条）
-                        if (!isDragged) {
+                        // 左右裁剪手柄：常驻命中热区（未悬停/未选中时仅隐藏视觉条，锁定或剃刀模式隐藏）
+                        if (!isDragged && !mainTrackLocked && toolMode == EditorToolMode.SELECT) {
                             val leftHandle = viewportSlice(hit.leftHandlePx, hit.handleWidthPx)
                             if (leftHandle.widthPx > 0f || isResizingThis) {
                                 TrimHandle(
@@ -2530,6 +2988,16 @@ private fun ClipBlock(
     reversed: Boolean = false,
     disabled: Boolean = false,
     muted: Boolean = false,
+    segment: ClipSegment? = null,
+    material: ClipMaterial? = null,
+    waveformPeaksByPath: Map<String, WaveformPeaks> = emptyMap(),
+    thumbCache: TimelineThumbnailCache? = null,
+    screenLeftPx: Float = 0f,
+    clippedWidthPx: Float = 0f,
+    totalBlockWidthPx: Float = 0f,
+    visibleLeftRatio: Float = 0f,
+    visibleRightRatio: Float = 1f,
+    volume: Float = 1f,
     modifier: Modifier = Modifier,
 ) {
     val leftRadius = if (showsLeftEdge) 6.dp else 0.dp
@@ -2609,12 +3077,52 @@ private fun ClipBlock(
                 }
             }
             Box(modifier = Modifier.fillMaxSize()) {
-                Filmstrip(
-                    cover = cover,
-                    tilePhasePx = tilePhasePx,
-                    modifier = Modifier.fillMaxSize(),
-                    cache = coverCache,
-                )
+                val videoSeg = segment as? ClipSegment.Video
+                if (videoSeg != null && material != null && thumbCache != null && clippedWidthPx > 0f) {
+                    val fallbackBmp = rememberCoverBitmap(coverCache, video = null, still = cover)
+                    val tint = EditorColors.ClipBase.copy(alpha = 0.85f)
+                    val sepColor = EditorColors.Background
+                    MultiFrameFilmstrip(
+                        material = material,
+                        thumbCache = thumbCache,
+                        fallbackCoverBitmap = fallbackBmp,
+                        screenLeftPx = screenLeftPx,
+                        clippedWidthPx = clippedWidthPx,
+                        tilePhasePx = tilePhasePx,
+                        totalBlockWidthPx = totalBlockWidthPx,
+                        inMillis = videoSeg.inMillis,
+                        outMillis = videoSeg.outMillis,
+                        reversed = videoSeg.reversed,
+                        tint = tint,
+                        sepColor = sepColor,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    Filmstrip(
+                        cover = cover,
+                        tilePhasePx = tilePhasePx,
+                        modifier = Modifier.fillMaxSize(),
+                        cache = coverCache,
+                    )
+                }
+                if (videoSeg != null && material != null && waveformPeaksByPath.isNotEmpty() && width >= 18.dp) {
+                    AudioWaveformOverlay(
+                        material = material,
+                        peaksByPath = waveformPeaksByPath,
+                        inMillis = videoSeg.inMillis,
+                        outMillis = videoSeg.outMillis,
+                        volume = volume,
+                        muted = muted,
+                        reversed = videoSeg.reversed,
+                        visibleLeftRatio = visibleLeftRatio,
+                        visibleRightRatio = visibleRightRatio,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.36f)
+                            .background(EditorColors.Background.copy(alpha = 0.50f)),
+                    )
+                }
                 if (disabled) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val step = 12.dp.toPx()
@@ -3127,6 +3635,79 @@ private fun PlayheadOverlay(
                     style = Stroke(width = 1.2.dp.toPx()),
                 )
             }
+        }
+        // 拖动播放头时跟随显示的精确时间码悬浮胶囊
+        if (isUserScrubbingState.value) {
+            val pillMs = readPlayheadMs().coerceAtLeast(0L)
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val screenX = TimelineMetrics.xForTime(pillMs, currentPxPerSecond) - scrollPxState.value
+                        IntOffset((screenX - 28.dp.toPx()).roundToInt(), (-1.dp).roundToPx())
+                    }
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(EditorColors.Playhead)
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            ) {
+                Text(
+                    text = TimelineMetrics.formatPreciseTimecode(pillMs),
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TabularNumberStyle,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+/** 鼠标悬浮时间标尺时的细弱预览导引线与时间码气泡（参考剪映）。 */
+@Composable
+private fun HoverGuideOverlay(
+    hoverTimeMsState: State<Long?>,
+    pxPerSecond: Float,
+    scrollPxState: State<Float>,
+    viewportWidthPxState: State<Float>,
+    rulerHeight: Dp,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    if (!enabled) return
+    val hoverMs = hoverTimeMsState.value ?: return
+    val lineColor = EditorColors.RulerHover.copy(alpha = 0.55f)
+    val labelBg = EditorColors.OverlaySurface
+    val labelFg = EditorColors.TextPrimary
+    val screenX = TimelineMetrics.xForTime(hoverMs, pxPerSecond) - scrollPxState.value
+    val vp = viewportWidthPxState.value
+    if (screenX < -2f || (vp > 0f && screenX > vp + 2f)) return
+
+    Box(modifier = modifier.clipToBounds()) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(screenX.roundToInt(), rulerHeight.roundToPx()) }
+                .width(1.dp)
+                .fillMaxHeight()
+                .background(lineColor),
+        )
+        Box(
+            modifier = Modifier
+                .offset {
+                    val clampedX = if (vp > 64f) (screenX + 6f).coerceIn(4f, vp - 62f) else screenX + 6f
+                    IntOffset(clampedX.roundToInt(), 2.dp.roundToPx())
+                }
+                .clip(RoundedCornerShape(4.dp))
+                .background(labelBg)
+                .border(0.6.dp, lineColor, RoundedCornerShape(4.dp))
+                .padding(horizontal = 4.dp, vertical = 1.dp),
+        ) {
+            Text(
+                text = TimelineMetrics.formatPreciseTimecode(hoverMs),
+                color = labelFg,
+                fontSize = 9.5.sp,
+                style = TabularNumberStyle,
+                maxLines = 1,
+            )
         }
     }
 }

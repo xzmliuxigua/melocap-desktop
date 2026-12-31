@@ -113,6 +113,12 @@ enum class EditorShortcut {
     /** 切换时间线磁吸开关（N） */
     TOGGLE_MAGNET,
 
+    /** 切换选择指针工具（A） */
+    TOOL_SELECT,
+
+    /** 切换剃刀切割工具（B） */
+    TOOL_RAZOR,
+
     /** 显示快捷键速查浮层（?） */
     SHOW_HELP,
     ;
@@ -232,6 +238,8 @@ enum class EditorShortcut {
                 !ctrl && !shift && isI -> MARK_IN
                 !ctrl && !shift && isO -> MARK_OUT
                 !ctrl && !shift && isN -> TOGGLE_MAGNET
+                !ctrl && !shift && isA -> TOOL_SELECT
+                !ctrl && !shift && isB -> TOOL_RAZOR
                 !ctrl && isHelp -> SHOW_HELP
                 !ctrl && isDelete -> DELETE
                 !ctrl && isLeft -> NUDGE_LEFT
@@ -285,6 +293,8 @@ enum class EditorShortcut {
                 !ctrl && !shift && key == Key.I -> MARK_IN
                 !ctrl && !shift && key == Key.O -> MARK_OUT
                 !ctrl && !shift && key == Key.N -> TOGGLE_MAGNET
+                !ctrl && !shift && key == Key.A -> TOOL_SELECT
+                !ctrl && !shift && key == Key.B -> TOOL_RAZOR
                 !ctrl && shift && key == Key.Slash -> SHOW_HELP
                 !ctrl && (key == Key.Delete || key == Key.Backspace) -> DELETE
                 !ctrl && key == Key.DirectionLeft -> NUDGE_LEFT

@@ -157,10 +157,28 @@ import com.liverec.desktop.editing.MaterialPart
 import com.liverec.desktop.editing.SpeechCutApplyResult
 import com.liverec.desktop.editing.SpeechCutDocument
 import com.liverec.desktop.editing.SpeechCutOptions
+import com.liverec.desktop.editing.AudioWaveformCache
+import com.liverec.desktop.editing.DEFAULT_NEW_SUBTITLE_MILLIS
+import com.liverec.desktop.editing.EditorSubtitleItem
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS
 import com.liverec.desktop.editing.UndoStack
+import com.liverec.desktop.editing.WaveformPeaks
+import com.liverec.desktop.editing.addCueAt
 import com.liverec.desktop.editing.adjacentSeamMillis
+import com.liverec.desktop.editing.canSplitCueAt
+import com.liverec.desktop.editing.deleteCue
+import com.liverec.desktop.editing.exportEditorItemsToSrt
+import com.liverec.desktop.editing.importSrtToEditorItems
+import com.liverec.desktop.editing.mergeWithNextCue
+import com.liverec.desktop.editing.moveCue
+import com.liverec.desktop.editing.shiftAllCues
+import com.liverec.desktop.editing.splitCueAt
+import com.liverec.desktop.editing.syncSubtitleItems
+import com.liverec.desktop.editing.trimCue
+import com.liverec.desktop.editing.unwrapSubtitleCues
+import com.liverec.desktop.editing.updateCueText
+import com.liverec.desktop.editing.updateCueTiming
 import com.liverec.desktop.editing.appendClipSegment
 import com.liverec.desktop.editing.applySpeechCut
 import com.liverec.desktop.editing.buildSpeechCutDocument
@@ -239,6 +257,7 @@ import com.liverec.desktop.ui.editing.DanmakuControlPanel
 import com.liverec.desktop.ui.editing.EditorLeftPanelMode
 import com.liverec.desktop.ui.editing.EditorLeftPanelModeSwitch
 import com.liverec.desktop.ui.editing.EditorShortcut
+import com.liverec.desktop.ui.editing.EditorToolMode
 import com.liverec.desktop.ui.editing.FRAME_STEP_MILLIS
 import com.liverec.desktop.ui.editing.HorizontalSplitter
 import com.liverec.desktop.ui.editing.InspectorPanel
@@ -262,6 +281,7 @@ import com.liverec.desktop.ui.editing.SpeechCutPanel
 import com.liverec.desktop.ui.editing.SpeechCutSessionState
 import com.liverec.desktop.ui.editing.SpeechCutSelectedSegmentInfo
 import com.liverec.desktop.ui.editing.TimelineMetrics
+import com.liverec.desktop.ui.editing.TimelineThumbnailCache
 import com.liverec.desktop.ui.editing.TimelineView
 import com.liverec.desktop.ui.editing.VerticalSplitter
 import com.liverec.desktop.ui.editing.addedMaterialIds
@@ -784,6 +804,7 @@ internal fun ClipEditorSplitLayout(
     hasDanmaku: Boolean,
     modifier: Modifier = Modifier,
     hasGiftMarkers: Boolean = false,
+    showSubtitleTrack: Boolean = false,
     preferredFraction: Float = ClipEditorLayoutPrefs.DEFAULT_STAGE_FRACTION,
     onPreferredFractionChange: ((Float) -> Unit)? = null,
     stage: @Composable (Modifier) -> Unit,
@@ -795,7 +816,7 @@ internal fun ClipEditorSplitLayout(
     val density = LocalDensity.current
     val dividerHeight = 8.dp
     val minStageHeight = 160.dp
-    val minTimelineHeight = (minTimelineHeightDp(hasDanmaku) + if (hasGiftMarkers) 28f else 0f).dp
+    val minTimelineHeight = (minTimelineHeightDp(hasDanmaku, showSubtitleTrack = showSubtitleTrack) + if (hasGiftMarkers) 28f else 0f).dp
     BoxWithConstraints(modifier.fillMaxSize()) {
         val netHeightPx = (constraints.maxHeight - with(density) { dividerHeight.roundToPx() }).toFloat()
         val minTimelinePx = with(density) { minTimelineHeight.roundToPx().toFloat() }
@@ -982,6 +1003,22 @@ fun ClipEditorScreen(
     val resolvedMaterials = remember(projectId) {
         java.util.concurrent.ConcurrentHashMap<ClipSource, ClipMaterial>()
     }
+    var materialsRevision by remember(projectId) { mutableLongStateOf(0L) }
+    val waveformCache = remember { AudioWaveformCache() }
+    val thumbCache = remember { TimelineThumbnailCache() }
+    var waveformPeaksByPath by remember(projectId) { mutableStateOf<Map<String, WaveformPeaks>>(emptyMap()) }
+    var subtitleItems by remember(projectId) { mutableStateOf<List<EditorSubtitleItem>>(emptyList()) }
+    var selectedSubtitleId by remember(projectId) { mutableStateOf<String?>(null) }
+    var subtitleTrackSelected by remember(projectId) { mutableStateOf(false) }
+    var subtitleTrackLocked by remember(projectId) { mutableStateOf(false) }
+    var mainTrackLocked by remember(projectId) { mutableStateOf(false) }
+    var mainTrackMuted by remember(projectId) { mutableStateOf(false) }
+    var toolMode by remember(projectId) { mutableStateOf(EditorToolMode.SELECT) }
+    var subtitleGestureSnapshot by remember(projectId) { mutableStateOf<EditorUndoSnapshot?>(null) }
+    var subtitleGestureOriginItems by remember(projectId) { mutableStateOf<List<EditorSubtitleItem>?>(null) }
+    val lastCommittedCuesRef = remember(projectId) { arrayOfNulls<List<SubtitleCue>>(1) }
+    var subtitlePersistDebounceJob by remember(projectId) { mutableStateOf<Job?>(null) }
+    var subtitleTextSessionPushedId by remember(projectId) { mutableStateOf<String?>(null) }
     var draftSubtitleStyle by remember(projectId) {
         mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
     }
@@ -990,6 +1027,14 @@ fun ClipEditorScreen(
     }
     val activeSubtitles = remember(projectSubtitles, mappedSessionSubtitles) {
         projectSubtitles ?: mappedSessionSubtitles
+    }
+    LaunchedEffect(activeSubtitles) {
+        if (activeSubtitles !== lastCommittedCuesRef[0]) {
+            subtitleItems = syncSubtitleItems(activeSubtitles, subtitleItems)
+            if (selectedSubtitleId != null && subtitleItems.none { it.id == selectedSubtitleId }) {
+                selectedSubtitleId = null
+            }
+        }
     }
     val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != effectiveSubtitleStyle.sanitized()
     val subtitleAdjusting = activeInspectorTab == InspectorTab.OVERLAY
@@ -1316,6 +1361,13 @@ fun ClipEditorScreen(
     }
     LaunchedEffect(selectedIndex, activeInspectorTab, inspectorCollapsed) {
         if (inspectorCollapsed || activeInspectorTab != InspectorTab.CLIP) setTextEditing("still", false)
+        if (inspectorCollapsed || activeInspectorTab != InspectorTab.OVERLAY) {
+            setTextEditing("subtitle-search", false)
+            setTextEditing("subtitle-source", false)
+            setTextEditing("subtitle-tr", false)
+            setTextEditing("subtitle-start", false)
+            setTextEditing("subtitle-end", false)
+        }
     }
 
     val exportRunning by remember(projectId) {
@@ -1754,7 +1806,12 @@ fun ClipEditorScreen(
         }
 
         // 区间导出只规划临时片段副本；不替换、不落盘 current/project 草稿。
-        val exportProject = current.copy(segments = exportSegments)
+        val effectiveExportSegments = if (mainTrackMuted) {
+            exportSegments.map { seg -> if (seg is ClipSegment.Video) seg.copy(muted = true) else seg }
+        } else {
+            exportSegments
+        }
+        val exportProject = current.copy(segments = effectiveExportSegments)
         val configuredSubtitleMode = exportOptions.subtitleMode?.trim()?.takeIf { it.isNotEmpty() }
         val effectiveSubMode = if (projectSubtitlesStale) {
             "none"
@@ -2189,12 +2246,38 @@ fun ClipEditorScreen(
         }
         if (resolvedPair.second.isNotEmpty()) {
             resolvedMaterials.putAll(resolvedPair.second)
+            materialsRevision++
         }
         if (resolvedPair.first.isNotEmpty()) {
             val changed = resolvedPair.first.any { (k, v) -> sourceMaxDurations[k] != v }
             if (changed) {
                 sourceMaxDurations = sourceMaxDurations + resolvedPair.first
             }
+        }
+    }
+
+    val segmentMaterials = remember(segments, materialsRevision) {
+        buildMap<String, ClipMaterial> {
+            for (seg in segments) {
+                resolvedMaterials[seg.source]?.let { put(seg.id, it) }
+            }
+        }
+    }
+
+    LaunchedEffect(materialsRevision, waveformCache) {
+        val videoFiles = resolvedMaterials.values
+            .flatMap { it.parts }
+            .map { it.file }
+            .distinctBy { it.absolutePath }
+        val pending = videoFiles.filter { it.absolutePath !in waveformPeaksByPath }
+        for (file in pending) {
+            val peeked = waveformCache.peek(file)
+            if (peeked != null) {
+                waveformPeaksByPath = waveformPeaksByPath + (file.absolutePath to peeked)
+                continue
+            }
+            val extracted = waveformCache.peaksFor(file)
+            waveformPeaksByPath = waveformPeaksByPath + (file.absolutePath to extracted)
         }
     }
 
@@ -2285,11 +2368,12 @@ fun ClipEditorScreen(
         if (!changed) return
         plannedPreview = plannedPreview.copy(slices = updatedSlices)
         val activePlayer = previewPlayer ?: return
-        if (!activePlayer.updateSliceAudio(updatedSlices)) {
-            activePlayer.setSlices(updatedSlices, project?.durationMillis ?: 0L)
+        val playerSlices = if (mainTrackMuted) updatedSlices.map { it.copy(muted = true) } else updatedSlices
+        if (!activePlayer.updateSliceAudio(playerSlices)) {
+            activePlayer.setSlices(playerSlices, project?.durationMillis ?: 0L)
         }
     }
-    LaunchedEffect(previewProject?.segments, resolver, previewPlayer) {
+    LaunchedEffect(previewProject?.segments, resolver, previewPlayer, mainTrackMuted) {
         val p = previewProject ?: return@LaunchedEffect
         val activeResolver = resolver ?: return@LaunchedEffect
         val activePlayer = previewPlayer ?: return@LaunchedEffect
@@ -2297,8 +2381,9 @@ fun ClipEditorScreen(
         if (prevPlanned.slices.isNotEmpty() && structuralTimelineSegmentsEqual(prevPlanned.segments, p.segments)) {
             val updatedSlices = mapSliceAudioBySegmentIntervals(prevPlanned.slices, p.segments)
             plannedPreview = PlannedPreviewTimeline(segments = p.segments, slices = updatedSlices)
-            if (!activePlayer.updateSliceAudio(updatedSlices)) {
-                activePlayer.setSlices(updatedSlices, p.durationMillis)
+            val playerSlices = if (mainTrackMuted) updatedSlices.map { it.copy(muted = true) } else updatedSlices
+            if (!activePlayer.updateSliceAudio(playerSlices)) {
+                activePlayer.setSlices(playerSlices, p.durationMillis)
             }
             return@LaunchedEffect
         }
@@ -2320,7 +2405,8 @@ fun ClipEditorScreen(
             }
         }
         plannedPreview = PlannedPreviewTimeline(segments = p.segments, slices = slices)
-        activePlayer.setSlices(slices, p.durationMillis)
+        val playerSlices = if (mainTrackMuted) slices.map { it.copy(muted = true) } else slices
+        activePlayer.setSlices(playerSlices, p.durationMillis)
     }
 
     // 会话级缓存弹幕读盘 + 单次时间线投影：绑定结构签名，纯音量/静音调整零重读零重投
@@ -2774,6 +2860,7 @@ fun ClipEditorScreen(
             updatedAtMillis = System.currentTimeMillis(),
         )
         setTimelineProject(stamped)
+        lastCommittedCuesRef[0] = null
         projectSubtitles = res.cues
         subtitlesTimelineRevision = timelineRevision
         speechCutDoc = res.document
@@ -2811,6 +2898,226 @@ fun ClipEditorScreen(
         dirty = true
         seekTo(timelineMillis)
         feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(latestLanguage, "已在 {0} 处分割片段", timecode(timelineMillis)))
+    }
+
+    fun commitSubtitleItems(
+        nextItems: List<EditorSubtitleItem>,
+        pushUndo: Boolean = true,
+        clearSpeechCut: Boolean = true,
+        debouncePersist: Boolean = false,
+        alignRevision: Boolean = !projectSubtitlesStale,
+    ) {
+        val currentProj = project ?: return
+        if (pushUndo) {
+            undo.push(undoSnapshot(currentProj))
+        }
+        subtitleItems = nextItems
+        val nextCues = unwrapSubtitleCues(nextItems)
+        lastCommittedCuesRef[0] = nextCues
+        projectSubtitles = nextCues
+        if (alignRevision) {
+            subtitlesTimelineRevision = timelineRevision
+        }
+        if (clearSpeechCut) {
+            speechCutRebuildJob?.cancel()
+            speechCutDoc = null
+        }
+        dirty = true
+        subtitlePersistDebounceJob?.cancel()
+        if (debouncePersist) {
+            subtitlePersistDebounceJob = scope.launch {
+                kotlinx.coroutines.delay(300)
+                persistProjectSubtitlesAsync(nextCues)
+            }
+        } else {
+            persistProjectSubtitlesAsync(nextCues)
+        }
+    }
+
+    fun realignSubtitlesToTimeline() {
+        val currentProj = project ?: return
+        undo.push(undoSnapshot(currentProj))
+        val materialized = projectSubtitles ?: activeSubtitles
+        val synced = syncSubtitleItems(materialized, subtitleItems)
+        subtitleItems = synced
+        val nextCues = unwrapSubtitleCues(synced)
+        lastCommittedCuesRef[0] = nextCues
+        projectSubtitles = nextCues
+        subtitlesTimelineRevision = timelineRevision
+        speechCutRebuildJob?.cancel()
+        speechCutDoc = null
+        dirty = true
+        subtitlePersistDebounceJob?.cancel()
+        persistProjectSubtitlesAsync(nextCues)
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Success,
+            I18nCatalog.tr(latestLanguage, "已按当前位置对齐字幕，可继续微调时间或文字"),
+        )
+    }
+
+    fun addSubtitleAt(startMillis: Long) {
+        if (subtitleTrackLocked) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "字幕轨已锁定，请先解锁后再编辑"))
+            return
+        }
+        val baseItems = if (projectSubtitles == null && subtitleItems.isEmpty() && activeSubtitles.isNotEmpty()) {
+            syncSubtitleItems(activeSubtitles)
+        } else {
+            subtitleItems
+        }
+        val (next, created) = addCueAt(
+            items = baseItems,
+            startMillis = startMillis,
+            durationMillis = DEFAULT_NEW_SUBTITLE_MILLIS,
+            source = I18nCatalog.tr(latestLanguage, "新字幕"),
+            totalDurationMs = project?.durationMillis,
+        )
+        commitSubtitleItems(next, pushUndo = true)
+        selectedSubtitleId = created.id
+        subtitleTrackSelected = true
+        activeInspectorTab = InspectorTab.OVERLAY
+        inspectorCollapsed = false
+        showSubtitles = true
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Success,
+            I18nCatalog.tr(latestLanguage, "已在播放头新建字幕，可直接修改文本与时间"),
+        )
+    }
+
+    fun updateSubtitleTextById(id: String, source: String, translation: String) {
+        if (subtitleTrackLocked) return
+        val next = updateCueText(subtitleItems, id, source, translation)
+        if (next !== subtitleItems) {
+            val needUndo = subtitleTextSessionPushedId != id
+            if (needUndo) subtitleTextSessionPushedId = id
+            commitSubtitleItems(next, pushUndo = needUndo, debouncePersist = true)
+        }
+    }
+
+    fun updateSubtitleTimingById(id: String, startMillis: Long, endMillis: Long) {
+        if (subtitleTrackLocked) return
+        val next = updateCueTiming(subtitleItems, id, startMillis, endMillis, totalDurationMs = project?.durationMillis)
+        if (next !== subtitleItems) {
+            commitSubtitleItems(next, pushUndo = true)
+        }
+    }
+
+    fun splitSubtitleByIdAt(id: String, millis: Long) {
+        if (subtitleTrackLocked) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "字幕轨已锁定，请先解锁后再分割"))
+            return
+        }
+        val (next, rightId) = splitCueAt(subtitleItems, id, millis)
+        if (rightId == null) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "分割点过近字幕边缘，请移至字幕中间再试"))
+            return
+        }
+        commitSubtitleItems(next, pushUndo = true)
+        selectedSubtitleId = rightId
+        subtitleTrackSelected = true
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已分割字幕"))
+    }
+
+    fun mergeSubtitleWithNextById(id: String) {
+        if (subtitleTrackLocked) return
+        val (next, keptId) = mergeWithNextCue(subtitleItems, id)
+        if (keptId == null) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已是最后一条字幕，无法继续合并"))
+            return
+        }
+        commitSubtitleItems(next, pushUndo = true)
+        selectedSubtitleId = keptId
+        subtitleTrackSelected = true
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已合并下一条字幕"))
+    }
+
+    fun deleteSubtitleById(id: String) {
+        if (subtitleTrackLocked) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "字幕轨已锁定，请先解锁后再删除"))
+            return
+        }
+        val next = deleteCue(subtitleItems, id)
+        if (next.size == subtitleItems.size) return
+        commitSubtitleItems(next, pushUndo = true)
+        if (selectedSubtitleId == id) {
+            selectedSubtitleId = null
+            subtitleTrackSelected = false
+        }
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "已删除字幕"))
+    }
+
+    fun shiftAllSubtitlesBy(deltaMillis: Long) {
+        if (subtitleTrackLocked || subtitleItems.isEmpty()) return
+        val next = shiftAllCues(subtitleItems, deltaMillis, totalDurationMs = project?.durationMillis)
+        commitSubtitleItems(next, pushUndo = true)
+        val label = if (deltaMillis > 0) "+${deltaMillis / 1000.0}s" else "${deltaMillis / 1000.0}s"
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Success,
+            I18nCatalog.format(latestLanguage, "已将全部字幕整体偏移 {0}", label),
+        )
+    }
+
+    fun importSubtitlesFromSrt() {
+        if (subtitleTrackLocked) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "字幕轨已锁定，请先解锁后再编辑"))
+            return
+        }
+        val chooser = JFileChooser().apply {
+            dialogTitle = I18nCatalog.tr(latestLanguage, "导入 SRT 字幕")
+            fileSelectionMode = JFileChooser.FILES_ONLY
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("SRT (*.srt)", "srt")
+        }
+        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val file = chooser.selectedFile ?: return
+        val imported = runCatching {
+            importSrtToEditorItems(file.readText(Charsets.UTF_8))
+        }.getOrElse { err ->
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Error,
+                I18nCatalog.format(latestLanguage, "导入 SRT 失败：{0}", err.message ?: "读取失败"),
+            )
+            return
+        }
+        if (imported.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(latestLanguage, "未在该 SRT 中解析出有效字幕"))
+            return
+        }
+        commitSubtitleItems(imported, pushUndo = true)
+        selectedSubtitleId = imported.firstOrNull()?.id
+        showSubtitles = true
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Success,
+            I18nCatalog.format(latestLanguage, "已导入 {0} 条字幕", imported.size),
+        )
+    }
+
+    fun exportSubtitlesToSrt() {
+        if (subtitleItems.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "当前没有可导出的字幕"))
+            return
+        }
+        val defaultName = ((project?.name ?: "subtitles").replace(Regex("""[\\/:*?"<>|]"""), "_")) + ".srt"
+        val chooser = JFileChooser().apply {
+            dialogTitle = I18nCatalog.tr(latestLanguage, "导出 SRT 字幕")
+            selectedFile = File(defaultName)
+            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("SRT (*.srt)", "srt")
+        }
+        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return
+        val rawTarget = chooser.selectedFile ?: return
+        val target = if (rawTarget.name.lowercase().endsWith(".srt")) rawTarget else File(rawTarget.parentFile, rawTarget.name + ".srt")
+        runCatching {
+            target.writeText(exportEditorItemsToSrt(subtitleItems), Charsets.UTF_8)
+        }.onSuccess {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Success,
+                I18nCatalog.format(latestLanguage, "已导出字幕：{0}", target.name),
+            )
+        }.onFailure { err ->
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Error,
+                I18nCatalog.format(latestLanguage, "导出 SRT 失败：{0}", err.message ?: "写入失败"),
+            )
+        }
     }
 
     fun duplicateSegmentAt(index: Int) {
@@ -2911,6 +3218,9 @@ fun ClipEditorScreen(
         val previous = undo.undo(undoSnapshot(currentProject))
         if (previous != null) {
             speechCutRebuildJob?.cancel()
+            subtitlePersistDebounceJob?.cancel()
+            subtitleTextSessionPushedId = null
+            lastCommittedCuesRef[0] = null
             setTimelineProject(previous.project)
             val restored = previous.rebasedAt(timelineRevision)
             projectSubtitles = restored.projectSubtitles
@@ -2928,6 +3238,9 @@ fun ClipEditorScreen(
         val next = undo.redo(undoSnapshot(currentProject))
         if (next != null) {
             speechCutRebuildJob?.cancel()
+            subtitlePersistDebounceJob?.cancel()
+            subtitleTextSessionPushedId = null
+            lastCommittedCuesRef[0] = null
             setTimelineProject(next.project)
             val restored = next.rebasedAt(timelineRevision)
             projectSubtitles = restored.projectSubtitles
@@ -3170,8 +3483,41 @@ fun ClipEditorScreen(
         }
         when (shortcut) {
             EditorShortcut.TOGGLE_PLAY -> if (isDemo) demoPlaying = !demoPlaying else previewPlayer?.togglePlay()
-            EditorShortcut.SPLIT -> splitAtPlayhead()
-            EditorShortcut.DELETE -> deleteSelected()
+            EditorShortcut.SPLIT -> {
+                val selSub = selectedSubtitleId?.let { id -> subtitleItems.firstOrNull { it.id == id } }
+                if (subtitleTrackSelected && selSub != null && canSplitCueAt(selSub, playheadMsState.longValue)) {
+                    splitSubtitleByIdAt(selSub.id, playheadMsState.longValue)
+                } else if (mainTrackLocked) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再分割"))
+                } else {
+                    splitAtPlayhead()
+                }
+            }
+            EditorShortcut.DELETE -> {
+                val selSubId = selectedSubtitleId
+                if (subtitleTrackSelected && selSubId != null) {
+                    deleteSubtitleById(selSubId)
+                } else if (mainTrackLocked) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再删除"))
+                } else {
+                    deleteSelected()
+                }
+            }
+            EditorShortcut.TOOL_SELECT -> {
+                toolMode = EditorToolMode.SELECT
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已切回选择指针工具 (A)"))
+            }
+            EditorShortcut.TOOL_RAZOR -> {
+                toolMode = if (toolMode == EditorToolMode.RAZOR) EditorToolMode.SELECT else EditorToolMode.RAZOR
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Info,
+                    if (toolMode == EditorToolMode.RAZOR) {
+                        I18nCatalog.tr(latestLanguage, "已切换到剃刀切割工具：单击片段或字幕直接切开 (B)")
+                    } else {
+                        I18nCatalog.tr(latestLanguage, "已切回选择指针工具 (A)")
+                    },
+                )
+            }
             EditorShortcut.UNDO -> undoOnce()
             EditorShortcut.REDO -> redoOnce()
             EditorShortcut.NUDGE_LEFT -> seekTo(playheadMsState.longValue - FRAME_STEP_MILLIS)
@@ -3188,14 +3534,34 @@ fun ClipEditorScreen(
                     pxPerSecond = TimelineMetrics.DEFAULT_PX_PER_SECOND
                 }
             }
-            EditorShortcut.TRIM_LEFT_TO_PLAYHEAD -> trimToPlayhead(TrimEdge.LEFT)
-            EditorShortcut.TRIM_RIGHT_TO_PLAYHEAD -> trimToPlayhead(TrimEdge.RIGHT)
+            EditorShortcut.TRIM_LEFT_TO_PLAYHEAD -> if (mainTrackLocked) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再分割"))
+            } else {
+                trimToPlayhead(TrimEdge.LEFT)
+            }
+            EditorShortcut.TRIM_RIGHT_TO_PLAYHEAD -> if (mainTrackLocked) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再分割"))
+            } else {
+                trimToPlayhead(TrimEdge.RIGHT)
+            }
             EditorShortcut.SHUTTLE_REVERSE -> previewPlayer?.shuttleBackward()
             EditorShortcut.SHUTTLE_PAUSE -> previewPlayer?.shuttlePause()
             EditorShortcut.SHUTTLE_FORWARD -> previewPlayer?.shuttleForward()
-            EditorShortcut.DUPLICATE -> duplicateSelected()
-            EditorShortcut.TOGGLE_DISABLE -> toggleDisableSelected()
-            EditorShortcut.TOGGLE_MUTE -> toggleMuteSelected()
+            EditorShortcut.DUPLICATE -> if (mainTrackLocked) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再编辑"))
+            } else {
+                duplicateSelected()
+            }
+            EditorShortcut.TOGGLE_DISABLE -> if (mainTrackLocked) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再编辑"))
+            } else {
+                toggleDisableSelected()
+            }
+            EditorShortcut.TOGGLE_MUTE -> if (mainTrackLocked) {
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "主轨已锁定，请先解锁后再编辑"))
+            } else {
+                toggleMuteSelected()
+            }
             EditorShortcut.JUMP_START -> seekTo(0L)
             EditorShortcut.JUMP_END -> seekTo(project?.durationMillis ?: 0L)
             EditorShortcut.PREV_SEAM -> seekTo(adjacentSeamMillis(project?.segments.orEmpty(), playheadMsState.longValue, forward = false))
@@ -3224,6 +3590,10 @@ fun ClipEditorScreen(
             }
             EditorShortcut.BACK -> {
                 when {
+                    toolMode == EditorToolMode.RAZOR -> {
+                        toolMode = EditorToolMode.SELECT
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已切回选择指针工具 (A)"))
+                    }
                     shortcutHelpOpen -> {
                         shortcutHelpOpen = false
                         feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已关闭快捷键速查"))
@@ -3570,6 +3940,7 @@ fun ClipEditorScreen(
                                     hasDanmaku = showDensityStripInTimeline,
                                     modifier = Modifier.weight(1f),
                                     hasGiftMarkers = showGiftStripInTimeline,
+                                    showSubtitleTrack = true,
                                     preferredFraction = preferredStageFraction,
                                     onPreferredFractionChange = { preferredStageFraction = it },
                                     stage = { stageSize ->
@@ -4062,6 +4433,35 @@ fun ClipEditorScreen(
                                                 clearTextFocusIfEditing()
                                                 inspectorCollapsed = true
                                             },
+                                            subtitleItems = subtitleItems,
+                                            selectedSubtitleId = selectedSubtitleId,
+                                            readPlayheadMs = readPlayheadMs,
+                                            onSubtitleFieldTextEditingChange = { key, focused ->
+                                                setTextEditing(key, focused)
+                                                if (!focused && (key == "subtitle-source" || key == "subtitle-tr")) {
+                                                    subtitleTextSessionPushedId = null
+                                                    subtitlePersistDebounceJob?.cancel()
+                                                    persistProjectSubtitlesAsync(unwrapSubtitleCues(subtitleItems))
+                                                }
+                                            },
+                                            onSubtitleTextEditSessionStart = { id ->
+                                                subtitleTextSessionPushedId = null
+                                            },
+                                            onRealignSubtitles = { realignSubtitlesToTimeline() },
+                                            onSelectSubtitle = { id ->
+                                                selectedSubtitleId = id
+                                                subtitleTrackSelected = true
+                                            },
+                                            onSeekToMillis = { ms -> seekTo(ms) },
+                                            onAddSubtitleAtPlayhead = { addSubtitleAt(playheadMsState.longValue) },
+                                            onUpdateSubtitleText = { id, src, trText -> updateSubtitleTextById(id, src, trText) },
+                                            onUpdateSubtitleTiming = { id, s, e -> updateSubtitleTimingById(id, s, e) },
+                                            onSplitSubtitleAtPlayhead = { id -> splitSubtitleByIdAt(id, playheadMsState.longValue) },
+                                            onMergeNextSubtitle = { id -> mergeSubtitleWithNextById(id) },
+                                            onDeleteSubtitle = { id -> deleteSubtitleById(id) },
+                                            onShiftAllSubtitles = { delta -> shiftAllSubtitlesBy(delta) },
+                                            onImportSrt = { importSubtitlesFromSrt() },
+                                            onExportSrt = { exportSubtitlesToSrt() },
                                             modifier = Modifier.weight(visibleInspectorW).fillMaxSize(),
                                         )
                                         }
@@ -4083,10 +4483,12 @@ fun ClipEditorScreen(
                                         danmakuTimestamps = danmakuTimestamps,
                                         onSelect = { index ->
                                             clearTextFocusIfEditing()
+                                            subtitleTrackSelected = false
                                             syncSingleSelection(index, segments)
                                         },
                                         onSelectWithModifiers = { index, ctrl, shift ->
                                             clearTextFocusIfEditing()
+                                            subtitleTrackSelected = false
                                             selectSegment(index, ctrl, shift)
                                         },
                                         onSeek = {
@@ -4202,6 +4604,70 @@ fun ClipEditorScreen(
                                         onToggleMute = { idx -> toggleMuteAt(idx) },
                                         canTrimLeft = canTrimLeftNow,
                                         canTrimRight = canTrimRightNow,
+                                        subtitleItems = subtitleItems,
+                                        showSubtitleTrack = true,
+                                        selectedSubtitleId = selectedSubtitleId,
+                                        subtitleTrackHidden = !showSubtitles,
+                                        subtitleTrackLocked = subtitleTrackLocked,
+                                        mainTrackLocked = mainTrackLocked,
+                                        mainTrackMuted = mainTrackMuted,
+                                        toolMode = toolMode,
+                                        onToolModeChange = { nextMode -> toolMode = nextMode },
+                                        onToggleSubtitleHidden = { showSubtitles = !showSubtitles },
+                                        onToggleSubtitleLocked = { subtitleTrackLocked = !subtitleTrackLocked },
+                                        onToggleMainLocked = { mainTrackLocked = !mainTrackLocked },
+                                        onToggleMainMuted = {
+                                            mainTrackMuted = !mainTrackMuted
+                                        },
+                                        onSelectSubtitle = { id ->
+                                            selectedSubtitleId = id
+                                            subtitleTrackSelected = true
+                                            activeInspectorTab = InspectorTab.OVERLAY
+                                        },
+                                        onSubtitleGestureStart = {
+                                            subtitleGestureSnapshot = project?.let(::undoSnapshot)
+                                            subtitleGestureOriginItems = subtitleItems
+                                        },
+                                        onSubtitleGestureEnd = {
+                                            val snap = subtitleGestureSnapshot
+                                            if (snap != null && subtitleGestureOriginItems != subtitleItems) {
+                                                undo.push(snap)
+                                            }
+                                            subtitleGestureSnapshot = null
+                                            subtitleGestureOriginItems = null
+                                        },
+                                        onMoveSubtitleFromOrigin = { id, totalDeltaMs ->
+                                            val origin = subtitleGestureOriginItems ?: subtitleItems
+                                            val next = moveCue(origin, id, totalDeltaMs, totalDurationMs = project?.durationMillis)
+                                            if (next != subtitleItems) {
+                                                commitSubtitleItems(next, pushUndo = false)
+                                            }
+                                        },
+                                        onTrimSubtitleFromOrigin = { id, edge, totalDeltaMs ->
+                                            val origin = subtitleGestureOriginItems ?: subtitleItems
+                                            val next = trimCue(origin, id, edge, totalDeltaMs, totalDurationMs = project?.durationMillis)
+                                            if (next != subtitleItems) {
+                                                commitSubtitleItems(next, pushUndo = false)
+                                            }
+                                        },
+                                        onCommitSubtitleText = { id, text ->
+                                            val cur = subtitleItems.firstOrNull { it.id == id }
+                                            if (cur != null && cur.source != text) {
+                                                val next = updateCueText(subtitleItems, id, text, cur.translation)
+                                                commitSubtitleItems(next, pushUndo = true)
+                                            }
+                                        },
+                                        onSplitSubtitleAt = { id, ms -> splitSubtitleByIdAt(id, ms) },
+                                        onMergeNextSubtitle = { id -> mergeSubtitleWithNextById(id) },
+                                        onDeleteSubtitle = { id -> deleteSubtitleById(id) },
+                                        onAddSubtitleAt = { ms -> addSubtitleAt(ms) },
+                                        onTextEditingChange = { editing -> setTextEditing("subtitle-inline", editing) },
+                                        segmentMaterials = segmentMaterials,
+                                        waveformPeaksByPath = waveformPeaksByPath,
+                                        thumbCache = thumbCache,
+                                        showWaveforms = true,
+                                        showMultiFrameThumbs = true,
+                                        onToggleDanmakuCollapse = { showDanmaku = false },
                                         modifier = timelineSize
                                             .fillMaxWidth()
                                             .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)

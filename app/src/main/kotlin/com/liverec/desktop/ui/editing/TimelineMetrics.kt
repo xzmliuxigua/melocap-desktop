@@ -113,6 +113,42 @@ object TimelineMetrics {
         return step
     }
 
+    /**
+     * 主刻度内的副刻度等分数（参考剪映：高倍率缩放时展示 0.2s/0.5s 亚秒细刻度，常规倍率 2/4/5 等分）。
+     */
+    fun rulerSubdivisions(pxPerSecond: Float, stepSeconds: Int): Int {
+        if (!pxPerSecond.isFinite() || pxPerSecond <= 0f || stepSeconds <= 0) return 2
+        val majorSpacingPx = stepSeconds * pxPerSecond
+        return when {
+            stepSeconds == 1 && pxPerSecond >= 110f -> 10
+            stepSeconds == 1 && pxPerSecond >= 55f -> 5
+            stepSeconds == 1 && pxPerSecond >= 24f -> 2
+            stepSeconds == 2 && majorSpacingPx >= 90f -> 4
+            stepSeconds == 5 && majorSpacingPx >= 90f -> 5
+            stepSeconds == 10 && majorSpacingPx >= 80f -> 5
+            stepSeconds == 15 && majorSpacingPx >= 75f -> 3
+            stepSeconds == 30 && majorSpacingPx >= 80f -> 6
+            stepSeconds >= 60 && majorSpacingPx >= 80f -> 4
+            else -> 2
+        }
+    }
+
+    /** 播放头悬浮胶囊与鼠标预览气泡使用的精确时间码（`MM:SS.d` 或 `H:MM:SS.d`）。 */
+    fun formatPreciseTimecode(timeMs: Long): String {
+        val safe = timeMs.coerceAtLeast(0L)
+        val totalTenths = (safe + 50L) / 100L
+        val tenths = totalTenths % 10L
+        val totalSeconds = totalTenths / 10L
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(java.util.Locale.ROOT, "%d:%02d:%02d.%d", hours, minutes, seconds, tenths)
+        } else {
+            String.format(java.util.Locale.ROOT, "%02d:%02d.%d", minutes, seconds, tenths)
+        }
+    }
+
     /** 极小倍率保留四位小数，不把长录播全览显示成 0.00 px/s。 */
     fun formatZoomScale(pxPerSecond: Float): String {
         val safe = pxPerSecond.coerceAtLeast(0f)

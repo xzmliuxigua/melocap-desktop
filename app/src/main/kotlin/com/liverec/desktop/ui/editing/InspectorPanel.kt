@@ -98,6 +98,7 @@ import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.EditorSubtitleItem
 import com.liverec.desktop.editing.MIN_VIDEO_MILLIS
 import com.liverec.desktop.editing.TrimEdge
 import com.liverec.desktop.editing.clipOffsetOf
@@ -392,6 +393,24 @@ fun InspectorPanel(
     onBatchDelete: (() -> Unit)? = null,
     onClearMultiSelect: (() -> Unit)? = null,
     onCollapse: (() -> Unit)? = null,
+    subtitleItems: List<EditorSubtitleItem> = emptyList(),
+    selectedSubtitleId: String? = null,
+    playheadMs: Long = 0L,
+    onRealignSubtitles: (() -> Unit)? = null,
+    onSelectSubtitle: ((String) -> Unit)? = null,
+    onSeekToMillis: ((Long) -> Unit)? = null,
+    onAddSubtitleAtPlayhead: (() -> Unit)? = null,
+    onUpdateSubtitleText: ((String, String, String) -> Unit)? = null,
+    onUpdateSubtitleTiming: ((String, Long, Long) -> Unit)? = null,
+    onSplitSubtitleAtPlayhead: ((String) -> Unit)? = null,
+    onMergeNextSubtitle: ((String) -> Unit)? = null,
+    onDeleteSubtitle: ((String) -> Unit)? = null,
+    onShiftAllSubtitles: ((Long) -> Unit)? = null,
+    onImportSrt: (() -> Unit)? = null,
+    onExportSrt: (() -> Unit)? = null,
+    readPlayheadMs: () -> Long = { playheadMs },
+    onSubtitleFieldTextEditingChange: (String, Boolean) -> Unit = { _, f -> onTextEditingChange(f) },
+    onSubtitleTextEditSessionStart: (String) -> Unit = {},
 ) {
     val segment = segments.getOrNull(selectedIndex)
     var currentTab by remember { mutableStateOf(activeTab) }
@@ -564,6 +583,25 @@ fun InspectorPanel(
                                 currentTab = InspectorTab.EXPORT
                                 onSelectTab(InspectorTab.EXPORT)
                             },
+                            subtitleItems = subtitleItems,
+                            selectedSubtitleId = selectedSubtitleId,
+                            playheadMs = playheadMs,
+                            onRealignSubtitles = onRealignSubtitles,
+                            onSelectSubtitle = onSelectSubtitle,
+                            onSeekToMillis = onSeekToMillis,
+                            onAddSubtitleAtPlayhead = onAddSubtitleAtPlayhead,
+                            onUpdateSubtitleText = onUpdateSubtitleText,
+                            onUpdateSubtitleTiming = onUpdateSubtitleTiming,
+                            onSplitSubtitleAtPlayhead = onSplitSubtitleAtPlayhead,
+                            onMergeNextSubtitle = onMergeNextSubtitle,
+                            onDeleteSubtitle = onDeleteSubtitle,
+                            onShiftAllSubtitles = onShiftAllSubtitles,
+                            onImportSrt = onImportSrt,
+                            onExportSrt = onExportSrt,
+                            readPlayheadMs = readPlayheadMs,
+                            onTextEditingChange = onTextEditingChange,
+                            onSubtitleFieldTextEditingChange = onSubtitleFieldTextEditingChange,
+                            onSubtitleTextEditSessionStart = onSubtitleTextEditSessionStart,
                         )
                         InspectorTab.EXPORT -> ExportInspectorTab(
                             segments = segments,
@@ -672,6 +710,25 @@ private fun OverlayInspectorTab(
     superChatAdjusting: Boolean = false,
     onStartSuperChatAdjust: (() -> Unit)? = null,
     onGoToExportTab: () -> Unit,
+    subtitleItems: List<EditorSubtitleItem> = emptyList(),
+    selectedSubtitleId: String? = null,
+    playheadMs: Long = 0L,
+    onRealignSubtitles: (() -> Unit)? = null,
+    onSelectSubtitle: ((String) -> Unit)? = null,
+    onSeekToMillis: ((Long) -> Unit)? = null,
+    onAddSubtitleAtPlayhead: (() -> Unit)? = null,
+    onUpdateSubtitleText: ((String, String, String) -> Unit)? = null,
+    onUpdateSubtitleTiming: ((String, Long, Long) -> Unit)? = null,
+    onSplitSubtitleAtPlayhead: ((String) -> Unit)? = null,
+    onMergeNextSubtitle: ((String) -> Unit)? = null,
+    onDeleteSubtitle: ((String) -> Unit)? = null,
+    onShiftAllSubtitles: ((Long) -> Unit)? = null,
+    onImportSrt: (() -> Unit)? = null,
+    onExportSrt: (() -> Unit)? = null,
+    readPlayheadMs: () -> Long = { playheadMs },
+    onTextEditingChange: (Boolean) -> Unit = {},
+    onSubtitleFieldTextEditingChange: (String, Boolean) -> Unit = { _, f -> onTextEditingChange(f) },
+    onSubtitleTextEditSessionStart: (String) -> Unit = {},
 ) {
     InspectorCardGroup {
         InfoRow(
@@ -686,9 +743,33 @@ private fun OverlayInspectorTab(
         InfoRow(tr("样式状态"), if (subtitleStyleDirty) tr("待保存修改") else tr("已同步全局"))
     }
 
+    if (onAddSubtitleAtPlayhead != null && onUpdateSubtitleText != null && onUpdateSubtitleTiming != null) {
+        SubtitleEditorSection(
+            subtitleItems = subtitleItems,
+            selectedSubtitleId = selectedSubtitleId,
+            readPlayheadMs = readPlayheadMs,
+            subtitlesStale = subtitlesStale,
+            onRealignSubtitles = { onRealignSubtitles?.invoke() },
+            onSelectSubtitle = { id -> onSelectSubtitle?.invoke(id) },
+            onSeekTo = { ms -> onSeekToMillis?.invoke(ms) },
+            onAddSubtitleAtPlayhead = onAddSubtitleAtPlayhead,
+            onUpdateText = onUpdateSubtitleText,
+            onUpdateTiming = onUpdateSubtitleTiming,
+            onSplitSubtitleAtPlayhead = { id -> onSplitSubtitleAtPlayhead?.invoke(id) },
+            onMergeNextSubtitle = { id -> onMergeNextSubtitle?.invoke(id) },
+            onDeleteSubtitle = { id -> onDeleteSubtitle?.invoke(id) },
+            onShiftAll = { delta -> onShiftAllSubtitles?.invoke(delta) },
+            onImportSrt = { onImportSrt?.invoke() },
+            onExportSrt = { onExportSrt?.invoke() },
+            onTextEditingChange = onTextEditingChange,
+            onFieldTextEditingChange = onSubtitleFieldTextEditingChange,
+            onTextEditSessionStart = onSubtitleTextEditSessionStart,
+        )
+    }
+
     Text(
         text = if (showSubtitlesPreview) {
-            tr("支持在预览画面直接拖动字幕位置，硬压制导出时按当前样式渲染。")
+            tr("文本与时间随当前草稿实时保存；支持在预览画面直接拖动字幕位置，硬压制导出按当前样式渲染。")
         } else {
             tr("当前预览已关闭「字幕」叠加层，可在顶栏开启「字幕」查看实时样式效果。")
         },

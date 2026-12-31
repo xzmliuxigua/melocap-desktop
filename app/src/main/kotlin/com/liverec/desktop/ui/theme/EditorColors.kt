@@ -47,6 +47,12 @@ data class EditorPalette(
     val danger: Color,
     val warning: Color,
     val snapGuide: Color = Color(0xFF38BDF8),
+    val subtitleClipBase: Color = Color(0xFF362810),
+    val subtitleClipStroke: Color = Color(0xFFF5B041),
+    val subtitleClipSelected: Color = Color(0xFFFFD07B),
+    val waveformFill: Color = Color(0xFF5CE1A6),
+    val waveformMuted: Color = Color(0xFF6B7280),
+    val rulerHover: Color = Color(0xFF94A3B8),
 )
 
 /** 剪辑工作台深色主题（西瓜暗夜翡翠风格）。 */
@@ -71,6 +77,12 @@ val DarkEditorPalette = EditorPalette(
     danger = Color(0xFFFF6B61),
     warning = Color(0xFFFFB340),
     snapGuide = Color(0xFF38BDF8),
+    subtitleClipBase = Color(0xFF362810),
+    subtitleClipStroke = Color(0xFFF5B041),
+    subtitleClipSelected = Color(0xFFFFD07B),
+    waveformFill = Color(0xFF5CE1A6),
+    waveformMuted = Color(0xFF6B7280),
+    rulerHover = Color(0xFF94A3B8),
 )
 
 /** 剪辑工作台浅色主题（macOS 清润明净剪辑台，所有文本与导引线对比度 ≥ 4.5:1）。 */
@@ -95,6 +107,12 @@ val LightEditorPalette = EditorPalette(
     danger = Color(0xFFB8251C),
     warning = Color(0xFF8C4B00),
     snapGuide = Color(0xFF0369A1),
+    subtitleClipBase = Color(0xFFFEF3C7),
+    subtitleClipStroke = Color(0xFFB45309),
+    subtitleClipSelected = Color(0xFF92400E),
+    waveformFill = Color(0xFF15803D),
+    waveformMuted = Color(0xFF9CA3AF),
+    rulerHover = Color(0xFF475569),
 )
 
 val LocalEditorColors = staticCompositionLocalOf { DarkEditorPalette }
@@ -123,6 +141,12 @@ object EditorColors {
     val Danger: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.danger
     val Warning: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.warning
     val SnapGuide: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.snapGuide
+    val SubtitleClipBase: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.subtitleClipBase
+    val SubtitleClipStroke: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.subtitleClipStroke
+    val SubtitleClipSelected: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.subtitleClipSelected
+    val WaveformFill: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.waveformFill
+    val WaveformMuted: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.waveformMuted
+    val RulerHover: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.rulerHover
 }
 
 /**
