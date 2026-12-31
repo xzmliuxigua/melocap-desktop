@@ -4,6 +4,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -14,7 +15,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -26,7 +26,10 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalDensity
+import org.jetbrains.skia.Paint as SkiaPaint
+import org.jetbrains.skia.Rect as SkiaRect
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
@@ -614,14 +617,11 @@ fun DanmakuChatOverlay(
             }
         }
 
-        Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = metrics.fillAlpha
-                    compositingStrategy = CompositingStrategy.Offscreen
-                },
-        ) {
+        val layerPaint = remember { SkiaPaint() }
+        DisposableEffect(layerPaint) {
+            onDispose { runCatching { layerPaint.close() } }
+        }
+        Canvas(modifier = Modifier.fillMaxSize()) {
             val nowMs = playheadMsProvider()
             val realVisible = if (sortedItems.isNotEmpty()) {
                 DanmakuChatLayout.visibleChatWindow(
@@ -655,45 +655,79 @@ fun DanmakuChatOverlay(
             } else {
                 0f
             }
+            val clipLeft = innerLeft - outlineBleed
+            val clipRight = innerLeft + innerColumnWidth + outlineBleed + popRightExtra
+            val clipBottom = innerBottom + outlineBleed
+            val needsOffscreen = fadeBrush != null || metrics.fillAlpha < 0.999f
             clipRect(
-                left = innerLeft - outlineBleed,
+                left = clipLeft,
                 top = innerTop,
-                right = innerLeft + innerColumnWidth + outlineBleed + popRightExtra,
-                bottom = innerBottom + outlineBleed,
+                right = clipRight,
+                bottom = clipBottom,
             ) {
-                var cursorBottom = innerBottom + pushDownPx
-                for (i in visible.indices.reversed()) {
-                    val item = visible[i]
-                    val entry = measured[i]
-                    val itemTop = cursorBottom - entry.totalHeightPx
-                    cursorBottom = itemTop - metrics.itemGapPx
-                    if (itemTop + entry.totalHeightPx <= innerTop) break
-                    val tf = DanmakuChatLayout.computeEnterTransform(
-                        itemAtMillis = item.atMillis,
-                        nowMillis = effectiveNowMs,
-                        enterAnimMillis = metrics.enterAnimMillis,
-                        animStyle = metrics.enterAnimStyle,
-                        columnWidthPx = innerColumnWidth,
-                        itemHeightPx = entry.totalHeightPx,
-                    )
-                    if (tf.alpha <= 0.004f) continue
-                    val hasGeoTransform = abs(tf.offsetXPx) >= 0.05f ||
-                        abs(tf.offsetYPx) >= 0.05f ||
-                        abs(tf.scale - 1f) > 0.001f
-                    if (hasGeoTransform) {
-                        withTransform({
-                            translate(left = tf.offsetXPx, top = tf.offsetYPx)
-                            if (abs(tf.scale - 1f) > 0.001f) {
-                                scale(
-                                    scaleX = tf.scale,
-                                    scaleY = tf.scale,
-                                    pivot = Offset(
-                                        innerLeft + entry.bubbleWidthPx * 0.25f,
-                                        itemTop + entry.totalHeightPx * 0.5f,
-                                    ),
+                // 仅对聊天面板自身紧致矩形启用离屏合成，替代原先全屏 Offscreen FBO，默认配置省约 80% 像素填充。
+                val native = drawContext.canvas.nativeCanvas
+                val savedLayer = if (needsOffscreen) {
+                    val l = clipLeft.coerceAtLeast(0f)
+                    val t = innerTop.coerceAtLeast(0f)
+                    val r = clipRight.coerceAtMost(size.width)
+                    val b = clipBottom.coerceAtMost(size.height)
+                    if (r <= l || b <= t) return@clipRect
+                    layerPaint.alpha = (metrics.fillAlpha * 255f).roundToInt().coerceIn(0, 255)
+                    native.saveLayer(SkiaRect.makeLTRB(l, t, r, b), layerPaint)
+                } else {
+                    -1
+                }
+                try {
+                    var cursorBottom = innerBottom + pushDownPx
+                    for (i in visible.indices.reversed()) {
+                        val item = visible[i]
+                        val entry = measured[i]
+                        val itemTop = cursorBottom - entry.totalHeightPx
+                        cursorBottom = itemTop - metrics.itemGapPx
+                        if (itemTop + entry.totalHeightPx <= innerTop) break
+                        val tf = DanmakuChatLayout.computeEnterTransform(
+                            itemAtMillis = item.atMillis,
+                            nowMillis = effectiveNowMs,
+                            enterAnimMillis = metrics.enterAnimMillis,
+                            animStyle = metrics.enterAnimStyle,
+                            columnWidthPx = innerColumnWidth,
+                            itemHeightPx = entry.totalHeightPx,
+                        )
+                        if (tf.alpha <= 0.004f) continue
+                        val hasGeoTransform = abs(tf.offsetXPx) >= 0.05f ||
+                            abs(tf.offsetYPx) >= 0.05f ||
+                            abs(tf.scale - 1f) > 0.001f
+                        if (hasGeoTransform) {
+                            withTransform({
+                                translate(left = tf.offsetXPx, top = tf.offsetYPx)
+                                if (abs(tf.scale - 1f) > 0.001f) {
+                                    scale(
+                                        scaleX = tf.scale,
+                                        scaleY = tf.scale,
+                                        pivot = Offset(
+                                            innerLeft + entry.bubbleWidthPx * 0.25f,
+                                            itemTop + entry.totalHeightPx * 0.5f,
+                                        ),
+                                    )
+                                }
+                            }) {
+                                drawChatEntry(
+                                    entry = entry,
+                                    metrics = metrics,
+                                    left = innerLeft,
+                                    top = itemTop,
+                                    enterAlpha = tf.alpha,
+                                    outlineColor = outlineColor,
+                                    userOutlineStroke = userOutlineStroke,
+                                    bodyOutlineStroke = bodyOutlineStroke,
+                                    textMeasurer = textMeasurer,
+                                    bodyTextStyle = bodyTextStyle,
+                                    emoteBitmaps = emoteBitmaps,
+                                    avatarBitmaps = activeAvatarBitmaps,
                                 )
                             }
-                        }) {
+                        } else {
                             drawChatEntry(
                                 entry = entry,
                                 metrics = metrics,
@@ -709,31 +743,20 @@ fun DanmakuChatOverlay(
                                 avatarBitmaps = activeAvatarBitmaps,
                             )
                         }
-                    } else {
-                        drawChatEntry(
-                            entry = entry,
-                            metrics = metrics,
-                            left = innerLeft,
-                            top = itemTop,
-                            enterAlpha = tf.alpha,
-                            outlineColor = outlineColor,
-                            userOutlineStroke = userOutlineStroke,
-                            bodyOutlineStroke = bodyOutlineStroke,
-                            textMeasurer = textMeasurer,
-                            bodyTextStyle = bodyTextStyle,
-                            emoteBitmaps = emoteBitmaps,
-                            avatarBitmaps = activeAvatarBitmaps,
+                    }
+
+                    if (fadeBrush != null) {
+                        drawRect(
+                            brush = fadeBrush,
+                            topLeft = Offset(innerLeft - outlineBleed, innerTop),
+                            size = Size(innerColumnWidth + outlineBleed * 2f, metrics.fadeHeightPx),
+                            blendMode = BlendMode.DstIn,
                         )
                     }
-                }
-
-                if (fadeBrush != null) {
-                    drawRect(
-                        brush = fadeBrush,
-                        topLeft = Offset(innerLeft - outlineBleed, innerTop),
-                        size = Size(innerColumnWidth + outlineBleed * 2f, metrics.fadeHeightPx),
-                        blendMode = BlendMode.DstIn,
-                    )
+                } finally {
+                    if (needsOffscreen && savedLayer >= 0) {
+                        native.restoreToCount(savedLayer)
+                    }
                 }
             }
         }

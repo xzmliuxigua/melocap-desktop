@@ -53,6 +53,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -263,21 +265,11 @@ fun PlayerSeekBar(
 ) {
     var dragging by remember { mutableStateOf(false) }
     var dragPreview by remember { mutableStateOf(0L) }
-    var hoverX by remember { mutableStateOf<Float?>(null) }
+    val hoverXState = remember { mutableStateOf<Float?>(null) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
     val hoverInteraction = remember { MutableInteractionSource() }
-    val hovered by hoverInteraction.collectIsHoveredAsState()
-    val active = hovered || dragging
-    val animatedTrackDpState = animateDpAsState(
-        targetValue = if (active) 6.5.dp else 4.dp,
-        animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "seekbar_track",
-    )
-    val animatedThumbDpState = animateDpAsState(
-        targetValue = if (active) 7.dp else 5.dp,
-        animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "seekbar_thumb",
-    )
+    val hoveredState = hoverInteraction.collectIsHoveredAsState()
+    val activeState = remember(hoverInteraction) { derivedStateOf { hoveredState.value || dragging } }
 
     val density = LocalDensity.current
     val hitRadiusPx = with(density) { 10.dp.toPx() }
@@ -288,24 +280,35 @@ fun PlayerSeekBar(
         if (durationMillis <= 0L) emptyList()
         else giftMarkers.filter { it.atMillis in 0L..durationMillis }
     }
-    val hoverInfo = remember(hoverX, barWidthPx, durationMillis, bookmarks, hitRadiusPx) {
-        resolveSeekBarHover(
-            hoverX = hoverX,
-            barWidthPx = barWidthPx,
-            durationMillis = durationMillis,
-            bookmarks = bookmarks,
-            hitRadiusPx = hitRadiusPx,
-        )
-    }
-    val hoverMarker = remember(hoverX, barWidthPx, durationMillis, visibleMarkers, markerTolerancePx) {
-        hoverX?.let { x ->
-            findNearestGiftMarker(
-                markers = visibleMarkers,
-                x = x,
-                widthPx = barWidthPx,
-                durationMillis = durationMillis,
-                tolerancePx = markerTolerancePx,
+    val latestBarWidthPx by rememberUpdatedState(barWidthPx)
+    val latestDurationMillis by rememberUpdatedState(durationMillis)
+    val latestBookmarks by rememberUpdatedState(bookmarks)
+    val latestVisibleMarkers by rememberUpdatedState(visibleMarkers)
+    val latestHitRadiusPx by rememberUpdatedState(hitRadiusPx)
+    val latestMarkerTolerancePx by rememberUpdatedState(markerTolerancePx)
+    // 悬停相关状态全部包裹在 derivedStateOf 中，不在 PlayerSeekBar 组合阶段解包 .value，消除鼠标移动触发的整条重组与 drawWithCache 失效。
+    val hoverInfoState = remember(hoverXState) {
+        derivedStateOf {
+            resolveSeekBarHover(
+                hoverX = hoverXState.value,
+                barWidthPx = latestBarWidthPx,
+                durationMillis = latestDurationMillis,
+                bookmarks = latestBookmarks,
+                hitRadiusPx = latestHitRadiusPx,
             )
+        }
+    }
+    val hoverMarkerState = remember(hoverXState) {
+        derivedStateOf {
+            hoverXState.value?.let { x ->
+                findNearestGiftMarker(
+                    markers = latestVisibleMarkers,
+                    x = x,
+                    widthPx = latestBarWidthPx,
+                    durationMillis = latestDurationMillis,
+                    tolerancePx = latestMarkerTolerancePx,
+                )
+            }
         }
     }
     val hoverMarkerTooltipStyle = remember {
@@ -316,16 +319,18 @@ fun PlayerSeekBar(
         )
     }
     val hoverMarkerPaddingPx = with(density) { 5.dp.toPx() }
-    val hoverMarkerLayout = remember(hoverMarker, barWidthPx, hoverMarkerPaddingPx, textMeasurer) {
-        val marker = hoverMarker ?: return@remember null
-        val maxW = (barWidthPx - hoverMarkerPaddingPx * 2f).toInt().coerceAtLeast(1)
-        textMeasurer.measure(
-            text = "${marker.title}\n${marker.subtitle}",
-            style = hoverMarkerTooltipStyle,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = 2,
-            constraints = Constraints(maxWidth = maxW),
-        )
+    val hoverMarkerLayoutState = remember(hoverMarkerState, hoverMarkerPaddingPx, textMeasurer) {
+        derivedStateOf {
+            val marker = hoverMarkerState.value ?: return@derivedStateOf null
+            val maxW = (latestBarWidthPx - hoverMarkerPaddingPx * 2f).toInt().coerceAtLeast(1)
+            textMeasurer.measure(
+                text = "${marker.title}\n${marker.subtitle}",
+                style = hoverMarkerTooltipStyle,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = 2,
+                constraints = Constraints(maxWidth = maxW),
+            )
+        }
     }
     val dragPreviewX = if (dragging && durationMillis > 0L && barWidthPx > 0f) {
         barWidthPx * (dragPreview.toFloat() / durationMillis.toFloat()).coerceIn(0f, 1f)
@@ -334,13 +339,23 @@ fun PlayerSeekBar(
         if (!dragging || dragPreviewX == null) null
         else resolveSeekBarHover(dragPreviewX, barWidthPx, durationMillis, bookmarks, hitRadiusPx)
     }
+    val latestDragHoverInfo by rememberUpdatedState(dragHoverInfo)
+    val hoveredBookmarkIdState = remember(hoverInfoState) {
+        derivedStateOf { (if (dragging) latestDragHoverInfo else hoverInfoState.value)?.bookmark?.id }
+    }
+    val activeForAnim by activeState
+    val animatedTrackDpState = animateDpAsState(
+        targetValue = if (activeForAnim) 6.5.dp else 4.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "seekbar_track",
+    )
+    val animatedThumbDpState = animateDpAsState(
+        targetValue = if (activeForAnim) 7.dp else 5.dp,
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "seekbar_thumb",
+    )
 
     val latestPositionMillis by rememberUpdatedState(positionMillis)
-    val latestDurationMillis by rememberUpdatedState(durationMillis)
-    val latestBookmarks by rememberUpdatedState(bookmarks)
-    val latestVisibleMarkers by rememberUpdatedState(visibleMarkers)
-    val latestHitRadiusPx by rememberUpdatedState(hitRadiusPx)
-    val latestMarkerTolerancePx by rememberUpdatedState(markerTolerancePx)
     val latestOnSeek by rememberUpdatedState(onSeek)
     val latestOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
     val latestOnGiftMarkerClip by rememberUpdatedState(onGiftMarkerClip)
@@ -363,7 +378,7 @@ fun PlayerSeekBar(
                             size.width > 0 && size.height > 0 &&
                             pointer.x in 0f..size.width.toFloat() &&
                             pointer.y in 0f..size.height.toFloat()
-                        hoverX = if (event.type == PointerEventType.Exit || pointer == null || !inBounds) null else pointer.x
+                        hoverXState.value = if (event.type == PointerEventType.Exit || pointer == null || !inBounds) null else pointer.x
                     }
                 }
             }
@@ -530,7 +545,12 @@ fun PlayerSeekBar(
         val liveMarkerColor = StatusColors.Live
         val playbackMarkerColor = EditorColors.SnapGuide
         val autoPeakMarkerColor = StatusColors.Queued
-        val hoveredBookmarkId = (if (dragging) dragHoverInfo else hoverInfo)?.bookmark?.id
+        val activeDrag = dragging
+        val activeDragPreview = dragPreview
+        val latestDragging by rememberUpdatedState(activeDrag)
+        val latestDragPreview by rememberUpdatedState(activeDragPreview)
+        val latestAbRepeat by rememberUpdatedState(abRepeat)
+        val latestHoverMarkerPaddingPx by rememberUpdatedState(hoverMarkerPaddingPx)
         Spacer(
             modifier = Modifier
                 .fillMaxWidth()
@@ -580,23 +600,25 @@ fun PlayerSeekBar(
                     val thumbInnerInset = 2.dp.toPx()
 
                     onDrawBehind {
-                        val shown = if (dragging) dragPreview else effectivePositionProvider()
+                        val isActiveNow = activeState.value
+                        val shown = if (latestDragging) latestDragPreview else effectivePositionProvider()
                         val ratio = if (durationMillis > 0L) (shown.toFloat() / durationMillis).coerceIn(0f, 1f) else 0f
                         val trackHeight = animatedTrackDpState.value.toPx()
                         val radius = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
                         // 底轨
                         drawRoundRect(
-                            color = Color.White.copy(alpha = if (active) 0.24f else 0.18f),
+                            color = Color.White.copy(alpha = if (isActiveNow) 0.24f else 0.18f),
                             topLeft = Offset(0f, cy - trackHeight / 2f),
                             size = Size(size.width, trackHeight),
                             cornerRadius = radius,
                         )
 
                         // A-B 区间
-                        if (abRepeat.isActive && durationMillis > 0L) {
-                            val startRatio = ((abRepeat.startMs ?: 0L).toFloat() / durationMillis).coerceIn(0f, 1f)
-                            val endRatio = ((abRepeat.endMs ?: 0L).toFloat() / durationMillis).coerceIn(startRatio, 1f)
+                        val curAb = latestAbRepeat
+                        if (curAb.isActive && durationMillis > 0L) {
+                            val startRatio = ((curAb.startMs ?: 0L).toFloat() / durationMillis).coerceIn(0f, 1f)
+                            val endRatio = ((curAb.endMs ?: 0L).toFloat() / durationMillis).coerceIn(startRatio, 1f)
                             drawRoundRect(
                                 color = StatusColors.Queued.copy(alpha = 0.45f),
                                 topLeft = Offset(size.width * startRatio, cy - trackHeight / 2f),
@@ -617,6 +639,7 @@ fun PlayerSeekBar(
 
                         // 直播打点、播放书签与自动高能峰值刻度（竖签 + 顶部高亮标记头）
                         if (durationMillis > 0L && bookmarks.isNotEmpty()) {
+                            val hoveredBookmarkId = hoveredBookmarkIdState.value
                             val stemTop = cy - trackHeight / 2f - stemTopDelta
                             val stemBottom = cy + trackHeight / 2f + stemBottomDelta
                             val headY = cy - trackHeight / 2f - headCenterDelta
@@ -660,7 +683,7 @@ fun PlayerSeekBar(
                         if (cachedGiftMarkers.isNotEmpty()) {
                             val stemStartY = cy + trackHeight / 2f
                             val stemEndY = markerCenterY - markerRadiusPx
-                            val hoveredId = hoverMarker?.id
+                            val hoveredId = hoverMarkerState.value?.id
                             cachedGiftMarkers.forEach { cached ->
                                 drawLine(
                                     color = cached.color,
@@ -679,10 +702,11 @@ fun PlayerSeekBar(
                             }
                         }
 
-                        hoverMarkerLayout?.let { layout ->
-                            val boxWidth = layout.size.width + hoverMarkerPaddingPx * 2f
-                            val boxHeight = layout.size.height + hoverMarkerPaddingPx
-                            val left = ((hoverX ?: 0f) - boxWidth / 2f)
+                        hoverMarkerLayoutState.value?.let { layout ->
+                            val pad = latestHoverMarkerPaddingPx
+                            val boxWidth = layout.size.width + pad * 2f
+                            val boxHeight = layout.size.height + pad
+                            val left = ((hoverXState.value ?: 0f) - boxWidth / 2f)
                                 .coerceIn(0f, (size.width - boxWidth).coerceAtLeast(0f))
                             drawRoundRect(
                                 color = Color(0xE622252D),
@@ -690,13 +714,13 @@ fun PlayerSeekBar(
                                 size = Size(boxWidth, boxHeight),
                                 cornerRadius = tooltipCornerRadius,
                             )
-                            drawText(layout, topLeft = Offset(left + hoverMarkerPaddingPx, hoverMarkerPaddingPx / 2f))
+                            drawText(layout, topLeft = Offset(left + pad, pad / 2f))
                         }
 
                         // 拖柄（悬浮/拖拽时微放大并泛柔和光晕）
                         val thumbX = size.width * ratio
                         val thumbPx = animatedThumbDpState.value.toPx()
-                        if (active) {
+                        if (isActiveNow) {
                             drawCircle(
                                 color = accentColor.copy(alpha = 0.28f),
                                 radius = thumbPx + thumbGlowExtra,
@@ -713,18 +737,39 @@ fun PlayerSeekBar(
                 },
         )
 
-        val activeTooltip = if (dragging) {
-            SeekBarHoverState(
-                positionMillis = dragPreview,
-                anchorX = dragPreviewX ?: 0f,
-                bookmark = dragHoverInfo?.bookmark,
-            )
-        } else {
-            hoverInfo
-        }
-        if (activeTooltip != null && durationMillis > 0L && barWidthPx > 0f) {
-            SeekBarHoverBubble(hover = activeTooltip, barWidthPx = barWidthPx)
-        }
+        SeekBarHoverBubbleSlot(
+            dragging = dragging,
+            dragPreview = dragPreview,
+            dragPreviewX = dragPreviewX,
+            dragHoverInfo = dragHoverInfo,
+            hoverInfoState = hoverInfoState,
+            durationMillis = durationMillis,
+            barWidthPx = barWidthPx,
+        )
+    }
+}
+
+@Composable
+private fun SeekBarHoverBubbleSlot(
+    dragging: Boolean,
+    dragPreview: Long,
+    dragPreviewX: Float?,
+    dragHoverInfo: SeekBarHoverState?,
+    hoverInfoState: State<SeekBarHoverState?>,
+    durationMillis: Long,
+    barWidthPx: Float,
+) {
+    val activeTooltip = if (dragging) {
+        SeekBarHoverState(
+            positionMillis = dragPreview,
+            anchorX = dragPreviewX ?: 0f,
+            bookmark = dragHoverInfo?.bookmark,
+        )
+    } else {
+        hoverInfoState.value
+    }
+    if (activeTooltip != null && durationMillis > 0L && barWidthPx > 0f) {
+        SeekBarHoverBubble(hover = activeTooltip, barWidthPx = barWidthPx)
     }
 }
 

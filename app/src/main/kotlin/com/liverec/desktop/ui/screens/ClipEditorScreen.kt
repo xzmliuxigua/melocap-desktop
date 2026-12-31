@@ -251,6 +251,7 @@ import com.liverec.desktop.ui.editing.MaterialItem
 import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialLibrarySessionState
 import com.liverec.desktop.ui.editing.MaterialTab
+import com.liverec.desktop.ui.editing.EmptyPreviewImageFlow
 import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
 import com.liverec.desktop.ui.editing.slicesDifferOnlyByAudio
@@ -3769,7 +3770,8 @@ fun ClipEditorScreen(
 
                                         Box(modifier = Modifier.weight(visiblePreviewW).fillMaxSize()) {
                                         PreviewPanel(
-                                            frameFlow = if (isDemo) demoFrameFlow else previewPlayer!!.frame,
+                                            frameFlow = if (isDemo) demoFrameFlow else EmptyPreviewImageFlow,
+                                            skiaFrameFlow = if (isDemo) null else previewPlayer!!.frame,
                                             playing = effectivePlaying,
                                             label = selectedSegment?.let {
                                                 tr("第 {0} 段 · {1}", selectedIndex + 1, Format.formatDuration(it.durationMillis))

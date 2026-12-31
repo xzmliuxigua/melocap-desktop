@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -17,7 +18,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -25,7 +25,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import org.jetbrains.skia.Paint as SkiaPaint
+import org.jetbrains.skia.Rect as SkiaRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
@@ -120,9 +124,12 @@ fun PlayerSurface(
     giftBannersEnabled: Boolean = true,
     /** 聊天流可视化调整态下，无可见弹幕时展示示例消息方便对齐。 */
     chatShowSampleWhenEmpty: Boolean = false,
+    /** 可选视口物理像素尺寸回调（供进程内 libmpv 按窗口自适应输出分辨率）。 */
+    onViewportSizeChanged: (Int, Int) -> Unit = { _, _ -> },
 ) {
     val latestFrame by rememberUpdatedState(frame)
     val latestPositionMillis by rememberUpdatedState(positionMillis)
+    val latestOnViewportSizeChanged by rememberUpdatedState(onViewportSizeChanged)
     val fallbackFrameProvider = remember { { latestFrame } }
     val fallbackPositionProvider = remember { { latestPositionMillis } }
     val effectiveFrameProvider: () -> ImageBitmap? = frameProvider ?: fallbackFrameProvider
@@ -131,7 +138,8 @@ fun PlayerSurface(
     BoxWithConstraints(
         modifier = modifier
             .background(Color.Black)
-            .clipToBounds(),
+            .clipToBounds()
+            .onSizeChanged { latestOnViewportSizeChanged(it.width, it.height) },
     ) {
         val widthPx = if (constraints.hasBoundedWidth) constraints.maxWidth.toFloat() else 0f
         val heightPx = if (constraints.hasBoundedHeight) constraints.maxHeight.toFloat() else 0f
@@ -521,21 +529,14 @@ private fun DanmakuLayer(
         }
     }
 
-    // 整层弹幕画布仅在外层套唯一 1 个离屏 alpha 图层，彻底消灭每条弹幕每帧 saveLayer/restore，
-    // 同时保持「描边+填充先合成、再一次性应用透明度」与硬压制 1:1 像素一致。
+    // 仅在当前帧存在可见弹幕且半透明时，对实际可见轨道紧致矩形申请单次 saveLayer，
+    // 无可见弹幕时零 FBO 开销，1/4 屏或半屏弹幕大幅降低离屏像素填充，同时保持与硬压制 1:1 像素一致。
     val safeOffsetMillis = remember(style) { style.sanitized().offsetMillis }
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer {
-                alpha = metrics.fillAlpha
-                compositingStrategy = if (metrics.fillAlpha < 0.999f) {
-                    CompositingStrategy.Offscreen
-                } else {
-                    CompositingStrategy.Auto
-                }
-            },
-    ) {
+    val layerPaint = remember { SkiaPaint() }
+    DisposableEffect(layerPaint) {
+        onDispose { runCatching { layerPaint.close() } }
+    }
+    Canvas(modifier = Modifier.fillMaxSize()) {
         val snap = activeSnapshot ?: return@Canvas
         val track = snap.track
         val nowMillis = positionMillisProvider() - safeOffsetMillis
@@ -544,60 +545,110 @@ private fun DanmakuLayer(
         val originTopY = dy + effectiveTopMargin
         val renderLaneCount = minOf(snap.effectiveLaneCount, effectiveLaneCount)
 
+        var minVisibleY = Float.POSITIVE_INFINITY
+        var maxVisibleY = Float.NEGATIVE_INFINITY
+        var hasVisible = false
+        track.forEachVisible(windowStart, nowMillis) { i ->
+            val lane = track.laneAt(i)
+            val laneSpan = track.laneSpanAt(i).coerceAtLeast(1)
+            if (lane < 0 || lane + laneSpan > renderLaneCount) return@forEachVisible
+            hasVisible = true
+            val topY = originTopY + lane * snap.laneHeightPx
+            val bandHeight = laneSpan * snap.laneHeightPx
+            val bottomY = topY + bandHeight
+            val textTopY = topY + DanmakuTrack.centeredOffsetInBand(bandHeight, snap.lineHeightPx)
+            val textBottomY = textTopY + snap.lineHeightPx
+            if (topY < minVisibleY) minVisibleY = topY
+            if (textTopY < minVisibleY) minVisibleY = textTopY
+            if (bottomY > maxVisibleY) maxVisibleY = bottomY
+            if (textBottomY > maxVisibleY) maxVisibleY = textBottomY
+            val segCount = track.segmentCountAt(i)
+            for (s in 0 until segCount) {
+                val seg = track.segmentAt(i, s)
+                if (seg is Segment.Emote) {
+                    val emoteTop = topY + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                    val emoteBottom = emoteTop + seg.height
+                    if (emoteTop < minVisibleY) minVisibleY = emoteTop
+                    if (emoteBottom > maxVisibleY) maxVisibleY = emoteBottom
+                }
+            }
+        }
+        if (!hasVisible) return@Canvas
+
         clipRect(
             left = viewportRect.left,
             top = viewportRect.top,
             right = viewportRect.right,
             bottom = viewportRect.bottom,
         ) {
-            track.forEachVisible(windowStart, nowMillis) { i ->
-                val lane = track.laneAt(i)
-                val laneSpan = track.laneSpanAt(i).coerceAtLeast(1)
-                if (lane < 0 || lane + laneSpan > renderLaneCount) return@forEachVisible
-                val x = track.xAt(i, nowMillis, dx, snap.dw)
-                val y = originTopY + lane * snap.laneHeightPx
-                val bandHeight = laneSpan * snap.laneHeightPx
+            val useAlphaLayer = metrics.fillAlpha < 0.999f
+            val native = drawContext.canvas.nativeCanvas
+            val savedLayer = if (useAlphaLayer) {
+                val pad = metrics.outlineWidthPx + 4f
+                val layerLeft = viewportRect.left.coerceAtLeast(0f)
+                val layerRight = viewportRect.right.coerceAtMost(size.width)
+                val layerTop = (minVisibleY - pad).coerceAtLeast(viewportRect.top).coerceAtLeast(0f)
+                val layerBottom = (maxVisibleY + pad).coerceAtMost(viewportRect.bottom).coerceAtMost(size.height)
+                if (layerRight <= layerLeft || layerBottom <= layerTop) return@clipRect
+                layerPaint.alpha = (metrics.fillAlpha * 255f).roundToInt().coerceIn(0, 255)
+                native.saveLayer(SkiaRect.makeLTRB(layerLeft, layerTop, layerRight, layerBottom), layerPaint)
+            } else {
+                -1
+            }
+            try {
+                track.forEachVisible(windowStart, nowMillis) { i ->
+                    val lane = track.laneAt(i)
+                    val laneSpan = track.laneSpanAt(i).coerceAtLeast(1)
+                    if (lane < 0 || lane + laneSpan > renderLaneCount) return@forEachVisible
+                    val x = track.xAt(i, nowMillis, dx, snap.dw)
+                    val y = originTopY + lane * snap.laneHeightPx
+                    val bandHeight = laneSpan * snap.laneHeightPx
 
-                val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24))
-                val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, snap.lineHeightPx)
+                    val itemColor = Color(DanmakuExport.rgbFor(track.items[i].kind) or (0xFF shl 24))
+                    val textY = y + DanmakuTrack.centeredOffsetInBand(bandHeight, snap.lineHeightPx)
 
-                // 绘制期仅对当前可见弹幕按需懒测量并走有界 LRU，同时以真实测宽串联混排文本与表情段。
-                var cursorX = x
-                val segCount = track.segmentCountAt(i)
-                for (s in 0 until segCount) {
-                    when (val seg = track.segmentAt(i, s)) {
-                        is Segment.Text -> {
-                            if (seg.text.isEmpty()) continue
-                            val layout = snap.layoutCache.getOrMeasure(seg.text)
-                            drawOutlinedDanmakuText(layout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
-                            cursorX += layout.size.width.toFloat()
-                        }
+                    // 绘制期仅对当前可见弹幕按需懒测量并走有界 LRU，同时以真实测宽串联混排文本与表情段。
+                    var cursorX = x
+                    val segCount = track.segmentCountAt(i)
+                    for (s in 0 until segCount) {
+                        when (val seg = track.segmentAt(i, s)) {
+                            is Segment.Text -> {
+                                if (seg.text.isEmpty()) continue
+                                val layout = snap.layoutCache.getOrMeasure(seg.text)
+                                drawOutlinedDanmakuText(layout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
+                                cursorX += layout.size.width.toFloat()
+                            }
 
-                        is Segment.Emote -> {
-                            val bmp = emoteBitmaps[seg.url]
-                            if (bmp != null) {
-                                val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
-                                val w = seg.width.roundToInt().coerceAtLeast(1)
-                                val h = seg.height.roundToInt().coerceAtLeast(1)
-                                val filterQuality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
-                                    FilterQuality.Medium
-                                } else {
-                                    FilterQuality.High
+                            is Segment.Emote -> {
+                                val bmp = emoteBitmaps[seg.url]
+                                if (bmp != null) {
+                                    val emoteTopF = y + DanmakuTrack.centeredOffsetInBand(bandHeight, seg.height)
+                                    val w = seg.width.roundToInt().coerceAtLeast(1)
+                                    val h = seg.height.roundToInt().coerceAtLeast(1)
+                                    val filterQuality = if (bmp.width > w * 2f || bmp.height > h * 2f) {
+                                        FilterQuality.Medium
+                                    } else {
+                                        FilterQuality.High
+                                    }
+                                    drawImage(
+                                        image = bmp,
+                                        dstOffset = IntOffset(cursorX.roundToInt(), emoteTopF.roundToInt()),
+                                        dstSize = IntSize(w, h),
+                                        filterQuality = filterQuality,
+                                    )
+                                    cursorX += seg.width
+                                } else if (seg.fallbackText.isNotEmpty()) {
+                                    val fallbackLayout = snap.layoutCache.getOrMeasure(seg.fallbackText)
+                                    drawOutlinedDanmakuText(fallbackLayout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
+                                    cursorX += fallbackLayout.size.width.toFloat()
                                 }
-                                drawImage(
-                                    image = bmp,
-                                    dstOffset = IntOffset(cursorX.roundToInt(), emoteTopF.roundToInt()),
-                                    dstSize = IntSize(w, h),
-                                    filterQuality = filterQuality,
-                                )
-                                cursorX += seg.width
-                            } else if (seg.fallbackText.isNotEmpty()) {
-                                val fallbackLayout = snap.layoutCache.getOrMeasure(seg.fallbackText)
-                                drawOutlinedDanmakuText(fallbackLayout, Offset(cursorX, textY), itemColor, outlineColor, snap.stroke)
-                                cursorX += fallbackLayout.size.width.toFloat()
                             }
                         }
                     }
+                }
+            } finally {
+                if (useAlphaLayer && savedLayer >= 0) {
+                    native.restoreToCount(savedLayer)
                 }
             }
         }

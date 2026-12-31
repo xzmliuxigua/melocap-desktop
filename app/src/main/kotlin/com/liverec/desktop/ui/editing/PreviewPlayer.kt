@@ -1,16 +1,17 @@
 package com.liverec.desktop.ui.editing
 
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.core.WindowsTimerPrecision
 import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.player.AudioOutput
 import com.liverec.desktop.player.FfmpegVideoSource
 import com.liverec.desktop.player.FlvFastSeeker
 import com.liverec.desktop.player.FlvFeedSession
 import com.liverec.desktop.player.FlvSeekPlan
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.player.VideoColorSpace
 import com.liverec.desktop.player.terminatePlayerProcess
 import java.io.BufferedInputStream
 import java.io.File
@@ -22,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.LockSupport
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -33,6 +35,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -280,8 +283,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _frame = MutableStateFlow<ImageBitmap?>(null)
-    val frame: StateFlow<ImageBitmap?> = _frame.asStateFlow()
+    private val _frame = MutableStateFlow<ManagedSkiaFrame?>(null)
+    val frame: StateFlow<ManagedSkiaFrame?> = _frame.asStateFlow()
+
+    /** 受 [frameLock] 保护的近期上屏帧队列：保留最多 3 帧防渲染线程绘制中提前关闭，淘汰帧一律在锁外释放。 */
+    private val pendingClose = ArrayDeque<ManagedSkiaFrame>()
+
+    /** 受 [frameLock] 保护的 1ms 系统定时器租约，仅在连续视频播放期间持有，halt/release/finally 幂等归还。 */
+    private var activeTimerLease: WindowsTimerPrecision.Lease? = null
 
     private val _positionMillis = MutableStateFlow(0L)
     val positionMillis: StateFlow<Long> = _positionMillis.asStateFlow()
@@ -364,13 +373,12 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
     /**
      * 图片解码结果有界 LRU 缓存（上限 24 张）。
-     * 交给 Compose 的 [ImageBitmap] 由 Skiko Cleaner 按引用回收，绝不在后台线程手动 close 底层 SkiaBitmap
-     * 以避免渲染线程正在绘制时触发 use-after-close 崩溃。
+     * 缓存自身独立持有一份 [ManagedSkiaFrame] 引用，淘汰/清空时释放；命中交付给 UI 前必须先 `tryAcquire()`。
      */
-    private val stillCache = BoundedLruCache<String, ImageBitmap>(MAX_STILL_CACHE_ENTRIES) {}
+    private val stillCache = BoundedLruCache<String, ManagedSkiaFrame>(MAX_STILL_CACHE_ENTRIES) { it.release() }
 
-    /** 拖动/缩放预览近邻帧有界 LRU 缓存（降采样小图，命中 0ms 出帧）。 */
-    private val scrubFrameCache = BoundedLruCache<String, ImageBitmap>(MAX_SCRUB_CACHE_ENTRIES) {}
+    /** 拖动/缩放预览近邻帧有界 LRU 缓存（降采样小图，独立持有一份引用，命中 0ms 出帧）。 */
+    private val scrubFrameCache = BoundedLruCache<String, ManagedSkiaFrame>(MAX_SCRUB_CACHE_ENTRIES) { it.release() }
 
     @Volatile
     private var released = false
@@ -667,14 +675,29 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
     }
 
-    private fun publishTrimFrame(bitmap: ImageBitmap?, gen: Int, reqGen: Long): Boolean =
-        synchronized(frameLock) {
+    private fun publishTrimFrame(frame: ManagedSkiaFrame?, gen: Int, reqGen: Long): Boolean {
+        var evicted: ManagedSkiaFrame? = null
+        val accepted = synchronized(frameLock) {
             if (released || gen != generation || _playing.value || trimPreviewGeneration != reqGen) {
-                return false
+                false
+            } else {
+                if (frame != null) {
+                    if (pendingClose.size >= PENDING_CLOSE_CAPACITY) {
+                        evicted = pendingClose.removeFirst()
+                    }
+                    pendingClose.addLast(frame)
+                }
+                _frame.value = frame
+                true
             }
-            _frame.value = bitmap
-            true
         }
+        if (!accepted) {
+            frame?.release()
+        } else {
+            evicted?.release()
+        }
+        return accepted
+    }
 
     private suspend fun decodeTrimPreviewFrame(file: File, localMillis: Long, reqGen: Long) {
         val gen = synchronized(frameLock) {
@@ -685,7 +708,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (!info.hasVideo || info.width <= 0) return
         val bucket = (localMillis / SCRUB_BUCKET_MS) * SCRUB_BUCKET_MS
         val frameKey = "video:${file.absolutePath}:${file.lastModified()}:$bucket:$SCRUB_MAX_WIDTH"
-        scrubFrameCache.get(frameKey)?.let { cached ->
+        acquireCachedFrame(scrubFrameCache, frameKey)?.let { cached ->
             if (publishTrimFrame(cached, gen, reqGen)) {
                 lastDecodedKey = frameKey
             }
@@ -717,9 +740,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 !released && gen == generation && !_playing.value && trimPreviewGeneration == reqGen
             }
             if (stillFresh) {
-                val bmp = toImageBitmap(bytes, src.outputWidth, src.outputHeight) ?: return
-                scrubFrameCache.put(frameKey, bmp)
-                if (publishTrimFrame(bmp, gen, reqGen)) {
+                val frame = toBgraSkiaFrame(bytes, src.outputWidth, src.outputHeight) ?: return
+                storeFrameInCache(scrubFrameCache, frameKey, frame)
+                if (publishTrimFrame(frame, gen, reqGen)) {
                     lastDecodedKey = frameKey
                 }
             }
@@ -734,6 +757,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
     }
 
     fun release() {
+        val leaseToClose: WindowsTimerPrecision.Lease?
+        val framesToRelease: List<ManagedSkiaFrame>
         val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
             released = true
             generation++
@@ -741,6 +766,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
             _playing.value = false
             _shuttleSpeed.value = 0f
             _frame.value = null
+            framesToRelease = pendingClose.toList()
+            pendingClose.clear()
+            leaseToClose = activeTimerLease
+            activeTimerLease = null
             scrubQueue.clear()
             scrubJob?.cancel()
             scrubJob = null
@@ -752,30 +781,56 @@ class PreviewPlayer(private val ffmpegPath: String) {
             job = null
             collectMediaToStopLocked()
         }
+        leaseToClose?.close()
         lastDecodedKey = null
         stillCache.clear()
         scrubFrameCache.clear()
+        framesToRelease.forEach { it.release() }
         probeCache.clear()
         hasAudioByPath.clear()
         scope.cancel()
         submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = true)
     }
 
-    /** 在 [frameLock] 保护下原子校验代次与释放态后发布帧，避免与 [release] 竞态写入陈旧帧。 */
-    private fun publishFrame(bitmap: ImageBitmap?, gen: Int, requireActiveScrub: Boolean = false): Boolean =
-        synchronized(frameLock) {
-            if (released || gen != generation) return false
-            if (requireActiveScrub && scrubQueue.isCleared()) return false
-            _frame.value = bitmap
-            true
+    /**
+     * 在 [frameLock] 保护下原子校验代次与释放态后接管 [frame] 引用并发布，
+     * 拒绝发布时立即释放传入引用，被 `pendingClose` 顶出的旧帧在锁外释放。
+     */
+    private fun publishFrame(frame: ManagedSkiaFrame?, gen: Int, requireActiveScrub: Boolean = false): Boolean {
+        var evicted: ManagedSkiaFrame? = null
+        val accepted = synchronized(frameLock) {
+            if (released || gen != generation) {
+                false
+            } else if (requireActiveScrub && scrubQueue.isCleared()) {
+                false
+            } else {
+                if (frame != null) {
+                    if (pendingClose.size >= PENDING_CLOSE_CAPACITY) {
+                        evicted = pendingClose.removeFirst()
+                    }
+                    pendingClose.addLast(frame)
+                }
+                _frame.value = frame
+                true
+            }
         }
+        if (!accepted) {
+            frame?.release()
+        } else {
+            evicted?.release()
+        }
+        return accepted
+    }
 
     // ------------------------------------------------------------ 内部
 
     private fun halt() {
+        val leaseToClose: WindowsTimerPrecision.Lease?
         val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
             generation++
             activeSliceAudioState = AUDIO_STATE_IDLE
+            leaseToClose = activeTimerLease
+            activeTimerLease = null
             scrubQueue.clear()
             job?.cancel()
             job = null
@@ -787,6 +842,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             trimPreviewJob = null
             collectMediaToStopLocked()
         }
+        leaseToClose?.close()
         submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
     }
 
@@ -907,9 +963,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (slice.isStill) {
             val stillKey = "still:${slice.file.absolutePath}:${slice.file.lastModified()}"
             if (_frame.value != null && lastDecodedKey == stillKey) return
-            val bmp = loadStill(slice.file)
-            if (publishFrame(bmp, gen, requireActiveScrub = true)) {
-                lastDecodedKey = if (bmp != null) stillKey else null
+            val frame = acquireStillFrame(slice.file)
+            if (publishFrame(frame, gen, requireActiveScrub = true)) {
+                lastDecodedKey = if (frame != null) stillKey else null
             }
             return
         }
@@ -926,7 +982,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         val bucket = if (useFast) (local / SCRUB_BUCKET_MS) * SCRUB_BUCKET_MS else local
         val frameKey = "video:${slice.file.absolutePath}:${slice.file.lastModified()}:$bucket:$maxW"
         if (_frame.value != null && lastDecodedKey == frameKey) return
-        scrubFrameCache.get(frameKey)?.let { cached ->
+        acquireCachedFrame(scrubFrameCache, frameKey)?.let { cached ->
             if (publishFrame(cached, gen, requireActiveScrub = true)) {
                 lastDecodedKey = frameKey
             }
@@ -964,9 +1020,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
             src.start(local)
             val bytes = src.readFrame() ?: return
             if (!released && gen == generation && !scrubQueue.isCleared()) {
-                val bmp = toImageBitmap(bytes, src.outputWidth, src.outputHeight) ?: return
-                scrubFrameCache.put(frameKey, bmp)
-                if (publishFrame(bmp, gen, requireActiveScrub = true)) {
+                val frame = toBgraSkiaFrame(bytes, src.outputWidth, src.outputHeight) ?: return
+                storeFrameInCache(scrubFrameCache, frameKey, frame)
+                if (publishFrame(frame, gen, requireActiveScrub = true)) {
                     lastDecodedKey = frameKey
                 }
             }
@@ -1013,12 +1069,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
             return
         }
 
+        var timerLease: WindowsTimerPrecision.Lease? = null
         try {
             val activeShuttle = _shuttleSpeed.value
             if (activeShuttle < 0f) {
                 runReverseStepping(startMillis = cursorMillis, shuttleRate = -activeShuttle, gen = gen, sessionAudio = sessionAudio)
                 return
             }
+            timerLease = acquireTimerLeaseForGeneration(gen)
             val shuttleMul = if (activeShuttle > 0f) activeShuttle else 1f
             while (index < currentSlices.size && scope.isActive && !released && gen == generation) {
                 var slice = timeline.slices.getOrNull(index) ?: break
@@ -1042,8 +1100,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     sessionAudio.silenceSlice()
                     val sliceStartAt = maxOf(cursorMillis, slice.atMillis).coerceAtMost(sliceEnd)
                     val stillBaseNanos = System.nanoTime()
-                    loadStill(slice.file)?.let { bmp ->
-                        publishFrame(bmp, gen)
+                    acquireStillFrame(slice.file)?.let { frame ->
+                        publishFrame(frame, gen)
                     }
                     while (!released && gen == generation) {
                         val pos = positionAt(stillBaseNanos, sliceStartAt, shuttleMul)
@@ -1135,6 +1193,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     info = info,
                     poolSize = PLAYBACK_FRAME_POOL_SIZE,
                     maxWidth = PREVIEW_MAX_WIDTH,
+                    preferNv12 = ManagedSkiaFrame.isNv12Supported(),
+                    preferHwaccel = true,
                 )
                 val publishOk = synchronized(frameLock) {
                     if (released || gen != generation) {
@@ -1153,6 +1213,18 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
                 val fps = if (info.fps > 1.0) info.fps else 30.0
                 val timelineFrameMillis = (1000.0 / fps) / clipSpeed
+                val outW = src.outputWidth
+                val outH = src.outputHeight
+                val useNv12 = src.useNv12
+                val bgraImageInfo = if (!useNv12 && outW > 0 && outH > 0) {
+                    ImageInfo(outW, outH, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                } else {
+                    null
+                }
+                val bgraRowBytes = outW * 4
+                var readerJob: Job? = null
+                var prefetchChannel: Channel<ManagedSkiaFrame?>? = null
+                var inFlightFrame: ManagedSkiaFrame? = null
 
                 try {
                     // 音画并行起播：先在同步门闩上非阻塞预热音频，立刻同时拉起视频解码，消除双倍等待
@@ -1175,8 +1247,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         sessionAudio.silenceSlice()
                     } else if (!released && gen == generation) {
                         // 首帧先上屏显示目标画面，随后等音频首块就绪再同刻开声与启动主时钟
-                        toImageBitmap(firstBytes, src.outputWidth, src.outputHeight)?.let { bmp ->
-                            publishFrame(bmp, gen)
+                        buildPlaybackSkiaFrame(firstBytes, useNv12, outW, outH, bgraImageInfo, bgraRowBytes)?.let { frame ->
+                            publishFrame(frame, gen)
                         }
                         _positionMillis.value = streamStartGlobal.coerceIn(0L, currentTotal)
 
@@ -1273,9 +1345,29 @@ class PreviewPlayer(private val ffmpegPath: String) {
                             return monotonic
                         }
 
+                        // 2 帧有界异步预取通道：使 TCP 读帧/建 Skia 帧与等待呈现时刻完全重叠，关闭或中断时自动释放未消费帧零泄漏
+                        val channel = Channel<ManagedSkiaFrame?>(
+                            capacity = PREFETCH_CHANNEL_CAPACITY,
+                            onUndeliveredElement = { it?.release() },
+                        )
+                        prefetchChannel = channel
+                        readerJob = scope.launch {
+                            try {
+                                while (!released && gen == generation) {
+                                    val bytes = src.readFrame() ?: break
+                                    val built = buildPlaybackSkiaFrame(bytes, useNv12, outW, outH, bgraImageInfo, bgraRowBytes)
+                                    channel.send(built)
+                                }
+                            } finally {
+                                channel.close()
+                            }
+                        }
+
                         var frameIndex = 1L
                         while (!released && gen == generation) {
-                            val bytes = src.readFrame() ?: break
+                            val nextResult = channel.receiveCatching()
+                            if (nextResult.isClosed) break
+                            inFlightFrame = nextResult.getOrNull()
                             val global = streamStartGlobal + (frameIndex * timelineFrameMillis).toLong()
                             while (global >= sliceEnd) {
                                 val liveSlices = timeline.slices
@@ -1300,7 +1392,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
                                     break
                                 }
                             }
-                            if (global >= sliceEnd) break
+                            if (global >= sliceEnd) {
+                                inFlightFrame?.release()
+                                inFlightFrame = null
+                                break
+                            }
 
                             val clock = currentClockGlobalMillis()
                             val behind = global - clock
@@ -1311,15 +1407,23 @@ class PreviewPlayer(private val ffmpegPath: String) {
                                     clockMillis = ::currentClockGlobalMillis,
                                     wallMillis = { positionAt(wallBaseNanos, wallBaseGlobal, shuttleMul) },
                                 )
-                                if (released || gen != generation) break
+                                if (released || gen != generation) {
+                                    inFlightFrame?.release()
+                                    inFlightFrame = null
+                                    break
+                                }
                             } else if (behind < -FRAME_DROP_THRESHOLD_MS) {
                                 // 落后超过 250ms 直接丢弃中间帧追时钟，防高码率/高倍速持续拖慢
+                                inFlightFrame?.release()
+                                inFlightFrame = null
                                 frameIndex++
                                 continue
                             }
 
-                            val bmp = toImageBitmap(bytes, src.outputWidth, src.outputHeight) ?: break
-                            if (!publishFrame(bmp, gen)) break
+                            val readyFrame = inFlightFrame
+                            inFlightFrame = null
+                            if (readyFrame == null) break
+                            if (!publishFrame(readyFrame, gen)) break
                             _positionMillis.value = global.coerceIn(0L, currentTotal)
                             frameIndex++
                         }
@@ -1327,6 +1431,17 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 } catch (e: Exception) {
                     if (!released && gen == generation) AppLog.w(TAG, "预览解码中断：${e.message}")
                 } finally {
+                    inFlightFrame?.release()
+                    inFlightFrame = null
+                    readerJob?.cancel()
+                    prefetchChannel?.cancel()
+                    if (prefetchChannel != null) {
+                        while (true) {
+                            val leftover = prefetchChannel!!.tryReceive()
+                            if (!leftover.isSuccess) break
+                            leftover.getOrNull()?.release()
+                        }
+                    }
                     synchronized(mediaLock) {
                         if (source === src) source = null
                     }
@@ -1354,6 +1469,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 }
             }
         } finally {
+            // 优先立即归还 1ms 定时器精度，不被后续声卡 join 拖延
+            releaseTimerLease(timerLease)
             synchronized(frameLock) {
                 activeSliceAudioState = AUDIO_STATE_IDLE
             }
@@ -1444,7 +1561,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
     ) {
         if (released || gen != generation) return
         if (slice.isStill) {
-            loadStill(slice.file)?.let { publishFrame(it, gen) }
+            acquireStillFrame(slice.file)?.let { publishFrame(it, gen) }
             return
         }
         val info = probeOf(slice.file)
@@ -1452,7 +1569,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         val local = computeScrubLocalMillis(millis, slice)
         val bucket = (local / SCRUB_BUCKET_MS) * SCRUB_BUCKET_MS
         val frameKey = "video:${slice.file.absolutePath}:${slice.file.lastModified()}:$bucket:$SCRUB_MAX_WIDTH"
-        scrubFrameCache.get(frameKey)?.let { cached ->
+        acquireCachedFrame(scrubFrameCache, frameKey)?.let { cached ->
             publishFrame(cached, gen)
             return
         }
@@ -1481,9 +1598,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
             src.start(local)
             val bytes = src.readFrame() ?: return
             if (!released && gen == generation) {
-                val bmp = toImageBitmap(bytes, src.outputWidth, src.outputHeight) ?: return
-                scrubFrameCache.put(frameKey, bmp)
-                publishFrame(bmp, gen)
+                val frame = toBgraSkiaFrame(bytes, src.outputWidth, src.outputHeight) ?: return
+                storeFrameInCache(scrubFrameCache, frameKey, frame)
+                publishFrame(frame, gen)
             }
         } catch (_: Exception) {
             // 倒放/超快穿梭跳帧解码遇边尾中断时静默忽略
@@ -1514,10 +1631,63 @@ class PreviewPlayer(private val ffmpegPath: String) {
             val remainMs = targetGlobal - clockMillis()
             if (remainMs <= 0L) return
             if (wallMillis() > targetGlobal + AUDIO_STALL_GUARD_MS) return
-            if (remainMs > 2L) {
-                runCatching { Thread.sleep(1) }
+            val remainNanos = remainMs * 1_000_000L
+            if (remainNanos > 1_000_000L) {
+                // 单次 park 不超过 8ms，尾部留 0.5ms 自旋对齐目标时刻
+                LockSupport.parkNanos((remainNanos - 500_000L).coerceAtMost(8_000_000L))
             } else {
                 Thread.onSpinWait()
+            }
+        }
+    }
+
+    private fun acquireTimerLeaseForGeneration(gen: Int): WindowsTimerPrecision.Lease? {
+        val lease = WindowsTimerPrecision.acquire("preview-player")
+        val keep = synchronized(frameLock) {
+            if (released || gen != generation) {
+                false
+            } else {
+                activeTimerLease?.let { old ->
+                    if (old !== lease) old.close()
+                }
+                activeTimerLease = lease
+                true
+            }
+        }
+        if (!keep) {
+            lease.close()
+            return null
+        }
+        return lease
+    }
+
+    private fun releaseTimerLease(lease: WindowsTimerPrecision.Lease?) {
+        if (lease == null) return
+        synchronized(frameLock) {
+            if (activeTimerLease === lease) activeTimerLease = null
+        }
+        lease.close()
+    }
+
+    private fun acquireCachedFrame(
+        cache: BoundedLruCache<String, ManagedSkiaFrame>,
+        key: String,
+    ): ManagedSkiaFrame? {
+        val cached = cache.get(key) ?: return null
+        return if (cached.tryAcquire()) cached else null
+    }
+
+    private fun storeFrameInCache(
+        cache: BoundedLruCache<String, ManagedSkiaFrame>,
+        key: String,
+        frame: ManagedSkiaFrame,
+    ) {
+        // 与 release() 共享 frameLock 串行检查 released 并入缓存（锁序固定 frameLock -> cache.lock），
+        // 彻底杜绝 release() 清空缓存后晚到的后台线程再次写入导致永久泄漏。
+        synchronized(frameLock) {
+            if (released) return
+            if (frame.tryAcquire()) {
+                cache.put(key, frame)
             }
         }
     }
@@ -1545,29 +1715,50 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
     }
 
-    private fun loadStill(file: File): ImageBitmap? {
+    /** 返回已独立 `tryAcquire()` 的 [ManagedSkiaFrame]，由调用方移交给 [publishFrame] 管理释放。 */
+    private fun acquireStillFrame(file: File): ManagedSkiaFrame? {
         if (released) return null
         if (!file.isFile || file.length() !in 1L..MAX_STILL_FILE_BYTES) return null
         val key = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
-        stillCache.get(key)?.let { return it }
-        val bitmap = runCatching {
-            SkiaImage.makeFromEncoded(file.readBytes()).use { it.toComposeImageBitmap() }
+        acquireCachedFrame(stillCache, key)?.let { return it }
+        val image = runCatching {
+            SkiaImage.makeFromEncoded(file.readBytes())
         }.getOrNull() ?: return null
-        if (released) return null
-        stillCache.put(key, bitmap)
-        return bitmap
+        val frame = ManagedSkiaFrame(image)
+        if (released) {
+            frame.release()
+            return null
+        }
+        storeFrameInCache(stillCache, key, frame)
+        return frame
     }
 
-    /**
-     * BGRA 裸字节 → Compose 位图。
-     * 临时 [SkiaImage] 立即通过 `.use` 关闭，交给 Compose 的独立 [ImageBitmap] 由 Skiko Cleaner 按引用回收，
-     * 彻底杜绝渲染线程绘制中遭遇 use-after-close 原生崩溃。
-     */
-    private fun toImageBitmap(bytes: ByteArray, width: Int, height: Int): ImageBitmap? {
+    /** BGRA 裸字节 → 零二次拷贝的 [ManagedSkiaFrame]（初始 `refCount = 1`）。 */
+    private fun toBgraSkiaFrame(bytes: ByteArray, width: Int, height: Int): ManagedSkiaFrame? {
         if (released || width <= 0 || height <= 0) return null
         val info = ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
         return runCatching {
-            SkiaImage.makeRaster(info, bytes, width * 4).use { it.toComposeImageBitmap() }
+            ManagedSkiaFrame.fromBgraBytes(bytes, info, width * 4)
+        }.getOrNull()
+    }
+
+    /** 按视频源实际格式构造连续播放帧（NV12 直走 SkSL 着色器；奇数尺寸或不支持 SkSL 时回退 BGRA）。 */
+    private fun buildPlaybackSkiaFrame(
+        bytes: ByteArray,
+        useNv12: Boolean,
+        width: Int,
+        height: Int,
+        bgraInfo: ImageInfo?,
+        bgraRowBytes: Int,
+    ): ManagedSkiaFrame? {
+        if (released || width <= 0 || height <= 0) return null
+        return runCatching {
+            if (useNv12) {
+                ManagedSkiaFrame.fromNv12Bytes(bytes, width, height, VideoColorSpace.BT709)
+            } else {
+                val info = bgraInfo ?: ImageInfo(width, height, ColorType.BGRA_8888, ColorAlphaType.OPAQUE)
+                ManagedSkiaFrame.fromBgraBytes(bytes, info, bgraRowBytes)
+            }
         }.getOrNull()
     }
 
@@ -2006,6 +2197,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
         const val PREVIEW_MAX_WIDTH = 960
         const val SCRUB_MAX_WIDTH = 640
         const val PLAYBACK_FRAME_POOL_SIZE = 2
+        const val PREFETCH_CHANNEL_CAPACITY = 2
+        const val PENDING_CLOSE_CAPACITY = 3
         const val SCRUB_COALESCE_MS = 60L
         const val SCRUB_BUCKET_MS = 40L
         const val MAX_STILL_CACHE_ENTRIES = 24

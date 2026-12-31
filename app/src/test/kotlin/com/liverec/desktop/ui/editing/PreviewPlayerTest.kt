@@ -1,6 +1,6 @@
 package com.liverec.desktop.ui.editing
 
-import androidx.compose.ui.graphics.asSkiaBitmap
+import com.liverec.desktop.core.WindowsTimerPrecision
 import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ExportSlice
 import com.liverec.desktop.editing.MaterialPart
@@ -322,7 +322,7 @@ class PreviewPlayerTest {
     }
 
     @Test
-    fun `PreviewPlayer release does not close SkiaBitmap already handed to Compose`() = runBlocking {
+    fun `PreviewPlayer release does not close ManagedSkiaFrame held by active consumer`() = runBlocking {
         val tempDir = Files.createTempDirectory("preview-skia-life").toFile()
         val player = PreviewPlayer("ffmpeg")
         try {
@@ -341,12 +341,75 @@ class PreviewPlayerTest {
                 player.frame.first { it != null }!!
             }
 
+            assertTrue("消费者绘制前必须能成功获取引用", published.tryAcquire())
             // 模拟 Compose 渲染层仍持有 published 引用期间调用 release()
             player.release()
             assertNull(player.frame.value)
-            assertFalse("已交付给 Compose 的 SkiaBitmap 绝不能被后台手动 close", published.asSkiaBitmap().isClosed)
+            assertFalse("消费者仍持有引用时底层 SkiaImage 绝不能被提前释放", published.isReleased)
+            published.release()
+            assertTrue("消费者归还最后一份引用后必须释放底层 SkiaImage", published.isReleased)
         } finally {
             player.release()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `PreviewPlayer acquires WindowsTimerPrecision only during playback and releases on pause and release`() = runBlocking {
+        val beginCount = AtomicInteger(0)
+        val endCount = AtomicInteger(0)
+        WindowsTimerPrecision.installBackendForTest(object : WindowsTimerPrecision.Backend {
+            override fun beginPeriod(periodMs: Int): Boolean {
+                beginCount.incrementAndGet()
+                return true
+            }
+
+            override fun endPeriod(periodMs: Int): Boolean {
+                endCount.incrementAndGet()
+                return true
+            }
+        })
+        val tempDir = Files.createTempDirectory("preview-timer-lease").toFile()
+        val player = PreviewPlayer("ffmpeg")
+        try {
+            val pngFile = File(tempDir, "still.png")
+            val bmp = Bitmap()
+            bmp.allocPixels(ImageInfo(4, 4, ColorType.BGRA_8888, ColorAlphaType.OPAQUE))
+            bmp.installPixels(ByteArray(4 * 4 * 4) { 0x44 })
+            val encoded = Image.makeFromBitmap(bmp).use { it.encodeToData(EncodedImageFormat.PNG) }
+            bmp.close()
+            pngFile.writeBytes(encoded!!.bytes)
+
+            val slice = ExportSlice(pngFile, inMillis = 0L, outMillis = 2_000L, atMillis = 0L, isStill = true)
+            player.setSlices(listOf(slice), 2_000L)
+            assertEquals(0, WindowsTimerPrecision.activeLeaseCount)
+
+            player.play()
+            withTimeout(2_000L) {
+                while (WindowsTimerPrecision.activeLeaseCount == 0) delay(10)
+            }
+            assertTrue(WindowsTimerPrecision.isActive)
+
+            player.pause()
+            withTimeout(2_000L) {
+                while (WindowsTimerPrecision.activeLeaseCount != 0) delay(10)
+            }
+            assertFalse(WindowsTimerPrecision.isActive)
+            assertEquals(beginCount.get(), endCount.get())
+
+            player.play()
+            withTimeout(2_000L) {
+                while (WindowsTimerPrecision.activeLeaseCount == 0) delay(10)
+            }
+            player.release()
+            withTimeout(2_000L) {
+                while (WindowsTimerPrecision.activeLeaseCount != 0) delay(10)
+            }
+            assertFalse(WindowsTimerPrecision.isActive)
+            assertEquals(beginCount.get(), endCount.get())
+        } finally {
+            player.release()
+            WindowsTimerPrecision.installBackendForTest(null)
             tempDir.deleteRecursively()
         }
     }
