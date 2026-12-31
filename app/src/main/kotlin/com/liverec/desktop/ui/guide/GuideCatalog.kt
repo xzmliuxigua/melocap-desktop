@@ -720,7 +720,7 @@ object GuideCatalog {
                 GuideStep(
                     id = "sub_core_engine",
                     titleKey = guideKey("核心引擎、翻译模型与专业术语表"),
-                    descriptionKey = guideKey("点「进入核心引擎配置」可统一选择 8 套离线/4 套云端 ASR、商业或局域网 Ollama 翻译大模型、VAD 切分，以及支持 TSV/`->` 批量导入的「专业术语表」。"),
+                    descriptionKey = guideKey("点「进入核心引擎配置」可统一选择 6 套离线/4 套云端 ASR、商业或本机 Ollama 翻译大模型、VAD 切分，以及支持 TSV/`->` 批量导入的「专业术语表」。"),
                     destination = GuideDestination(
                         nav = NavItem.SETTINGS,
                         settingsTab = SettingsTab.SUBTITLE,
@@ -733,7 +733,7 @@ object GuideCatalog {
                 GuideStep(
                     id = "sub_runtime_storage",
                     titleKey = guideKey("本地离线模型包 vs 云端共享 Key"),
-                    descriptionKey = guideKey("离线模式支持直接导入 `.zip` 模型包（01～08 与手机版完全通用）；云端模式下硅基流动与阿里百炼支持 ASR 与翻译共用同一把 API Key。"),
+                    descriptionKey = guideKey("离线模式支持直接导入 `.zip` 模型包（01～06 与手机版完全通用）；云端模式下硅基流动与阿里百炼支持 ASR 与翻译共用同一把 API Key。"),
                     destination = GuideDestination(
                         nav = NavItem.SETTINGS,
                         settingsTab = SettingsTab.SUBTITLE,
