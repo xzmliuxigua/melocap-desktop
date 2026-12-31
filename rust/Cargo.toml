@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/melocap-core",
+    "crates/melocap-daemon",
+    "crates/melocap-ffi",
+    "crates/uniffi-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Proprietary"
+
+[workspace.dependencies]
+bytes = "1"
+futures-util = "0.3"
+percent-encoding = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "io-util", "fs"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+axum = { version = "0.8", features = ["ws", "json"] }
+uniffi = "0.28"
