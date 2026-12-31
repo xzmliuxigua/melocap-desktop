@@ -9,7 +9,7 @@ set "JAVA_EXE=%JAVA_HOME%\bin\javaw.exe"
 if not exist "%JAVA_EXE%" set "JAVA_EXE=%JAVA_HOME%\bin\java.exe"
 if not exist "%JAVA_EXE%" set "JAVA_EXE=javaw"
 
-set "JAR_PATH=%~dp0app\build\compose\jars\MeloCap-windows-x64-1.0.0.jar"
+set "JAR_PATH=%~dp0app\build\compose\jars\MeloCap-windows-x64-2.0.jar"
 
 if not exist "%JAR_PATH%" (
     echo [INFO] Building MeloCap Desktop...

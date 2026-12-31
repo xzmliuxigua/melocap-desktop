@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 set "JAVA_HOME=E:\AI\toolchain\jdk"
-set "JAR=app\build\compose\jars\MeloCap-windows-x64-1.0.0.jar"
+set "JAR=app\build\compose\jars\MeloCap-windows-x64-2.0.jar"
 
 if not exist "%JAVA_HOME%\bin\javaw.exe" (
     echo JDK not found at "%JAVA_HOME%"

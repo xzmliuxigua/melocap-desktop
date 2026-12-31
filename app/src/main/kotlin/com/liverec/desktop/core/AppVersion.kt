@@ -14,8 +14,8 @@ package com.liverec.desktop.core
  * 改版本时要一并改掉。
  */
 object AppVersion {
-    const val NAME = "1.0.0"
-    const val CODE = 1
+    const val NAME = "2.0"
+    const val CODE = 2
 
     val display: String get() = "v$NAME"
 }

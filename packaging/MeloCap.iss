@@ -1,6 +1,9 @@
 ﻿; 本文件必须保存为 UTF-8 with BOM，避免 Inno Setup 6 误读中文。
 #ifndef AppVersion
-  #define AppVersion "1.0.0"
+  #define AppVersion "2.0"
+#endif
+#ifndef WinVersion
+  #define WinVersion "2.0.0.0"
 #endif
 #ifndef StageDir
   #define StageDir "..\build\packaging\stage\MeloCap"
@@ -34,7 +37,7 @@ OutputBaseFilename=MeloCap-Setup-{#AppVersion}-x64
 CloseApplications=yes
 CloseApplicationsFilter=*.exe
 RestartApplications=no
-VersionInfoVersion={#AppVersion}.0
+VersionInfoVersion={#WinVersion}
 VersionInfoProductName=西瓜录制 MeloCap
 VersionInfoDescription=西瓜录制 MeloCap 安装程序
 

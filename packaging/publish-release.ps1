@@ -40,7 +40,7 @@ function Get-AppVersionInfo {
     }
 
     $GradleContent = [System.IO.File]::ReadAllText($GradleFile, [System.Text.Encoding]::UTF8)
-    $GradleMatch = [regex]::Match($GradleContent, 'packageVersion\s*=\s*"([^"]+)"')
+    $GradleMatch = [regex]::Match($GradleContent, '\bpackageVersion\s*=\s*"([^"]+)"')
     if (-not $GradleMatch.Success) {
         throw "无法从 app/build.gradle.kts 解析 packageVersion：$GradleFile"
     }
@@ -65,12 +65,12 @@ try {
     if ([string]::IsNullOrWhiteSpace($Version)) {
         $Version = $VersionInfo.AppVersionName
     }
-    if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z') {
-        throw "Version 必须是三段数字版本号，每段不超过 65535，例如 1.0.1。"
+    if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z') {
+        throw "Version 必须是两段或三段数字版本号，每段不超过 65535，例如 2.0 或 2.0.1。"
     }
     foreach ($Part in $Version.Split('.')) {
         if ([int]$Part -gt 65535) {
-            throw "Version 必须是三段数字版本号，每段不超过 65535，例如 1.0.1。"
+            throw "Version 必须是两段或三段数字版本号，每段不超过 65535，例如 2.0 或 2.0.1。"
         }
     }
     if ($Version -ne $VersionInfo.AppVersionName -or $Version -ne $VersionInfo.GradleVersion) {

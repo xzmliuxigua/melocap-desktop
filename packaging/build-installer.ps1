@@ -74,7 +74,7 @@ function Get-AppVersionInfo {
     }
 
     $GradleContent = [System.IO.File]::ReadAllText($GradleFile, [System.Text.Encoding]::UTF8)
-    $GradleMatch = [regex]::Match($GradleContent, 'packageVersion\s*=\s*"([^"]+)"')
+    $GradleMatch = [regex]::Match($GradleContent, '\bpackageVersion\s*=\s*"([^"]+)"')
     if (-not $GradleMatch.Success) {
         throw "无法从 app/build.gradle.kts 解析 packageVersion：$GradleFile"
     }
@@ -131,8 +131,8 @@ try {
         $Version = $VersionInfo.AppVersionName
     }
     # Inno Setup 的四段数字版本中，每段都必须在 0..65535 范围内。
-    $VersionError = "Version 必须是三段数字版本号，每段不超过 65535，例如 1.0.0。"
-    if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}\z') {
+    $VersionError = "Version 必须是两段或三段数字版本号，每段不超过 65535，例如 2.0 或 2.0.0。"
+    if ($Version -notmatch '\A[0-9]{1,5}\.[0-9]{1,5}(\.[0-9]{1,5})?\z') {
         throw $VersionError
     }
     foreach ($Part in $Version.Split('.')) {
@@ -140,6 +140,8 @@ try {
             throw $VersionError
         }
     }
+    $VersionParts = $Version.Split('.')
+    $WinVersion = if ($VersionParts.Count -eq 2) { "$Version.0.0" } else { "$Version.0" }
     if (-not $SkipVersionCheck) {
         if ($Version -ne $VersionInfo.AppVersionName -or $Version -ne $VersionInfo.GradleVersion) {
             throw ("版本号不一致！目标版本={0}，AppVersion.NAME={1}，app/build.gradle.kts packageVersion={2}。请先统一版本号，或传入 -SkipVersionCheck。" -f $Version, $VersionInfo.AppVersionName, $VersionInfo.GradleVersion)
@@ -477,7 +479,7 @@ try {
         [System.IO.File]::WriteAllText((Join-Path $StageDir "build-info.json"), $BuildInfoJson, $Utf8WithoutBom)
 
         Write-Host "正在生成中文单文件安装包……"
-        & $InnoCompiler "/DAppVersion=$Version" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $WorkInstallerScript
+        & $InnoCompiler "/DAppVersion=$Version" "/DWinVersion=$WinVersion" "/DStageDir=$StageDir" "/DOutDir=$OutDir" $WorkInstallerScript
         if ($LASTEXITCODE -ne 0) {
             throw ("Inno Setup 编译失败（退出码：{0}）。" -f $LASTEXITCODE)
         }

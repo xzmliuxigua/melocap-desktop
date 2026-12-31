@@ -73,7 +73,7 @@ LiveRec → BuiltInSubtitleEngine
   ```bash
   export JAVA_HOME="E:/AI/toolchain/jdk" && ./gradlew <tasks>
   ```
-- 桌面打包产物：`app/build/compose/jars/MeloCap-windows-x64-1.0.0.jar`
+- 桌面打包产物：`app/build/compose/jars/MeloCap-windows-x64-2.0.jar`
 - 常用维护批处理（根目录）：`启动西瓜录制.bat`、`打包编译.bat`、`运行调试.bat`。
 
 ---

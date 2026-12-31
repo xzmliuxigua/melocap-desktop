@@ -12,7 +12,7 @@ if errorlevel 1 (
     pause
     exit /b 1
 ) else (
-    echo [SUCCESS] Build completed! JAR located at app\build\compose\jars\MeloCap-windows-x64-1.0.0.jar
+    echo [SUCCESS] Build completed! JAR located at app\build\compose\jars\MeloCap-windows-x64-2.0.jar
 )
 pause
 endlocal

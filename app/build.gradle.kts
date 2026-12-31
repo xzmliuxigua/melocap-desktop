@@ -45,7 +45,7 @@ compose.desktop {
         nativeDistributions {
             targetFormats(TargetFormat.Exe)
             packageName = "MeloCap"
-            packageVersion = "1.0.0"
+            packageVersion = "2.0"
             description = "西瓜录制 MeloCap - 跨平台直播录制、弹幕管理与智能剪辑桌面端"
             vendor = "MeloCap"
 
@@ -67,6 +67,8 @@ compose.desktop {
             )
 
             windows {
+                // Compose Desktop 1.7.0 WindowsVersionChecker 要求 Exe 目标为三段 MAJOR.MINOR.BUILD；主版本号与安装包名仍为 2.0
+                exePackageVersion = "2.0.0"
                 menuGroup = "MeloCap"
                 iconFile.set(rootProject.file("packaging/melocap.ico"))
                 dirChooser = true
