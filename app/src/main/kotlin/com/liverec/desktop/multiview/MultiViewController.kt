@@ -200,6 +200,40 @@ object MultiViewController {
         frameWakeSignal.trySend(Unit)
     }
 
+    internal fun seedPlayingTileForTest(
+        slotIndex: Int,
+        frame: ManagedSkiaFrame?,
+        qualityLabel: String? = null,
+        audioLevel: Float = 0f,
+        isLocalRelay: Boolean = false,
+        danmakuSurgeActive: Boolean = false,
+        danmaku: List<MultiViewLiveDanmaku> = emptyList(),
+    ) {
+        val idx = slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)
+        synchronized(slotCallbackLocks[idx]) {
+            stagedFrames[idx].set(frame)
+            stagedAudioLevelBits[idx].set(audioLevel.toBits())
+            slotFrameStates[idx].value = frame
+            slotAudioLevelStates[idx].floatValue = audioLevel
+            slotDanmakuStates[idx].value = danmaku
+        }
+        synchronized(lock) {
+            val cur = _state.value
+            if (idx in cur.tiles.indices) {
+                val updated = cur.tiles.toMutableList()
+                updated[idx] = updated[idx].copy(
+                    phase = MultiViewTilePhase.PLAYING,
+                    qualityLabel = qualityLabel,
+                    isLocalRelay = isLocalRelay,
+                    danmakuSurgeActive = danmakuSurgeActive,
+                    danmakuEnabled = danmaku.isNotEmpty(),
+                    recentDanmaku = danmaku,
+                )
+                _state.value = cur.copy(active = true, tiles = updated)
+            }
+        }
+    }
+
     private fun submitCleanup(task: () -> Unit) {
         lateinit var futureRef: Future<*>
         val f = cleanupExecutor.submit {

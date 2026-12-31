@@ -47,6 +47,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toComposeImageBitmap
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -66,11 +69,16 @@ import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
+import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.monitor.RoomStatus
+import com.liverec.desktop.multiview.MultiViewController
+import com.liverec.desktop.multiview.MultiViewLiveDanmaku
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.RoomInfo
+import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.PlaybackAbRepeat
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecorderStats
@@ -93,11 +101,15 @@ import com.liverec.desktop.ui.player.PlayerSettingsTab
 import com.liverec.desktop.ui.player.PlayerSeekBar
 import com.liverec.desktop.ui.screens.MediaViewMode
 import com.liverec.desktop.ui.screens.MonitorWorkbench
+import com.liverec.desktop.ui.screens.MultiViewScreen
+import com.liverec.desktop.ui.screens.multiViewTestStatusesOverride
+import com.liverec.desktop.ui.screens.multiViewTestStreamersOverride
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorTheme
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.TabularNumberStyle
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.jetbrains.skia.EncodedImageFormat
 import org.jetbrains.skia.Paint
@@ -219,6 +231,8 @@ class DocsScreenshotCaptureTest {
 
             renderMonitorPng(File(outDir, "monitor-dark.png"), dark = true, streamers, statuses, recSessions, replaySessions, directory)
             renderMonitorPng(File(outDir, "monitor-light.png"), dark = false, streamers, statuses, recSessions, replaySessions, directory)
+            renderMultiViewPng(File(outDir, "multiview-dark.png"), dark = true, streamers, statuses, directory)
+            renderMultiViewPng(File(outDir, "multiview-light.png"), dark = false, streamers, statuses, directory)
             renderPlayerChatSidebarPng(File(outDir, "player-chat-sidebar.png"))
         } finally {
             AvatarCache.resetForTest(cacheDir = null)
@@ -420,7 +434,11 @@ class DocsScreenshotCaptureTest {
     }
 
     @Composable
-    private fun DocSidebar(dark: Boolean, liveBadge: String) {
+    private fun DocSidebar(
+        dark: Boolean,
+        liveBadge: String,
+        selectedNav: NavItem = NavItem.MONITOR,
+    ) {
         val strings = LocalAppStrings.current
         Surface(
             modifier = Modifier.width(216.dp).fillMaxHeight(),
@@ -457,7 +475,7 @@ class DocsScreenshotCaptureTest {
                     Spacer(Modifier.height(10.dp))
 
                     NavItem.entries.forEach { item ->
-                        val selected = item == NavItem.MONITOR
+                        val selected = item == selectedNav
                         val bg = if (selected) {
                             if (dark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.055f)
                         } else Color.Transparent
@@ -896,6 +914,312 @@ class DocsScreenshotCaptureTest {
                 size = Size(pipW * 0.40f, pipH * 0.28f),
                 cornerRadius = CornerRadius(14f, 14f),
             )
+        }
+    }
+
+    private fun makeMultiViewStageFrame(
+        width: Int = 960,
+        height: Int = 540,
+        variant: Int,
+    ): ManagedSkiaFrame {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        val image = SkiaSurface.makeRasterN32Premul(width, height).use { surface ->
+            val canvas = surface.canvas
+            val bgColors = when (variant) {
+                0 -> intArrayOf(0xFF141B2D.toInt(), 0xFF23183D.toInt(), 0xFF0E2B38.toInt())
+                1 -> intArrayOf(0xFF2B1438.toInt(), 0xFF4A1D43.toInt(), 0xFF3E1F2A.toInt())
+                else -> intArrayOf(0xFF0E272B.toInt(), 0xFF123542.toInt(), 0xFF1A2540.toInt())
+            }
+            val bgPaint = Paint().apply {
+                shader = Shader.makeLinearGradient(0f, 0f, w, h, bgColors)
+                isAntiAlias = true
+            }
+            canvas.drawRect(org.jetbrains.skia.Rect.makeWH(w, h), bgPaint)
+            bgPaint.close()
+
+            when (variant) {
+                0 -> {
+                    val glowPink = Paint().apply {
+                        shader = Shader.makeRadialGradient(w * 0.22f, h * 0.28f, w * 0.36f, intArrayOf(0x70FF5C8D, 0x00FF5C8D))
+                        isAntiAlias = true
+                    }
+                    canvas.drawCircle(w * 0.22f, h * 0.28f, w * 0.36f, glowPink)
+                    glowPink.close()
+
+                    val glowCyan = Paint().apply {
+                        shader = Shader.makeRadialGradient(w * 0.68f, h * 0.66f, w * 0.44f, intArrayOf(0x6622D3EE, 0x0022D3EE))
+                        isAntiAlias = true
+                    }
+                    canvas.drawCircle(w * 0.68f, h * 0.66f, w * 0.44f, glowCyan)
+                    glowCyan.close()
+
+                    val horizon = h * 0.58f
+                    val gridPaint = Paint().apply {
+                        color = 0x4438BDF8
+                        isAntiAlias = true
+                        strokeWidth = 1.6f
+                    }
+                    canvas.drawLine(0f, horizon, w, horizon, gridPaint)
+                    gridPaint.color = 0x2638BDF8
+                    for (i in 1..6) {
+                        val y = horizon + (h - horizon) * (i / 6f) * (i / 6f)
+                        canvas.drawLine(0f, y, w, y, gridPaint)
+                    }
+                    gridPaint.color = 0x24818CF8
+                    for (i in -6..6) {
+                        canvas.drawLine(w * 0.46f + i * w * 0.042f, horizon, w * 0.46f + i * w * 0.16f, h, gridPaint)
+                    }
+                    gridPaint.close()
+
+                    val wavePath = org.jetbrains.skia.Path()
+                    val cy = h * 0.40f
+                    wavePath.moveTo(w * 0.08f, cy)
+                    val steps = 64
+                    for (i in 1..steps) {
+                        val t = i / steps.toFloat()
+                        val x = w * (0.08f + t * 0.58f)
+                        val amp = kotlin.math.sin(t * Math.PI).toFloat() * h * 0.11f
+                        val y = cy + kotlin.math.sin(t * Math.PI * 7.0).toFloat() * amp
+                        wavePath.lineTo(x, y)
+                    }
+                    val wavePaint = Paint().apply {
+                        color = 0xDC5EEAD4.toInt()
+                        isAntiAlias = true
+                        mode = org.jetbrains.skia.PaintMode.STROKE
+                        strokeWidth = 4f
+                    }
+                    canvas.drawPath(wavePath, wavePaint)
+                    wavePaint.close()
+                    wavePath.close()
+
+                    val pipW = w * 0.21f
+                    val pipH = pipW * 0.62f
+                    val pipX = w * 0.045f
+                    val pipY = h - pipH - h * 0.075f
+                    val pipRect = org.jetbrains.skia.RRect.makeXYWH(pipX, pipY, pipW, pipH, 12f)
+                    val pipFill = Paint().apply { color = 0xBA161B2A.toInt(); isAntiAlias = true }
+                    canvas.drawRRect(pipRect, pipFill)
+                    pipFill.close()
+                    val pipStroke = Paint().apply {
+                        color = 0x80A78BFA.toInt()
+                        isAntiAlias = true
+                        mode = org.jetbrains.skia.PaintMode.STROKE
+                        strokeWidth = 2f
+                    }
+                    canvas.drawRRect(pipRect, pipStroke)
+                    pipStroke.close()
+                    val head = Paint().apply { color = 0x99F9A8D4.toInt(); isAntiAlias = true }
+                    canvas.drawCircle(pipX + pipW * 0.5f, pipY + pipH * 0.41f, pipH * 0.21f, head)
+                    head.close()
+                    val body = Paint().apply { color = 0x77C4B5FD; isAntiAlias = true }
+                    canvas.drawRRect(
+                        org.jetbrains.skia.RRect.makeXYWH(pipX + pipW * 0.29f, pipY + pipH * 0.65f, pipW * 0.42f, pipH * 0.28f, 14f),
+                        body,
+                    )
+                    body.close()
+                }
+                1 -> {
+                    val spot1 = Paint().apply {
+                        shader = Shader.makeRadialGradient(w * 0.30f, h * 0.22f, w * 0.48f, intArrayOf(0x88FB923C.toInt(), 0x00FB923C))
+                        isAntiAlias = true
+                    }
+                    canvas.drawCircle(w * 0.30f, h * 0.22f, w * 0.48f, spot1)
+                    spot1.close()
+
+                    val spot2 = Paint().apply {
+                        shader = Shader.makeRadialGradient(w * 0.78f, h * 0.38f, w * 0.42f, intArrayOf(0x70E879F9, 0x00E879F9))
+                        isAntiAlias = true
+                    }
+                    canvas.drawCircle(w * 0.78f, h * 0.38f, w * 0.42f, spot2)
+                    spot2.close()
+
+                    val barCount = 24
+                    val gap = w * 0.012f
+                    val totalW = w * 0.74f
+                    val barW = (totalW - gap * (barCount - 1)) / barCount
+                    val startX = (w - totalW) / 2f
+                    val baseY = h * 0.78f
+                    val barPaint = Paint().apply { isAntiAlias = true }
+                    for (i in 0 until barCount) {
+                        val norm = i / (barCount - 1f)
+                        val wave = kotlin.math.abs(kotlin.math.sin(norm * Math.PI * 2.5 + 0.4)).toFloat()
+                        val env = kotlin.math.sin(norm * Math.PI).toFloat().coerceAtLeast(0.18f)
+                        val barH = (h * 0.08f + h * 0.32f * wave * env)
+                        barPaint.shader = Shader.makeLinearGradient(
+                            0f, baseY - barH, 0f, baseY,
+                            intArrayOf(0xEEFFD6A5.toInt(), 0xB8F472B6.toInt()),
+                        )
+                        val x = startX + i * (barW + gap)
+                        canvas.drawRRect(org.jetbrains.skia.RRect.makeXYWH(x, baseY - barH, barW, barH, barW / 2f), barPaint)
+                    }
+                    barPaint.close()
+
+                    val ring = Paint().apply {
+                        color = 0x55FFF1E6
+                        isAntiAlias = true
+                        mode = org.jetbrains.skia.PaintMode.STROKE
+                        strokeWidth = 3f
+                    }
+                    canvas.drawCircle(w * 0.50f, h * 0.36f, h * 0.19f, ring)
+                    ring.color = 0x2EFFF1E6
+                    canvas.drawCircle(w * 0.50f, h * 0.36f, h * 0.27f, ring)
+                    ring.close()
+                }
+                else -> {
+                    val glow = Paint().apply {
+                        shader = Shader.makeRadialGradient(w * 0.50f, h * 0.48f, w * 0.44f, intArrayOf(0x6634D399, 0x0034D399))
+                        isAntiAlias = true
+                    }
+                    canvas.drawCircle(w * 0.50f, h * 0.48f, w * 0.44f, glow)
+                    glow.close()
+
+                    val cx = w * 0.50f
+                    val cy = h * 0.50f
+                    val arcPaint = Paint().apply {
+                        color = 0x556EE7B7
+                        isAntiAlias = true
+                        mode = org.jetbrains.skia.PaintMode.STROKE
+                        strokeWidth = 2.4f
+                    }
+                    canvas.drawCircle(cx, cy, h * 0.16f, arcPaint)
+                    arcPaint.color = 0x3838BDF8
+                    canvas.drawCircle(cx, cy, h * 0.29f, arcPaint)
+                    arcPaint.color = 0x286EE7B7
+                    canvas.drawCircle(cx, cy, h * 0.41f, arcPaint)
+                    canvas.drawLine(cx - h * 0.44f, cy, cx + h * 0.44f, cy, arcPaint)
+                    canvas.drawLine(cx, cy - h * 0.44f, cx, cy + h * 0.44f, arcPaint)
+                    arcPaint.close()
+
+                    val sweep = Paint().apply {
+                        color = 0x552DD4BF
+                        isAntiAlias = true
+                    }
+                    canvas.drawArc(cx - h * 0.29f, cy - h * 0.29f, cx + h * 0.29f, cy + h * 0.29f, -55f, 48f, true, sweep)
+                    sweep.close()
+
+                    val dot = Paint().apply { color = 0xEEFDE047.toInt(); isAntiAlias = true }
+                    canvas.drawCircle(cx + h * 0.19f, cy - h * 0.14f, 6f, dot)
+                    canvas.drawCircle(cx - h * 0.24f, cy + h * 0.10f, 5f, dot)
+                    dot.close()
+                }
+            }
+            surface.makeImageSnapshot()
+        }
+        return ManagedSkiaFrame(image)
+    }
+
+    private fun renderMultiViewPng(
+        targetFile: File,
+        dark: Boolean,
+        streamers: List<Streamer>,
+        statuses: Map<String, RoomStatus>,
+        directory: Map<String, RoomDirectory.Entry>,
+    ) {
+        val chrome = WindowChromeActions(
+            isMaximized = false,
+            onMinimize = {},
+            onToggleMaximize = {},
+            onClose = {},
+        )
+        val ambientState = mutableFloatStateOf(0.26f)
+        val strings = appStringsFor(AppLanguage.ZH_CN)
+        val frame0 = makeMultiViewStageFrame(width = 720, height = 960, variant = 0)
+        val frame1 = makeMultiViewStageFrame(width = 720, height = 840, variant = 1)
+        val frame2 = makeMultiViewStageFrame(width = 720, height = 840, variant = 2)
+        try {
+            RoomDirectory.resetForTest()
+            MultiViewController.resetForTest()
+            streamers.forEach { s ->
+                val entry = directory[s.sessionKey] ?: return@forEach
+                RoomDirectory.remember(
+                    s.sessionKey,
+                    RoomInfo(title = entry.title, anchorName = entry.anchorName),
+                    entry.fetchedAtMillis,
+                )
+            }
+            multiViewTestStreamersOverride = MutableStateFlow(streamers)
+            multiViewTestStatusesOverride = MutableStateFlow(statuses)
+
+            MultiViewController.setLayout(MultiViewLayout.ONE_PLUS_TWO)
+            MultiViewController.setDirectorCutMode(true)
+            MultiViewController.assignSlot(0, streamers[0].id)
+            MultiViewController.assignSlot(1, streamers[1].id)
+            MultiViewController.assignSlot(2, streamers[2].id)
+            MultiViewController.seedPlayingTileForTest(
+                slotIndex = 0,
+                frame = frame0,
+                qualityLabel = "1080P60 原画",
+                audioLevel = 0.72f,
+                isLocalRelay = true,
+                danmaku = listOf(
+                    MultiViewLiveDanmaku(1L, "草莓汽水", "导播切主屏太丝滑了！", 0xFFFFFF),
+                    MultiViewLiveDanmaku(2L, "海风舰长", "本地直连零卡顿，60帧拉满", 0x7DD3FC),
+                    MultiViewLiveDanmaku(3L, "星海漫游", "SC：晚安星野加油！！", 0xFFFFFF, isSuperChat = true),
+                ),
+            )
+            MultiViewController.seedPlayingTileForTest(
+                slotIndex = 1,
+                frame = frame1,
+                qualityLabel = "真原画",
+                audioLevel = 0.56f,
+                danmakuSurgeActive = true,
+            )
+            MultiViewController.seedPlayingTileForTest(
+                slotIndex = 2,
+                frame = frame2,
+                qualityLabel = "蓝光 20M",
+                audioLevel = 0.34f,
+            )
+
+            SwingUtilities.invokeAndWait {
+                TypographyScene(IntSize(1280, 780), 1f) {
+                    CompositionLocalProvider(
+                        LocalAppLanguage provides AppLanguage.ZH_CN,
+                        LocalAppStrings provides strings,
+                        LocalWindowChromeActions provides chrome,
+                        LocalCardAmbientPhase provides ambientState,
+                    ) {
+                        LiveRecDesktopTheme(isDark = dark) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(AppleColors.WindowBackground)
+                                    .desktopCanvasAtmosphere(),
+                            ) {
+                                DocSidebar(dark = dark, liveBadge = "3", selectedNav = NavItem.MULTIVIEW)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(1.dp)
+                                        .background(AppleColors.HairlineBorder.copy(alpha = 0.85f)),
+                                )
+                                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                                    MultiViewScreen(isPopoutWindow = false, hostVisible = false)
+                                }
+                            }
+                        }
+                    }
+                }.use { scene ->
+                    scene.render()
+                    val drawerBtn = scene.semanticsNodes().firstOrNull {
+                        it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                            .any { desc -> desc.contains("在播主播列表") }
+                    }
+                    drawerBtn?.config?.getOrNull(SemanticsActions.OnClick)?.action?.invoke()
+                    scene.render()
+                    scene.render()
+                    targetFile.writeBytes(scene.snapshot().toPngBytes())
+                }
+            }
+        } finally {
+            MultiViewController.resetForTest()
+            frame0.release()
+            frame1.release()
+            frame2.release()
+            multiViewTestStreamersOverride = null
+            multiViewTestStatusesOverride = null
+            RoomDirectory.resetForTest()
         }
     }
 
