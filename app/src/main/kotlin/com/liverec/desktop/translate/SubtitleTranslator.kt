@@ -33,6 +33,8 @@ object SubtitleTranslator {
     private const val PROBE_TIMEOUT_SECONDS = 15L
     private const val PROBE_CONCURRENCY = 4
     private val LINE_INDEX_REGEX = Regex("^\\s*(?:\\[(\\d+)]|(\\d+)[.)、:])\\s*(.+?)\\s*$")
+    private val THINK_BLOCK_REGEX = Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE)
+    private val UNCLOSED_THINK_REGEX = Regex("<think>[\\s\\S]*$", RegexOption.IGNORE_CASE)
 
     fun defaultModelFor(provider: String): String =
         EngineCatalog.defaultModelForTranslation(provider)
@@ -62,7 +64,7 @@ object SubtitleTranslator {
             "SILICONFLOW" -> "https://api.siliconflow.cn/v1/chat/completions"
             "ALIDASHSCOPE" -> "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
             "HUNYUAN" -> "https://api.hunyuan.cloud.tencent.com/v1/chat/completions"
-            "HY_MT3", "SAKURA", "SEED_X", "QWEN_LOCAL" -> "http://127.0.0.1:11434/v1/chat/completions"
+            "HY_MT3", "SAKURA", "TRANSLATE_GEMMA", "SEED_X", "QWEN_LOCAL" -> "http://127.0.0.1:11434/v1/chat/completions"
             "NLLB_200" -> "http://127.0.0.1:8000/v1/chat/completions"
             else -> ""
         }
@@ -122,7 +124,8 @@ object SubtitleTranslator {
 
     fun parseTranslatedLines(replyContent: String, expectedCount: Int): List<String> {
         if (expectedCount <= 0) return emptyList()
-        val cleaned = replyContent
+        val withoutThink = UNCLOSED_THINK_REGEX.replace(THINK_BLOCK_REGEX.replace(replyContent, ""), "")
+        val cleaned = withoutThink
             .trim()
             .removePrefix("```")
             .removeSuffix("```")

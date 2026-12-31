@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -115,6 +117,8 @@ import com.liverec.desktop.editing.cleanProjectName
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppSearchField
@@ -141,6 +145,7 @@ import com.liverec.desktop.ui.components.luminous3dCard
 import com.liverec.desktop.ui.editing.CoverFrameCache
 import com.liverec.desktop.ui.i18n.EditingStrings
 import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -157,11 +162,13 @@ import java.io.File
  * 剪辑专区入口页：管理剪辑草稿与多轨工作台入口；已导出的成片统一在「导出作品」页查看。
  * 删除草稿只影响工程及其导入副本，不触及已导出的历史作品。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun EditingScreen(
     onOpenEditor: (String) -> Unit,
     onNavigateToExports: () -> Unit = { onNavRequested?.invoke(NavItem.EXPORT) },
     onNavigateToQueue: () -> Unit = { onNavRequested?.invoke(NavItem.CONVERSION) },
+    onStartEditorDemoGuide: (() -> Unit)? = null,
 ) {
     val strings = LocalAppStrings.current
     val es = strings.editing
@@ -295,7 +302,7 @@ fun EditingScreen(
                     DesktopPrimaryButton(
                         onClick = { showNewDialog = true },
                         contentPadding = PaddingValues(horizontal = 14.dp),
-                        modifier = Modifier.height(32.dp),
+                        modifier = Modifier.height(32.dp).guideAnchor(GuideAnchorId.EDITING_NEW_PROJECT),
                     ) {
                         Icon(Icons.Default.Add, null, Modifier.size(15.dp))
                         Spacer(Modifier.width(5.dp))
@@ -308,6 +315,7 @@ fun EditingScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .guideAnchor(GuideAnchorId.EDITING_CONTENT_AREA)
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -374,14 +382,39 @@ fun EditingScreen(
                                     title = es.emptyTitle,
                                     subtitle = es.emptySubtitle,
                                     action = {
-                                        DesktopPrimaryButton(
-                                            onClick = { showNewDialog = true },
-                                            contentPadding = PaddingValues(horizontal = 16.dp),
-                                            modifier = Modifier.height(34.dp),
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Icon(Icons.Default.Add, null, Modifier.size(15.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text(es.actionNewProject, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                            DesktopPrimaryButton(
+                                                onClick = { showNewDialog = true },
+                                                contentPadding = PaddingValues(horizontal = 16.dp),
+                                                modifier = Modifier.height(34.dp),
+                                            ) {
+                                                Icon(Icons.Default.Add, null, Modifier.size(15.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    es.actionNewProject,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (onStartEditorDemoGuide != null) {
+                                                DesktopSecondaryButton(
+                                                    onClick = onStartEditorDemoGuide,
+                                                    contentPadding = PaddingValues(horizontal = 14.dp),
+                                                    modifier = Modifier.height(34.dp).testTag("editing-empty-demo-editor-guide"),
+                                                ) {
+                                                    Text(
+                                                        tr("体验示例草稿（工作台引导）"),
+                                                        fontSize = 12.5.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     },
                                 )

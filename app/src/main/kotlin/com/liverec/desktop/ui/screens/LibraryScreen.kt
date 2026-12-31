@@ -168,9 +168,12 @@ import com.liverec.desktop.ui.components.roomCardBackdrop
 import com.liverec.desktop.ui.components.rememberRecordingPulseAllowed
 import com.liverec.desktop.ui.components.rememberStreamerAvatarVisual
 import com.liverec.desktop.ui.i18n.I18nCatalog
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.i18n.LibraryStrings
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
+import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.VideoPropertiesDialog
 import com.liverec.desktop.ui.theme.AppDimens
@@ -229,6 +232,7 @@ fun LibraryScreen(
     targetRoomNonce: Int = 0,
     onTargetRoomConsumed: () -> Unit = {},
     onOpenSubtitleSettings: (() -> Unit)? = null,
+    onStartPlayerDemoGuide: (() -> Unit)? = null,
 ) {
     val config by MonitorHost.store.config.collectAsState()
     val keepForeverRoomKeys by remember {
@@ -272,6 +276,7 @@ fun LibraryScreen(
         targetRoomNonce = targetRoomNonce,
         onTargetRoomConsumed = onTargetRoomConsumed,
         onOpenSubtitleSettings = onOpenSubtitleSettings,
+        onStartPlayerDemoGuide = onStartPlayerDemoGuide,
     )
 }
 
@@ -291,6 +296,7 @@ internal fun LibraryWorkbench(
     targetRoomNonce: Int = 0,
     onTargetRoomConsumed: () -> Unit = {},
     onOpenSubtitleSettings: (() -> Unit)? = null,
+    onStartPlayerDemoGuide: (() -> Unit)? = null,
 ) {
     val strings = LocalAppStrings.current
     val ls = strings.library
@@ -826,6 +832,7 @@ internal fun LibraryWorkbench(
                 PlatformId.fromKey(g.platformKey)?.let { ls.platformNames[it] ?: it.displayName } ?: g.platformKey
             }
             DesktopTopBar(
+                modifier = Modifier.guideAnchor(GuideAnchorId.LIBRARY_TOP_BAR),
                 title = openLabels?.main ?: strings.navLibrary,
                 subtitle = if (openGroup != null && openPlatformName != null && openLabels != null) {
                     ls.roomTopbarSubtitle(
@@ -853,6 +860,7 @@ internal fun LibraryWorkbench(
                     AppTooltip(ls.recoverTooltip) {
                         DesktopGhostButton(
                             hoverWash = true,
+                            modifier = Modifier.guideAnchor(GuideAnchorId.LIBRARY_RECOVER_ORPHANS),
                             onClick = {
                                 coroutineScope.launch {
                                     val recovered = withContext(Dispatchers.IO) {
@@ -900,12 +908,16 @@ internal fun LibraryWorkbench(
             )
 
             Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 14.dp)
+                    .guideAnchor(GuideAnchorId.LIBRARY_CONTENT_AREA),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 // ---------------- 搜索栏 + 按层级自动切换的控制条 ----------------
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.LIBRARY_SEARCH_BAR),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -1075,10 +1087,23 @@ internal fun LibraryWorkbench(
                             },
                             loadKind = MediaLoadKind.LIBRARY,
                             emptyAction = {
-                                DesktopSecondaryButton(
-                                    onClick = { onNavRequested?.invoke(NavItem.MONITOR) },
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    Text(ls.actionGoToMonitor)
+                                    DesktopSecondaryButton(
+                                        onClick = { onNavRequested?.invoke(NavItem.MONITOR) },
+                                    ) {
+                                        Text(ls.actionGoToMonitor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (onStartPlayerDemoGuide != null) {
+                                        DesktopSecondaryButton(
+                                            onClick = onStartPlayerDemoGuide,
+                                            modifier = Modifier.testTag("library-empty-demo-player-guide"),
+                                        ) {
+                                            Text(tr("体验示例录像（播放器引导）"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                    }
                                 }
                             },
                         )

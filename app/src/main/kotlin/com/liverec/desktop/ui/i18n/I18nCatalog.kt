@@ -22,6 +22,7 @@ object I18nCatalog {
         "settings",
         "editor",
         "sniffer",
+        "guide",
     )
 
     private val PLACEHOLDER_REGEX = Regex("""\{(\d+)\}""")

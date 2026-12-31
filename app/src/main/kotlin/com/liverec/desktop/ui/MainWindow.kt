@@ -168,6 +168,18 @@ import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.player.PlayerScreen
 import com.liverec.desktop.ui.screens.*
 import com.liverec.desktop.ui.i18n.tr
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.GuideAnchorRegistry
+import com.liverec.desktop.ui.guide.GuideController
+import com.liverec.desktop.ui.guide.GuideDemoEditorSession
+import com.liverec.desktop.ui.guide.GuideDemoFixtures
+import com.liverec.desktop.ui.guide.GuideDemoMode
+import com.liverec.desktop.ui.guide.GuideOverlayHost
+import com.liverec.desktop.ui.guide.GuideStartSource
+import com.liverec.desktop.ui.guide.GuideTourId
+import com.liverec.desktop.ui.guide.LocalGuideAnchorRegistry
+import com.liverec.desktop.ui.guide.guideAnchor
+import com.liverec.desktop.ui.guide.shouldShowOverviewTour
 import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
@@ -402,12 +414,14 @@ fun MainWindow(
 
     // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
     var editingProjectId by remember { mutableStateOf<String?>(null) }
+    var demoEditorSession by remember { mutableStateOf<GuideDemoEditorSession?>(null) }
     LaunchedEffect(Unit) {
         onNavRequested = {
             navChangedByKeyboard = false
             selectedNav = it
             usageOpen = false
             playback = null
+            demoEditorSession = null
         }
         onOpenLibraryRoomRequested = { roomKey ->
             navChangedByKeyboard = false
@@ -416,6 +430,7 @@ fun MainWindow(
             selectedNav = NavItem.LIBRARY
             usageOpen = false
             playback = null
+            demoEditorSession = null
         }
     }
 
@@ -423,11 +438,16 @@ fun MainWindow(
     // 不重置的话，用户点去媒体库找一下素材再点回来，看到的是上次那个草稿的
     // 工作台 —— 而他刚才明明是从列表点进来的，会以为"列表不见了"。
     LaunchedEffect(selectedNav) {
-        if (selectedNav != NavItem.EDITING) editingProjectId = null
+        if (selectedNav != NavItem.EDITING) {
+            editingProjectId = null
+            demoEditorSession = null
+        }
     }
 
     // 首次启动向导：没确认过就整屏渲染向导，确认过就渲染原来的东西。
     val onboardingSeenAt by MonitorHost.store.onboardingSeenAtMillis.collectAsState()
+    val overviewTourSeenAt by MonitorHost.store.overviewTourSeenAtMillis.collectAsState()
+    val completedGuideTourIds by MonitorHost.store.completedGuideTourIds.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
 
     // 根部只订阅主题模式、界面语言与关闭策略；录制/回放/转码/主播状态全部下沉到侧栏角标与各页面内部。
@@ -492,8 +512,113 @@ fun MainWindow(
     var droppedConfigImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
     var dropFeedback by remember { mutableStateOf<FeedbackMessage?>(null) }
     var editorDropHandler by remember { mutableStateOf<((List<java.io.File>) -> Unit)?>(null) }
-    val isEditorActive = selectedNav == NavItem.EDITING && editingProjectId != null
+    val isEditorActive = selectedNav == NavItem.EDITING && (editingProjectId != null || demoEditorSession != null)
+    val latestLanguage by rememberUpdatedState(currentLanguage)
     val onboardingVisible = !onboardingDismissed && shouldShowOnboarding(onboardingSeenAt)
+    val guideRegistry = remember { GuideAnchorRegistry() }
+    val guideController = remember {
+        GuideController(
+            onNavigate = { dest ->
+                usageOpen = false
+                navChangedByKeyboard = false
+                if (dest.expandSidebar) {
+                    sidebarExpanded = true
+                } else if (dest.collapseSidebar) {
+                    sidebarExpanded = false
+                }
+                when (dest.demoMode) {
+                    GuideDemoMode.PLAYER -> {
+                        editingProjectId = null
+                        demoEditorSession = null
+                        selectedNav = dest.nav
+                        if (playback?.demoSession == null) {
+                            playback = GuideDemoFixtures.createDemoPlaybackRequest(latestLanguage)
+                        }
+                    }
+                    GuideDemoMode.CLIP_EDITOR -> {
+                        playback = null
+                        editingProjectId = null
+                        if (demoEditorSession == null) {
+                            demoEditorSession = GuideDemoFixtures.createDemoEditorSession(latestLanguage)
+                        }
+                        selectedNav = NavItem.EDITING
+                    }
+                    GuideDemoMode.NONE -> {
+                        playback = null
+                        editingProjectId = null
+                        demoEditorSession = null
+                        if (dest.nav == NavItem.SETTINGS && dest.settingsTab != null) {
+                            settingsInitialTab = dest.settingsTab
+                            settingsTabNonce++
+                        }
+                        selectedNav = dest.nav
+                    }
+                }
+                dest.scrollToAnchor?.let { target ->
+                    guideRegistry.requestScrollTo(target)
+                }
+            },
+            onOverviewDismissed = {
+                MonitorHost.store.markOverviewTourSeen(System.currentTimeMillis())
+            },
+            onTourCompleted = { tourId ->
+                MonitorHost.store.markGuideTourCompleted(tourId.storageKey)
+            },
+            onOpenHubAfterFinish = {
+                playback = null
+                usageOpen = false
+                editingProjectId = null
+                demoEditorSession = null
+                navChangedByKeyboard = false
+                settingsInitialTab = SettingsTab.GENERAL
+                settingsTabNonce++
+                selectedNav = NavItem.SETTINGS
+                guideRegistry.requestScrollTo(GuideAnchorId.SETTINGS_SECTION_GENERAL_GUIDE_HUB)
+            },
+            onTourEnded = {
+                if (playback?.demoSession != null) {
+                    playback = null
+                }
+                if (demoEditorSession != null) {
+                    demoEditorSession = null
+                }
+            },
+        )
+    }
+    var autoOverviewTriggered by remember { mutableStateOf(false) }
+    val latestOnboardingVisible by rememberUpdatedState(onboardingVisible)
+    val latestPlayback by rememberUpdatedState(playback)
+    val latestEditingProjectId by rememberUpdatedState(editingProjectId)
+    val latestDroppedRoomPrefill by rememberUpdatedState(droppedRoomPrefill)
+    val latestDroppedConfigImport by rememberUpdatedState(droppedConfigImport)
+    val latestConfirmExitComparison by rememberUpdatedState(confirmExitComparison)
+    LaunchedEffect(onboardingVisible, onboardingSeenAt, overviewTourSeenAt, showcasePreview, initialPlayback) {
+        if (
+            !autoOverviewTriggered &&
+            !onboardingVisible &&
+            !showcasePreview &&
+            initialPlayback == null &&
+            shouldShowOverviewTour(onboardingSeenAt, overviewTourSeenAt) &&
+            !guideController.isActive
+        ) {
+            autoOverviewTriggered = true
+            delay(260L)
+            val canAutoStart = !guideController.isActive &&
+                !latestOnboardingVisible &&
+                latestPlayback == null &&
+                latestEditingProjectId == null &&
+                latestDroppedRoomPrefill == null &&
+                latestDroppedConfigImport == null &&
+                !latestConfirmExitComparison &&
+                shouldShowOverviewTour(
+                    MonitorHost.store.onboardingSeenAtMillis.value,
+                    MonitorHost.store.overviewTourSeenAtMillis.value,
+                )
+            if (canAutoStart) {
+                guideController.start(GuideTourId.OVERVIEW, GuideStartSource.AUTO_FIRST_LAUNCH)
+            }
+        }
+    }
 
     InstallWindowDropTarget(
         window = windowScope?.window,
@@ -567,6 +692,7 @@ fun MainWindow(
             LocalModalBlurTracker provides modalBlurTracker,
             LocalWindowDragScope provides windowScope,
             LocalWindowChromeActions provides chromeActions,
+            LocalGuideAnchorRegistry provides guideRegistry,
         ) {
             val isFloatingWindow = windowScope != null && windowState?.placement == WindowPlacement.Floating
             val frameModifier = if (isFloatingWindow) {
@@ -660,13 +786,18 @@ fun MainWindow(
                         },
                 ) {
                 val shellStage = when {
-                    selectedNav == NavItem.EDITING && editingProjectId != null -> MainShellStage.EDITOR
+                    selectedNav == NavItem.EDITING && (editingProjectId != null || demoEditorSession != null) -> MainShellStage.EDITOR
                     onboardingVisible -> MainShellStage.ONBOARDING
                     else -> MainShellStage.WORKSPACE
                 }
-                var activeEditingProjectId by remember { mutableStateOf(editingProjectId) }
+                var activeEditingProjectId by remember { mutableStateOf(editingProjectId ?: demoEditorSession?.projectId) }
+                var activeDemoEditorSession by remember { mutableStateOf(demoEditorSession) }
                 if (editingProjectId != null) {
                     activeEditingProjectId = editingProjectId
+                    activeDemoEditorSession = null
+                } else if (demoEditorSession != null) {
+                    activeEditingProjectId = demoEditorSession!!.projectId
+                    activeDemoEditorSession = demoEditorSession
                 }
                 var previousShellStage by remember { mutableStateOf(shellStage) }
                 LaunchedEffect(shellStage) {
@@ -698,10 +829,16 @@ fun MainWindow(
                         activeEditingProjectId?.let { projId ->
                             ClipEditorScreen(
                                 projectId = projId,
-                                onBack = { editingProjectId = null },
+                                demoSession = activeDemoEditorSession,
+                                guideForceSpeechCut = guideController.currentStep?.destination?.editorOpenSpeechCut == true,
+                                onBack = {
+                                    editingProjectId = null
+                                    demoEditorSession = null
+                                },
                                 onNavigateToExports = {
                                     navChangedByKeyboard = false
                                     editingProjectId = null
+                                    demoEditorSession = null
                                     selectedNav = NavItem.EXPORT
                                 },
                                 onRegisterDropHandler = { handler -> editorDropHandler = handler },
@@ -979,6 +1116,9 @@ fun MainWindow(
                                                                 targetRoomNonce = libraryTargetNonce,
                                                                 onTargetRoomConsumed = { libraryTargetRoomKey = null },
                                                                 onOpenSubtitleSettings = openSubtitleSettings,
+                                                                onStartPlayerDemoGuide = {
+                                                                    guideController.start(GuideTourId.PLAYER_DEEP_DIVE, GuideStartSource.EMPTY_STATE)
+                                                                },
                                                             )
                                                             NavItem.EDITING -> EditingScreen(
                                                                 onOpenEditor = { editingProjectId = it },
@@ -989,6 +1129,9 @@ fun MainWindow(
                                                                 onNavigateToQueue = {
                                                                     navChangedByKeyboard = false
                                                                     selectedNav = NavItem.CONVERSION
+                                                                },
+                                                                onStartEditorDemoGuide = {
+                                                                    guideController.start(GuideTourId.CLIP_EDITOR_WORKBENCH, GuideStartSource.EMPTY_STATE)
                                                                 },
                                                             )
                                                             else -> Unit
@@ -1065,6 +1208,10 @@ fun MainWindow(
                                                             initialTab = settingsInitialTab,
                                                             initialTabNonce = settingsTabNonce,
                                                             hotkeyStatusFlow = hotkeyStatusFlow,
+                                                            completedGuideTourIds = completedGuideTourIds,
+                                                            onStartGuideTour = { tourId, source ->
+                                                                guideController.start(tourId, source)
+                                                            },
                                                         )
                                                         NavItem.ABOUT -> AboutScreen(onOpenUsage = {
                                                             navChangedByKeyboard = false
@@ -1140,6 +1287,11 @@ fun MainWindow(
                                     windowState = windowState,
                                     onBack = { playback = null },
                                     onOpenSubtitleSettings = openSubtitleSettings,
+                                    demoSession = current.demoSession,
+                                    forceDensityOpen = current.demoSession != null &&
+                                        guideController.currentStep?.destination?.playerOpenDensity == true,
+                                    forceClipBarOpen = current.demoSession != null &&
+                                        guideController.currentStep?.destination?.playerOpenClipBar == true,
                                 )
                             }
                         }
@@ -1247,7 +1399,13 @@ fun MainWindow(
 
                 WindowEdgeResizeHandles(
                     window = windowScope?.window,
-                    enabled = isFloatingWindow && playback == null,
+                    enabled = isFloatingWindow && playback == null && !guideController.isActive,
+                )
+
+                GuideOverlayHost(
+                    controller = guideController,
+                    registry = guideRegistry,
+                    modifier = Modifier.fillMaxSize().zIndex(4f),
                 )
                 }
                 }
@@ -1739,7 +1897,10 @@ private fun MacSidebarShell(
                         AppTooltip(text = if (expanded) strings.collapseNavigation else strings.expandNavigation) {
                             IconButton(
                                 onClick = onToggleExpanded,
-                                modifier = Modifier.size(28.dp).pointerHoverIcon(PointerIcon.Hand),
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .guideAnchor(GuideAnchorId.SIDEBAR_COLLAPSE_TOGGLE)
+                                    .pointerHoverIcon(PointerIcon.Hand),
                             ) {
                                 Icon(
                                     imageVector = if (expanded) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1824,7 +1985,10 @@ private fun MacSidebarShell(
                                 },
                         )
 
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.guideAnchor(GuideAnchorId.SIDEBAR_NAV_LIST),
+                        ) {
                             NavItem.entries.forEach { item ->
                                 if (item == NavItem.SETTINGS) {
                                     Box(
@@ -1842,6 +2006,16 @@ private fun MacSidebarShell(
                                     else -> AppleColors.Accent
                                 }
                                 val onItemClick = remember(onSelect, item) { { onSelect(item) } }
+                                val navAnchorId = when (item) {
+                                    NavItem.MONITOR -> GuideAnchorId.NAV_MONITOR
+                                    NavItem.LIBRARY -> GuideAnchorId.NAV_LIBRARY
+                                    NavItem.EDITING -> GuideAnchorId.NAV_EDITING
+                                    NavItem.EXPORT -> GuideAnchorId.NAV_EXPORT
+                                    NavItem.CONVERSION -> GuideAnchorId.NAV_CONVERSION
+                                    NavItem.MULTIVIEW -> GuideAnchorId.NAV_MULTIVIEW
+                                    NavItem.SETTINGS -> GuideAnchorId.NAV_SETTINGS
+                                    NavItem.ABOUT -> null
+                                }
 
                                 MacSidebarItem(
                                     item = item,
@@ -1851,13 +2025,15 @@ private fun MacSidebarShell(
                                     onClick = onItemClick,
                                     expanded = expanded,
                                     useSharedIndicator = true,
-                                    modifier = Modifier.onPlaced { coords ->
-                                        val bounds = coords.positionInParent().y to coords.size.height.toFloat()
-                                        val prev = itemBounds[item]
-                                        if (prev == null || abs(prev.first - bounds.first) > 0.5f || abs(prev.second - bounds.second) > 0.5f) {
-                                            itemBounds[item] = bounds
-                                        }
-                                    },
+                                    modifier = Modifier
+                                        .then(if (navAnchorId != null) Modifier.guideAnchor(navAnchorId) else Modifier)
+                                        .onPlaced { coords ->
+                                            val bounds = coords.positionInParent().y to coords.size.height.toFloat()
+                                            val prev = itemBounds[item]
+                                            if (prev == null || abs(prev.first - bounds.first) > 0.5f || abs(prev.second - bounds.second) > 0.5f) {
+                                                itemBounds[item] = bounds
+                                            }
+                                        },
                                 )
                             }
                         }
@@ -1885,7 +2061,9 @@ private fun MacSidebarShell(
                         .background(AppleColors.HairlineBorder.copy(alpha = 0.8f)),
                 )
                 if (expanded) {
-                    telemetryCard()
+                    Box(modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SIDEBAR_DISK_TELEMETRY)) {
+                        telemetryCard()
+                    }
                 } else {
                     AppTooltip(text = strings.sidebarDiskOpenUsageHint) {
                         IconButton(
@@ -1933,6 +2111,7 @@ private fun MacSidebarShell(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.guideAnchor(GuideAnchorId.SIDEBAR_LANG_THEME_PILLS),
                         ) {
                             SidebarLanguagePill(currentLanguage, onSelectLanguage)
                             SidebarThemeTogglePill(isDark)

@@ -54,6 +54,12 @@ class MonitorStore(val file: File = defaultFile()) {
     private val _onboardingSeenAtMillis = MutableStateFlow(0L)
     val onboardingSeenAtMillis: StateFlow<Long> = _onboardingSeenAtMillis.asStateFlow()
 
+    private val _overviewTourSeenAtMillis = MutableStateFlow(0L)
+    val overviewTourSeenAtMillis: StateFlow<Long> = _overviewTourSeenAtMillis.asStateFlow()
+
+    private val _completedGuideTourIds = MutableStateFlow<Set<String>>(emptySet())
+    val completedGuideTourIds: StateFlow<Set<String>> = _completedGuideTourIds.asStateFlow()
+
     /**
      * 上次弹过更新提醒的 `versionCode`。
      *
@@ -274,6 +280,29 @@ class MonitorStore(val file: File = defaultFile()) {
         if (changed) persistSoon()
     }
 
+    fun markOverviewTourSeen(atMillis: Long) {
+        val changed = synchronized(stateLock) {
+            if (_overviewTourSeenAtMillis.value == atMillis) return@synchronized false
+            _overviewTourSeenAtMillis.value = atMillis
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
+    }
+
+    fun markGuideTourCompleted(tourId: String) {
+        val cleanId = tourId.trim()
+        if (cleanId.isEmpty()) return
+        val changed = synchronized(stateLock) {
+            val current = _completedGuideTourIds.value
+            if (cleanId in current) return@synchronized false
+            _completedGuideTourIds.value = current + cleanId
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
+    }
+
     fun markUpdateNotified(versionCode: Int) {
         val updated = synchronized(stateLock) {
             if (versionCode <= _lastNotifiedUpdateCode.value) return@synchronized false
@@ -470,6 +499,20 @@ class MonitorStore(val file: File = defaultFile()) {
             val array = root.optJSONArray("streamers") ?: JSONArray()
             _streamers.value = ConfigCodec.decodeStreamers(array)
             _onboardingSeenAtMillis.value = root.optLong("onboardingSeenAtMillis", 0L)
+            // 兼容旧版本升级：旧配置已确认过首次须知且缺省新字段时，默认老用户已无需自动弹出总览引导。
+            _overviewTourSeenAtMillis.value = when {
+                root.has("overviewTourSeenAtMillis") -> root.optLong("overviewTourSeenAtMillis", 0L)
+                _onboardingSeenAtMillis.value > 0L -> _onboardingSeenAtMillis.value
+                else -> 0L
+            }
+            val completedIds = LinkedHashSet<String>()
+            root.optJSONArray("completedGuideTourIds")?.let { completedArr ->
+                for (i in 0 until completedArr.length()) {
+                    val id = completedArr.optString(i, "").trim()
+                    if (id.isNotEmpty()) completedIds += id
+                }
+            }
+            _completedGuideTourIds.value = completedIds
             _lastNotifiedUpdateCode.value = root.optInt("lastNotifiedUpdateCode", 0)
             val validIds = _streamers.value.mapTo(mutableSetOf()) { it.id }
             val skippedObj = root.optJSONObject("skippedSessions")
@@ -504,6 +547,8 @@ class MonitorStore(val file: File = defaultFile()) {
             _streamers.value = emptyList()
             _config.value = MonitorConfig()
             _onboardingSeenAtMillis.value = 0L
+            _overviewTourSeenAtMillis.value = 0L
+            _completedGuideTourIds.value = emptySet()
             _lastNotifiedUpdateCode.value = 0
             _skippedSessions.value = emptyMap()
             RecordingStorage.setRootDirectory(File(_config.value.recordingRootPath))
@@ -513,6 +558,8 @@ class MonitorStore(val file: File = defaultFile()) {
     private fun encode(): JSONObject = JSONObject().apply {
         put("version", SCHEMA_VERSION)
         put("onboardingSeenAtMillis", _onboardingSeenAtMillis.value)
+        put("overviewTourSeenAtMillis", _overviewTourSeenAtMillis.value)
+        put("completedGuideTourIds", JSONArray(_completedGuideTourIds.value.toList()))
         put("lastNotifiedUpdateCode", _lastNotifiedUpdateCode.value)
         put("config", ConfigCodec.encodeConfig(_config.value))
         put("streamers", ConfigCodec.encodeStreamers(_streamers.value))

@@ -32,6 +32,8 @@ import com.liverec.desktop.translate.SubtitleService
 import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.ShowcaseWorkspace
 import com.liverec.desktop.ui.components.*
 import com.liverec.desktop.ui.i18n.AppLanguage
@@ -260,6 +262,7 @@ internal fun ConversionWorkbench(
     }
     Column(modifier.fillMaxSize()) {
         DesktopTopBar(
+            modifier = Modifier.guideAnchor(GuideAnchorId.CONVERSION_TOP_BAR),
             title = tr("转码队列"),
             subtitle = if (hasExtras) {
                 tr(
@@ -300,7 +303,7 @@ internal fun ConversionWorkbench(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             FlowRow(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.CONVERSION_FILTER_CONCURRENCY_BAR),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -338,7 +341,11 @@ internal fun ConversionWorkbench(
                     } else {
                         tr("清除筛选条件以查看其它任务；已有任务不会被删除。")
                     }),
-                modifier = Modifier.weight(1f).fillMaxWidth().appleCardSurface(AppDimens.RadiusCard),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .guideAnchor(GuideAnchorId.CONVERSION_CONTENT_AREA)
+                    .appleCardSurface(AppDimens.RadiusCard),
                 action = if (tasks.isEmpty() && extraItems.isEmpty()) ({
                     DesktopSecondaryButton(onClick = { onNavRequested?.invoke(NavItem.LIBRARY) }) { Text(tr("打开录播媒体库")) }
                 }) else ({
@@ -346,7 +353,7 @@ internal fun ConversionWorkbench(
                 }),
             )
         } else {
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            Box(Modifier.weight(1f).fillMaxWidth().guideAnchor(GuideAnchorId.CONVERSION_CONTENT_AREA)) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier

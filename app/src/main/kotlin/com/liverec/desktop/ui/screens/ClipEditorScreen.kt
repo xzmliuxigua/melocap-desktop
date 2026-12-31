@@ -65,6 +65,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -223,7 +224,14 @@ import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.GuideDemoEditorSession
+import com.liverec.desktop.ui.guide.GuideDemoFixtures
+import com.liverec.desktop.ui.guide.GuideDemoStageOverlay
+import com.liverec.desktop.ui.guide.LocalGuideAnchorRegistry
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
@@ -830,44 +838,94 @@ fun ClipEditorScreen(
     onBack: () -> Unit,
     onNavigateToExports: () -> Unit = {},
     onRegisterDropHandler: (((List<File>) -> Unit)?) -> Unit = {},
+    demoSession: GuideDemoEditorSession? = null,
+    guideForceSpeechCut: Boolean = false,
 ) {
+    val isDemo = demoSession != null
+    val guideActive = LocalGuideAnchorRegistry.current?.activeTourRunning == true
+    val modalBlurCount = LocalModalBlurTracker.current.activeCount
+    val suppressEditorKeys = guideActive || modalBlurCount > 0
     val scope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     val latestLanguage by rememberUpdatedState(language)
     val activeProjectId by rememberUpdatedState(projectId)
     val config by MonitorHost.config.collectAsState()
-    val resolvedFfmpegPath by produceState<String?>(initialValue = null, key1 = config.ffmpegPath) {
-        value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
+    val resolvedFfmpegPath by produceState<String?>(initialValue = null, key1 = config.ffmpegPath, key2 = isDemo) {
+        if (isDemo) {
+            value = null
+        } else {
+            value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
+        }
     }
     val ffmpegPath = resolvedFfmpegPath ?: config.ffmpegPath
     val editorRoot = remember(projectId) { RecordingStorage.root() }
     val store = remember(editorRoot) { EditingStorage.projects(editorRoot) }
     val projectDir = remember(projectId, editorRoot) { EditingStorage.projectDir(projectId, editorRoot) }
-    val subtitlePersister = remember(projectDir) {
-        editorSubtitlePersisters.computeIfAbsent(projectDir.absolutePath) {
+    val subtitlePersister = remember(projectDir, isDemo) {
+        if (isDemo) null
+        else editorSubtitlePersisters.computeIfAbsent(projectDir.absolutePath) {
             EditorSubtitlePersistenceCoordinator(projectDir)
         }
     }
-    val resolver = remember(editorRoot, projectDir, resolvedFfmpegPath) {
-        resolvedFfmpegPath?.let { path -> ClipMaterialResolver(editorRoot, projectDir) { path } }
+    val resolver = remember(editorRoot, projectDir, resolvedFfmpegPath, isDemo) {
+        if (isDemo) null
+        else resolvedFfmpegPath?.let { path -> ClipMaterialResolver(editorRoot, projectDir) { path } }
     }
     val coverCache = rememberCoverFrameCache(File(projectDir, ".cache/covers"))
-    val previewPlayer = remember(projectId, resolvedFfmpegPath) {
-        resolvedFfmpegPath?.let { PreviewPlayer(it) }
+    val previewPlayer = remember(projectId, resolvedFfmpegPath, isDemo) {
+        if (isDemo) null
+        else resolvedFfmpegPath?.let { PreviewPlayer(it) }
+    }
+    val demoFrameFlow = remember(demoSession) {
+        MutableStateFlow<ImageBitmap?>(if (demoSession != null) GuideDemoFixtures.demoBackdropBitmap() else null)
+    }
+    var demoPlaying by remember(demoSession) { mutableStateOf(false) }
+    var demoDanmakuStyle by remember(demoSession) {
+        mutableStateOf(DanmakuStyleConfig(showNormal = true, showSuperChat = true).sanitized())
+    }
+    var demoDanmakuFilter by remember(demoSession) {
+        mutableStateOf(DanmakuFilterConfig(collapseDuplicates = false).sanitized())
+    }
+    var demoSubtitleStyle by remember(demoSession) { mutableStateOf(config.subtitleStyle.sanitized()) }
+    val effectiveDanmakuStyle = if (isDemo) demoDanmakuStyle else config.danmakuStyle
+    val effectiveDanmakuFilter = if (isDemo) demoDanmakuFilter else config.danmakuFilter
+    val effectiveSubtitleStyle = if (isDemo) demoSubtitleStyle else config.subtitleStyle
+    val updateEditorDanmakuStyle: (DanmakuStyleConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        if (isDemo) demoDanmakuStyle = clean
+        else MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+    }
+    val updateEditorDanmakuFilter: (DanmakuFilterConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        if (isDemo) demoDanmakuFilter = clean
+        else MonitorHost.store.updateConfig {
+            it.copy(
+                danmakuFilter = clean,
+                filterDuplicateDanmaku = clean.collapseDuplicates,
+            )
+        }
+    }
+    val updateEditorSubtitleStyle: (SubtitleStyleConfig) -> Unit = { next ->
+        val clean = next.sanitized()
+        if (isDemo) demoSubtitleStyle = clean
+        else MonitorHost.store.updateConfig { it.copy(subtitleStyle = clean) }
     }
     val emptyPlayingFlow = remember { MutableStateFlow(false) }
     val previewPlaying by (previewPlayer?.playing ?: emptyPlayingFlow).collectAsState()
+    val effectivePlaying = if (isDemo) demoPlaying else previewPlaying
     val emptyShuttleFlow = remember { MutableStateFlow(0f) }
     val shuttleSpeed by (previewPlayer?.shuttleSpeed ?: emptyShuttleFlow).collectAsState()
 
-    var project by remember(projectId) { mutableStateOf<ClipProject?>(null) }
+    var project by remember(projectId, demoSession) { mutableStateOf(demoSession?.project) }
     var timelineRevision by remember(projectId) { mutableLongStateOf(0L) }
     var subtitlesTimelineRevision by remember(projectId) { mutableStateOf<Long?>(null) }
-    var loading by remember(projectId) { mutableStateOf(true) }
+    var loading by remember(projectId, isDemo) { mutableStateOf(!isDemo) }
     var selectedIndex by remember(projectId) { mutableIntStateOf(0) }
     var selectedIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
     var selectionAnchorIndex by remember(projectId) { mutableIntStateOf(0) }
-    val playheadMsState = remember(projectId) { mutableLongStateOf(0L) }
+    val playheadMsState = remember(projectId, demoSession) {
+        mutableLongStateOf(if (demoSession != null) GuideDemoFixtures.DEMO_INITIAL_POSITION_MS else 0L)
+    }
     val readPlayheadMs = remember(playheadMsState) { { playheadMsState.longValue } }
     var pxPerSecond by remember(projectId) { mutableFloatStateOf(TimelineMetrics.DEFAULT_PX_PER_SECOND) }
     var magnetEnabled by remember { mutableStateOf(true) }
@@ -881,8 +939,8 @@ fun ClipEditorScreen(
     var markInMs by remember(projectId) { mutableStateOf<Long?>(null) }
     var markOutMs by remember(projectId) { mutableStateOf<Long?>(null) }
     var exportMarkedRangeOnly by remember(projectId) { mutableStateOf(false) }
-    var showGiftHighlights by remember(projectId) { mutableStateOf(false) }
-    var giftHighlightsUserToggled by remember(projectId) { mutableStateOf(false) }
+    var showGiftHighlights by remember(projectId, isDemo) { mutableStateOf(isDemo) }
+    var giftHighlightsUserToggled by remember(projectId, isDemo) { mutableStateOf(isDemo) }
     var showDanmaku by remember(projectId) { mutableStateOf(true) }
     var showSubtitles by remember(projectId) { mutableStateOf(true) }
     var danmakuPopoverOpen by remember(projectId) { mutableStateOf(false) }
@@ -890,11 +948,18 @@ fun ClipEditorScreen(
     var highlightSource by remember(projectId) { mutableStateOf<ClipSegment.Video?>(null) }
     var highlightFiles by remember(projectId) { mutableStateOf<List<File>>(emptyList()) }
     var highlightDir by remember(projectId) { mutableStateOf<File?>(null) }
-    var leftPanelMode by remember(projectId) { mutableStateOf(EditorLeftPanelMode.MATERIALS) }
+    var leftPanelMode by remember(projectId, guideForceSpeechCut) {
+        mutableStateOf(if (guideForceSpeechCut) EditorLeftPanelMode.SPEECH_CUT else EditorLeftPanelMode.MATERIALS)
+    }
+    LaunchedEffect(guideForceSpeechCut) {
+        if (guideForceSpeechCut) {
+            leftPanelMode = EditorLeftPanelMode.SPEECH_CUT
+        }
+    }
     val materialSessionState = remember(projectId) { MaterialLibrarySessionState() }
     val speechCutSessionState = remember(projectId) { SpeechCutSessionState() }
     var speechCutOptions by remember(projectId) { mutableStateOf(SpeechCutOptions()) }
-    var projectSubtitles by remember(projectId) { mutableStateOf<List<SubtitleCue>?>(null) }
+    var projectSubtitles by remember(projectId, demoSession) { mutableStateOf(demoSession?.subtitles) }
     val projectSubtitlesStale by remember(projectId) {
         derivedStateOf { projectSubtitles != null && subtitlesTimelineRevision != timelineRevision }
     }
@@ -919,13 +984,13 @@ fun ClipEditorScreen(
     var draftSubtitleStyle by remember(projectId) {
         mutableStateOf<com.liverec.desktop.data.SubtitleStyleConfig?>(null)
     }
-    val activeSubtitleStyle = remember(draftSubtitleStyle, config.subtitleStyle) {
-        (draftSubtitleStyle ?: config.subtitleStyle).sanitized()
+    val activeSubtitleStyle = remember(draftSubtitleStyle, effectiveSubtitleStyle) {
+        (draftSubtitleStyle ?: effectiveSubtitleStyle).sanitized()
     }
     val activeSubtitles = remember(projectSubtitles, mappedSessionSubtitles) {
         projectSubtitles ?: mappedSessionSubtitles
     }
-    val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != config.subtitleStyle.sanitized()
+    val subtitleStyleDirty = draftSubtitleStyle != null && activeSubtitleStyle != effectiveSubtitleStyle.sanitized()
     val subtitleAdjusting = activeInspectorTab == InspectorTab.OVERLAY
     var chatAdjusting by remember(projectId) { mutableStateOf(false) }
     var superChatAdjusting by remember(projectId) { mutableStateOf(false) }
@@ -933,13 +998,14 @@ fun ClipEditorScreen(
     val latestChatAdjusting by rememberUpdatedState(chatAdjusting)
     val latestSuperChatAdjusting by rememberUpdatedState(superChatAdjusting)
     val latestDraftDanmakuStyle by rememberUpdatedState(draftDanmakuStyle)
-    val activeDanmakuStyle = remember(chatAdjusting, superChatAdjusting, draftDanmakuStyle, config.danmakuStyle) {
-        (if (chatAdjusting || superChatAdjusting) (draftDanmakuStyle ?: config.danmakuStyle) else config.danmakuStyle).sanitized()
+    val activeDanmakuStyle = remember(chatAdjusting, superChatAdjusting, draftDanmakuStyle, effectiveDanmakuStyle) {
+        (if (chatAdjusting || superChatAdjusting) (draftDanmakuStyle ?: effectiveDanmakuStyle) else effectiveDanmakuStyle).sanitized()
     }
     fun flushChatAdjustDraft() {
+        if (isDemo) return
         if (!latestChatAdjusting && !latestSuperChatAdjusting) return
         val pending = latestDraftDanmakuStyle ?: return
-        MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+        updateEditorDanmakuStyle(pending)
     }
     fun finishChatAdjust(commit: Boolean = true) {
         if (!chatAdjusting) return
@@ -947,7 +1013,7 @@ fun ClipEditorScreen(
         chatAdjusting = false
         draftDanmakuStyle = null
         if (commit && pending != null) {
-            MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+            updateEditorDanmakuStyle(pending)
         }
     }
     fun finishSuperChatAdjust(commit: Boolean = true) {
@@ -956,14 +1022,14 @@ fun ClipEditorScreen(
         superChatAdjusting = false
         draftDanmakuStyle = null
         if (commit && pending != null) {
-            MonitorHost.store.updateConfig { it.copy(danmakuStyle = pending.sanitized()) }
+            updateEditorDanmakuStyle(pending)
         }
     }
     fun startChatAdjust() {
         finishSuperChatAdjust(commit = true)
         danmakuPopoverOpen = false
         showDanmaku = true
-        val initial = config.danmakuStyle.sanitized().let {
+        val initial = effectiveDanmakuStyle.sanitized().let {
             if (it.displayMode == DanmakuDisplayMode.CHAT_STREAM) it else it.copy(displayMode = DanmakuDisplayMode.CHAT_STREAM)
         }
         draftDanmakuStyle = initial
@@ -973,7 +1039,7 @@ fun ClipEditorScreen(
         finishChatAdjust(commit = true)
         danmakuPopoverOpen = false
         showDanmaku = true
-        val initial = config.danmakuStyle.sanitized().let {
+        val initial = effectiveDanmakuStyle.sanitized().let {
             if (it.showSuperChat) it else it.copy(showSuperChat = true)
         }
         draftDanmakuStyle = initial
@@ -983,9 +1049,9 @@ fun ClipEditorScreen(
     val parentWindow = LocalWindowDragScope.current?.window
 
     val storageRevision by RecordingStorage.revision.collectAsState()
-    var materials by remember(projectId) { mutableStateOf<List<MaterialItem>>(emptyList()) }
-    var materialsLoading by remember(projectId) { mutableStateOf(true) }
-    var materialsLoaded by remember(projectId) { mutableStateOf(false) }
+    var materials by remember(projectId, demoSession) { mutableStateOf(demoSession?.materials.orEmpty()) }
+    var materialsLoading by remember(projectId, isDemo) { mutableStateOf(!isDemo) }
+    var materialsLoaded by remember(projectId, isDemo) { mutableStateOf(isDemo) }
     var mediaVersion by remember(projectId) { mutableIntStateOf(0) }
     var materialTab by remember(projectId) { mutableStateOf(MaterialTab.RECORDING) }
     var busyMaterialIds by remember(projectId) { mutableStateOf<Set<String>>(emptySet()) }
@@ -997,14 +1063,26 @@ fun ClipEditorScreen(
     // 按 segment.id 增量维护封面映射与签名，避免拖拽或改属性时整轨闪白
     var segmentCovers by remember(projectId) { mutableStateOf<Map<String, File>>(emptyMap()) }
     val coverSignatures = remember(projectId) { mutableMapOf<String, String>() }
-    var rawDanmakuTimestamps by remember(projectId) { mutableStateOf<List<Long>>(emptyList()) }
-    var rawProjectedDanmaku by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
-    var previewDanmakuPlatform by remember(projectId) { mutableStateOf<PlatformId?>(null) }
-    var previewDanmakuItems by remember(projectId) { mutableStateOf<List<DanmakuItem>>(emptyList()) }
-    var rawSessionDanmakuCount by remember(projectId) { mutableIntStateOf(0) }
+    var rawDanmakuTimestamps by remember(projectId, demoSession) {
+        mutableStateOf(demoSession?.danmaku?.map { it.atMillis }.orEmpty())
+    }
+    var rawProjectedDanmaku by remember(projectId, demoSession) {
+        mutableStateOf(demoSession?.danmaku.orEmpty())
+    }
+    var previewDanmakuPlatform by remember(projectId, demoSession) {
+        mutableStateOf(demoSession?.platform)
+    }
+    var previewDanmakuItems by remember(projectId, demoSession) {
+        mutableStateOf(demoSession?.danmaku.orEmpty())
+    }
+    var rawSessionDanmakuCount by remember(projectId, demoSession) {
+        mutableIntStateOf(demoSession?.danmaku?.size ?: 0)
+    }
     var previewDanmakuEmotes by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
     var previewDanmakuAvatars by remember(projectId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    var rawGiftMarkers by remember(projectId) { mutableStateOf<List<GiftHighlightMarker>>(emptyList()) }
+    var rawGiftMarkers by remember(projectId, demoSession) {
+        mutableStateOf(demoSession?.giftMarkers.orEmpty())
+    }
     LaunchedEffect(rawGiftMarkers.isNotEmpty()) {
         if (!giftHighlightsUserToggled) {
             showGiftHighlights = rawGiftMarkers.isNotEmpty()
@@ -1020,14 +1098,19 @@ fun ClipEditorScreen(
     val splitterThicknessPx = with(density) { 8.dp.toPx() }
     val fitRightMarginPx = with(density) { TimelineMetrics.FIT_RIGHT_MARGIN_DP.dp.toPx() }
 
-    // 上半工作台折叠状态与本机持久化布局权重
-    val initialLayout = remember { config.clipEditorLayout.sanitized() }
-    var leftCollapsed by remember { mutableStateOf(initialLayout.leftCollapsed) }
-    var inspectorCollapsed by remember { mutableStateOf(initialLayout.inspectorCollapsed) }
-    var preferredStageFraction by remember { mutableFloatStateOf(initialLayout.stageFraction) }
-    var materialWeight by remember { mutableFloatStateOf(initialLayout.materialWeight) }
-    var previewWeight by remember { mutableFloatStateOf(initialLayout.previewWeight) }
-    var inspectorWeight by remember { mutableFloatStateOf(initialLayout.inspectorWeight) }
+    // 上半工作台折叠状态与本机持久化布局权重（示例模式强制三栏展开且不覆写用户偏好）
+    val initialLayout = remember(isDemo) {
+        if (isDemo) ClipEditorLayoutPrefs().sanitized() else config.clipEditorLayout.sanitized()
+    }
+    var leftCollapsed by remember(isDemo) { mutableStateOf(initialLayout.leftCollapsed) }
+    var inspectorCollapsed by remember(isDemo) { mutableStateOf(initialLayout.inspectorCollapsed) }
+    LaunchedEffect(guideForceSpeechCut) {
+        if (guideForceSpeechCut) leftCollapsed = false
+    }
+    var preferredStageFraction by remember(isDemo) { mutableFloatStateOf(initialLayout.stageFraction) }
+    var materialWeight by remember(isDemo) { mutableFloatStateOf(initialLayout.materialWeight) }
+    var previewWeight by remember(isDemo) { mutableFloatStateOf(initialLayout.previewWeight) }
+    var inspectorWeight by remember(isDemo) { mutableFloatStateOf(initialLayout.inspectorWeight) }
 
     val currentLayoutSnapshot by rememberUpdatedState(
         ClipEditorLayoutPrefs(
@@ -1041,6 +1124,7 @@ fun ClipEditorScreen(
     )
     val storedLayoutSnapshot by rememberUpdatedState(config.clipEditorLayout.sanitized())
     fun flushLayoutPrefs() {
+        if (isDemo) return
         val next = currentLayoutSnapshot
         if (next != storedLayoutSnapshot) {
             MonitorHost.store.updateConfig { latest ->
@@ -1051,6 +1135,7 @@ fun ClipEditorScreen(
     }
 
     LaunchedEffect(
+        isDemo,
         leftCollapsed,
         inspectorCollapsed,
         preferredStageFraction,
@@ -1058,6 +1143,7 @@ fun ClipEditorScreen(
         previewWeight,
         inspectorWeight,
     ) {
+        if (isDemo) return@LaunchedEffect
         val nextLayout = currentLayoutSnapshot
         if (nextLayout != config.clipEditorLayout.sanitized()) {
             delay(350)
@@ -1254,7 +1340,16 @@ fun ClipEditorScreen(
         project = next
     }
 
-    LaunchedEffect(projectId) {
+    LaunchedEffect(projectId, demoSession) {
+        if (demoSession != null) {
+            setTimelineProject(demoSession.project)
+            projectSubtitles = demoSession.subtitles
+            subtitlesTimelineRevision = timelineRevision
+            speechCutDoc = null
+            loading = false
+            syncSingleSelection(0, demoSession.project.segments)
+            return@LaunchedEffect
+        }
         val (loaded, loadedSubtitles) = withContext(Dispatchers.IO) {
             val proj = store.read(projectId)
             val subFile = projectSubtitlesFile(projectDir)
@@ -1269,7 +1364,8 @@ fun ClipEditorScreen(
         syncSingleSelection(0, loaded?.segments.orEmpty())
     }
 
-    LaunchedEffect(mediaVersion, storageRevision, editorRoot, projectDir) {
+    LaunchedEffect(mediaVersion, storageRevision, editorRoot, projectDir, isDemo) {
+        if (isDemo) return@LaunchedEffect
         // 仅首次加载展示转圈；后续后台切段或手动刷新静默更新，不卸载列表也不打断拖拽/滚动
         if (!materialsLoaded) {
             materialsLoading = true
@@ -1290,9 +1386,9 @@ fun ClipEditorScreen(
         MediaScreenCache.rootKeyFor(EditingStorage.projectsRoot(editorRoot))
     }
 
-    // 改动后 500ms 防抖落盘（拖拽裁剪期间暂停落盘）
-    LaunchedEffect(dirty, project, resizeSnapshot) {
-        if (!dirty || resizeSnapshot != null) return@LaunchedEffect
+    // 改动后 500ms 防抖落盘（拖拽裁剪期间暂停落盘；示例模式纯内存不写盘）
+    LaunchedEffect(dirty, project, resizeSnapshot, isDemo) {
+        if (isDemo || !dirty || resizeSnapshot != null) return@LaunchedEffect
         val snapshot = project ?: return@LaunchedEffect
         val version = store.reserveWrite(projectId) ?: return@LaunchedEffect
         delay(500)
@@ -1319,6 +1415,10 @@ fun ClipEditorScreen(
     }
 
     fun saveNow(showToast: Boolean) {
+        if (isDemo) {
+            if (showToast) feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "示例草稿仅在内存中体验，不会写入硬盘"))
+            return
+        }
         val snapshot = latestProject ?: return
         val version = store.reserveWrite(projectId) ?: return
         val stamped = snapshot.copy(updatedAtMillis = System.currentTimeMillis())
@@ -1349,7 +1449,7 @@ fun ClipEditorScreen(
     }
 
     fun flushIfDirty() {
-        if (!dirty) return
+        if (isDemo || !dirty) return
         val snapshot = project ?: return
         val version = store.reserveWrite(projectId) ?: return
         dirty = false
@@ -1380,11 +1480,13 @@ fun ClipEditorScreen(
     }
 
     fun persistProjectSubtitlesAsync(cues: List<SubtitleCue>?) {
-        val request = subtitlePersister.reserve(cues)
+        if (isDemo) return
+        val persister = subtitlePersister ?: return
+        val request = persister.reserve(cues)
         val savedProjectId = projectId
         editorSaveScope.launch {
             try {
-                subtitlePersister.persist(request)
+                persister.persist(request)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -1405,7 +1507,14 @@ fun ClipEditorScreen(
         }
     }
 
-    DisposableEffect(projectId, editorRoot) {
+    DisposableEffect(projectId, editorRoot, isDemo) {
+        if (isDemo) {
+            return@DisposableEffect onDispose {
+                activeImportJob?.cancel()
+                activeSubtitleJob?.cancel()
+                speechCutRebuildJob?.cancel()
+            }
+        }
         val token = Any()
         RecordingCleaner.registerEditingDraftPathsProvider(token) { editingSessionPaths(editorRoot, project) }
         onDispose {
@@ -1610,6 +1719,13 @@ fun ClipEditorScreen(
     }
 
     fun exportNow() {
+        if (isDemo) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                I18nCatalog.tr(latestLanguage, "示例模式仅供体验，新建草稿后可真实导出成片"),
+            )
+            return
+        }
         val current = project ?: return
         val activeResolver = resolver ?: return
         val latestJobRunning = latestExportJobFor(EditingExportController.jobs.value, projectId)?.phase == ExportPhase.RUNNING
@@ -1841,6 +1957,13 @@ fun ClipEditorScreen(
     }
 
     fun importExternalFiles(files: List<File>) {
+        if (isDemo) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                I18nCatalog.tr(latestLanguage, "示例模式仅供体验，新建草稿后可导入真实素材"),
+            )
+            return
+        }
         if (files.isEmpty()) return
         if (activeImportJob?.isActive == true) {
             feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "正在导入素材，请等待当前批次完成"))
@@ -1926,16 +2049,23 @@ fun ClipEditorScreen(
         }
     }
 
-    // 注册工作台独占拖放处理器：剪辑页打开期间从资源管理器拖入的文件直接批量导入素材库
+    // 注册工作台独占拖放处理器：剪辑页打开期间从资源管理器拖入的文件直接批量导入素材库（示例模式仅提示不写盘）
     val latestImportExternalFiles by rememberUpdatedState(::importExternalFiles)
     val latestOnRegisterDropHandler by rememberUpdatedState(onRegisterDropHandler)
-    DisposableEffect(projectId) {
+    DisposableEffect(projectId, isDemo) {
         val handler: (List<File>) -> Unit = { dropped -> latestImportExternalFiles(dropped) }
         latestOnRegisterDropHandler(handler)
         onDispose { latestOnRegisterDropHandler(null) }
     }
 
     fun importFile(tab: MaterialTab) {
+        if (isDemo) {
+            feedback = FeedbackMessage(
+                DesktopFeedbackTone.Info,
+                I18nCatalog.tr(latestLanguage, "示例模式仅供体验，新建草稿后可导入真实素材"),
+            )
+            return
+        }
         val lang = latestLanguage
         val filter = when (tab) {
             MaterialTab.IMAGE -> FileNameExtensionFilter(I18nCatalog.tr(lang, "图片文件"), *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray())
@@ -2278,11 +2408,11 @@ fun ClipEditorScreen(
     var lastFilteredProjectionRef by remember(projectId) { mutableStateOf<List<DanmakuItem>?>(null) }
     LaunchedEffect(
         rawProjectedDanmaku,
-        config.danmakuStyle.showNormal,
-        config.danmakuStyle.showSuperChat,
-        config.danmakuStyle.displayMode,
-        config.danmakuStyle.chatShowGifts,
-        config.danmakuFilter,
+        effectiveDanmakuStyle.showNormal,
+        effectiveDanmakuStyle.showSuperChat,
+        effectiveDanmakuStyle.displayMode,
+        effectiveDanmakuStyle.chatShowGifts,
+        effectiveDanmakuFilter,
     ) {
         val currentRaw = rawProjectedDanmaku
         if (currentRaw.isEmpty()) {
@@ -2294,11 +2424,11 @@ fun ClipEditorScreen(
         val isNewProjection = currentRaw !== lastFilteredProjectionRef
         lastFilteredProjectionRef = currentRaw
         if (!isNewProjection) delay(150)
-        val showNormal = config.danmakuStyle.showNormal
-        val showSuperChat = config.danmakuStyle.showSuperChat
-        val keepChatGifts = config.danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
-            config.danmakuStyle.chatShowGifts
-        val filterSnap = config.danmakuFilter.sanitized()
+        val showNormal = effectiveDanmakuStyle.showNormal
+        val showSuperChat = effectiveDanmakuStyle.showSuperChat
+        val keepChatGifts = effectiveDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
+            effectiveDanmakuStyle.chatShowGifts
+        val filterSnap = effectiveDanmakuFilter.sanitized()
         val (filteredItems, timestamps) = withContext(Dispatchers.Default) {
             val byKind = when {
                 !showNormal && !showSuperChat && !keepChatGifts -> emptyList()
@@ -2318,20 +2448,20 @@ fun ClipEditorScreen(
         rawDanmakuTimestamps = timestamps
     }
 
-    // 预览开启弹幕时渐进预载表情位图（与播放器及 Skia 压制保持 1:1 表情对齐）
-    LaunchedEffect(showDanmaku, previewDanmakuItems) {
-        if (!showDanmaku || previewDanmakuItems.isEmpty()) return@LaunchedEffect
+    // 预览开启弹幕时渐进预载表情位图（与播放器及 Skia 压制保持 1:1 表情对齐；示例模式纯内存跳过联网）
+    LaunchedEffect(showDanmaku, previewDanmakuItems, isDemo) {
+        if (isDemo || !showDanmaku || previewDanmakuItems.isEmpty()) return@LaunchedEffect
         EmoteImages.preloadProgressive(previewDanmakuItems) { loaded ->
             previewDanmakuEmotes = loaded
         }
     }
 
-    // 聊天流模式开启头像时渐进预载 64px 缩图头像（含 B 站 UID 批量解析补齐）
-    val needPreviewChatAvatars = showDanmaku &&
+    // 聊天流模式开启头像时渐进预载 64px 缩图头像（含 B 站 UID 批量解析补齐；示例模式跳过联网与缓存落盘）
+    val needPreviewChatAvatars = !isDemo && showDanmaku &&
         activeDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM &&
         activeDanmakuStyle.chatShowAvatar
-    LaunchedEffect(needPreviewChatAvatars, previewDanmakuItems, previewDanmakuPlatform) {
-        if (!needPreviewChatAvatars || previewDanmakuItems.isEmpty()) {
+    LaunchedEffect(needPreviewChatAvatars, previewDanmakuItems, previewDanmakuPlatform, isDemo) {
+        if (isDemo || !needPreviewChatAvatars || previewDanmakuItems.isEmpty()) {
             previewDanmakuAvatars = emptyMap()
             return@LaunchedEffect
         }
@@ -2407,6 +2537,25 @@ fun ClipEditorScreen(
         }
     }
 
+    val demoPlayheadFlow = remember(demoSession) {
+        MutableStateFlow(if (demoSession != null) GuideDemoFixtures.DEMO_INITIAL_POSITION_MS else 0L)
+    }
+    LaunchedEffect(demoSession) {
+        if (demoSession == null) return@LaunchedEffect
+        snapshotFlow { playheadMsState.longValue }.collect { demoPlayheadFlow.value = it }
+    }
+    LaunchedEffect(demoSession, demoPlaying) {
+        val ds = demoSession ?: return@LaunchedEffect
+        if (!demoPlaying) return@LaunchedEffect
+        while (true) {
+            delay(50L)
+            val total = project?.durationMillis ?: ds.project.durationMillis
+            if (total <= 0L) continue
+            val next = playheadMsState.longValue + 50L
+            playheadMsState.longValue = if (next >= total) 0L else next
+        }
+    }
+
     LaunchedEffect(
         projectId,
         loading,
@@ -2415,8 +2564,9 @@ fun ClipEditorScreen(
         highlightSource,
         shortcutHelpOpen,
         windowFocused,
+        suppressEditorKeys,
     ) {
-        if (!loading && project != null && windowFocused && !textEditing && !danmakuPopoverOpen && highlightSource == null && !shortcutHelpOpen) {
+        if (!suppressEditorKeys && !loading && project != null && windowFocused && !textEditing && !danmakuPopoverOpen && highlightSource == null && !shortcutHelpOpen) {
             runCatching { editorFocus.requestFocus() }
         }
     }
@@ -3018,7 +3168,7 @@ fun ClipEditorScreen(
             return
         }
         when (shortcut) {
-            EditorShortcut.TOGGLE_PLAY -> previewPlayer?.togglePlay()
+            EditorShortcut.TOGGLE_PLAY -> if (isDemo) demoPlaying = !demoPlaying else previewPlayer?.togglePlay()
             EditorShortcut.SPLIT -> splitAtPlayhead()
             EditorShortcut.DELETE -> deleteSelected()
             EditorShortcut.UNDO -> undoOnce()
@@ -3150,7 +3300,7 @@ fun ClipEditorScreen(
                     false
                 }
                 .editorRootKeyShortcuts(
-                    enabled = !loading && project != null && previewPlayer != null && resolver != null,
+                    enabled = !suppressEditorKeys && !loading && project != null && (isDemo || (previewPlayer != null && resolver != null)),
                     textEditing = textEditing,
                     onShortcut = { handleShortcut(it) },
                 )
@@ -3268,7 +3418,7 @@ fun ClipEditorScreen(
                             expanded = danmakuPopoverOpen,
                             onDismissRequest = { danmakuPopoverOpen = false },
                             style = activeDanmakuStyle,
-                            filter = config.danmakuFilter,
+                            filter = effectiveDanmakuFilter,
                             burnDanmaku = exportOptions.burnDanmaku,
                             onStyleChange = { nextStyle ->
                                 val clean = nextStyle.sanitized()
@@ -3279,16 +3429,10 @@ fun ClipEditorScreen(
                                 } else if (chatAdjusting || superChatAdjusting) {
                                     draftDanmakuStyle = clean
                                 }
-                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+                                updateEditorDanmakuStyle(clean)
                             },
                             onFilterChange = { nextFilter ->
-                                val clean = nextFilter.sanitized()
-                                MonitorHost.store.updateConfig {
-                                    it.copy(
-                                        danmakuFilter = clean,
-                                        filterDuplicateDanmaku = clean.collapseDuplicates,
-                                    )
-                                }
+                                updateEditorDanmakuFilter(nextFilter)
                             },
                             onTextEditingChange = { setTextEditing("danmaku-filter", it) },
                             onStartChatAdjust = { startChatAdjust() },
@@ -3381,7 +3525,7 @@ fun ClipEditorScreen(
                         }
 
                         when {
-                            loading || previewPlayer == null || resolver == null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            loading || (!isDemo && (previewPlayer == null || resolver == null)) -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = EditorColors.Accent)
                             }
                             current == null -> Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -3442,7 +3586,8 @@ fun ClipEditorScreen(
                                             .padding(horizontal = 12.dp)
                                             .onGloballyPositioned {
                                                 upperRowWidthPx = it.size.width.toFloat().coerceAtLeast(100f)
-                                            },
+                                            }
+                                            .guideAnchor(GuideAnchorId.EDITOR_THREE_COL_STAGE),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         if (leftCollapsed) {
@@ -3460,7 +3605,8 @@ fun ClipEditorScreen(
                                                 modifier = Modifier
                                                     .weight(visibleMaterialW)
                                                     .fillMaxSize()
-                                                    .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+                                                    .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard)
+                                                    .guideAnchor(GuideAnchorId.EDITOR_LEFT_PANEL),
                                             ) {
                                                 Column(modifier = Modifier.fillMaxSize()) {
                                                     Row(
@@ -3507,11 +3653,11 @@ fun ClipEditorScreen(
                                                                 importProgress = importProgress,
                                                                 onCancelImport = { activeImportJob?.cancel() },
                                                                 onInsertAtPlayhead = { insertAt(it, playheadMsState.longValue) },
-                                                                onOpenFolder = { item ->
+                                                                onOpenFolder = if (isDemo) null else { item ->
                                                                     val targetDir = item.file.parentFile ?: projectDir
                                                                     scope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(targetDir) }
                                                                 },
-                                                                onDeleteExternal = { item ->
+                                                                onDeleteExternal = if (isDemo) null else { item ->
                                                                     scope.launch {
                                                                         val usedIds = addedMaterialIds(project?.segments.orEmpty())
                                                                         val ok = withContext(Dispatchers.IO) {
@@ -3538,6 +3684,7 @@ fun ClipEditorScreen(
                                                                 onCardHighlight = { clearTextFocusIfEditing() },
                                                                 dragCancelToken = dragCancelSeq,
                                                                 sessionState = materialSessionState,
+                                                                allowCoverExtraction = !isDemo,
                                                             )
                                                             EditorLeftPanelMode.SPEECH_CUT -> SpeechCutPanel(
                                                                 document = effectiveSpeechCutDoc,
@@ -3620,16 +3767,19 @@ fun ClipEditorScreen(
                                             )
                                         }
 
+                                        Box(modifier = Modifier.weight(visiblePreviewW).fillMaxSize()) {
                                         PreviewPanel(
-                                            frameFlow = previewPlayer.frame,
-                                            playing = previewPlaying,
+                                            frameFlow = if (isDemo) demoFrameFlow else previewPlayer!!.frame,
+                                            playing = effectivePlaying,
                                             label = selectedSegment?.let {
                                                 tr("第 {0} 段 · {1}", selectedIndex + 1, Format.formatDuration(it.durationMillis))
                                             } ?: tr("加一段素材就能在这里预览"),
                                             playheadMsProvider = readPlayheadMs,
                                             totalMs = current.durationMillis,
-                                            hasContent = previewSlices.isNotEmpty(),
-                                            onTogglePlay = { previewPlayer.togglePlay() },
+                                            hasContent = if (isDemo) current.segments.isNotEmpty() else previewSlices.isNotEmpty(),
+                                            onTogglePlay = {
+                                                if (isDemo) demoPlaying = !demoPlaying else previewPlayer?.togglePlay()
+                                            },
                                             onSeek = { targetMs ->
                                                 if (!isScrubbing) beginTimelineScrub()
                                                 seekTo(targetMs)
@@ -3639,7 +3789,7 @@ fun ClipEditorScreen(
                                             subtitleStyle = activeSubtitleStyle,
                                             subtitleAdjusting = showSubtitles && subtitleAdjusting,
                                             onSubtitlePositionChange = { xPct, yPct ->
-                                                draftSubtitleStyle = (draftSubtitleStyle ?: config.subtitleStyle)
+                                                draftSubtitleStyle = (draftSubtitleStyle ?: effectiveSubtitleStyle)
                                                     .copy(posXPercent = xPct, posYPercent = yPct)
                                                     .sanitized()
                                             },
@@ -3647,7 +3797,7 @@ fun ClipEditorScreen(
                                             showSubtitles = showSubtitles,
                                             danmakuItems = previewDanmakuItems,
                                             danmakuStyle = activeDanmakuStyle,
-                                            danmakuFilter = config.danmakuFilter,
+                                            danmakuFilter = effectiveDanmakuFilter,
                                             danmakuEmoteBitmaps = previewDanmakuEmotes,
                                             danmakuAvatarBitmaps = previewDanmakuAvatars,
                                             shuttleSpeed = shuttleSpeed,
@@ -3657,12 +3807,12 @@ fun ClipEditorScreen(
                                             onChatStyleCommit = { next ->
                                                 val clean = next.sanitized()
                                                 draftDanmakuStyle = clean
-                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+                                                updateEditorDanmakuStyle(clean)
                                             },
                                             onChatAdjustReset = {
                                                 val reset = activeDanmakuStyle.resetChatLayout()
                                                 draftDanmakuStyle = reset
-                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = reset) }
+                                                updateEditorDanmakuStyle(reset)
                                             },
                                             onChatAdjustDone = {
                                                 finishChatAdjust(commit = true)
@@ -3673,12 +3823,12 @@ fun ClipEditorScreen(
                                             onSuperChatStyleCommit = { next ->
                                                 val clean = next.sanitized()
                                                 draftDanmakuStyle = clean
-                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = clean) }
+                                                updateEditorDanmakuStyle(clean)
                                             },
                                             onSuperChatAdjustReset = {
                                                 val reset = activeDanmakuStyle.resetSuperChatLayout()
                                                 draftDanmakuStyle = reset
-                                                MonitorHost.store.updateConfig { it.copy(danmakuStyle = reset) }
+                                                updateEditorDanmakuStyle(reset)
                                             },
                                             onSuperChatAdjustDone = {
                                                 finishSuperChatAdjust(commit = true)
@@ -3686,8 +3836,17 @@ fun ClipEditorScreen(
                                             },
                                             onStartChatAdjust = { startChatAdjust() },
                                             onStartSuperChatAdjust = { startSuperChatAdjust() },
-                                            modifier = Modifier.weight(visiblePreviewW).fillMaxSize(),
+                                            modifier = Modifier.fillMaxSize(),
                                         )
+                                        if (isDemo) {
+                                            GuideDemoStageOverlay(
+                                                positionMillisFlow = demoPlayheadFlow,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(top = 8.dp, bottom = 56.dp),
+                                            )
+                                        }
+                                        }
 
                                         if (inspectorCollapsed) {
                                             Spacer(modifier = Modifier.width(8.dp))
@@ -3846,7 +4005,7 @@ fun ClipEditorScreen(
                                             activeTab = activeInspectorTab,
                                             onSelectTab = { tab ->
                                                 if (tab == InspectorTab.OVERLAY && draftSubtitleStyle == null) {
-                                                    draftSubtitleStyle = config.subtitleStyle
+                                                    draftSubtitleStyle = effectiveSubtitleStyle
                                                 }
                                                 activeInspectorTab = tab
                                             },
@@ -3856,13 +4015,13 @@ fun ClipEditorScreen(
                                             onSubtitleStyleChange = { style -> draftSubtitleStyle = style.sanitized() },
                                             onSaveSubtitleStyle = {
                                                 val savedStyle = activeSubtitleStyle.sanitized()
-                                                MonitorHost.store.updateConfig { it.copy(subtitleStyle = savedStyle) }
+                                                updateEditorSubtitleStyle(savedStyle)
                                                 draftSubtitleStyle = null
-                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, "字幕样式已保存到全局配置"))
+                                                feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.tr(latestLanguage, if (isDemo) "示例模式：已应用临时字幕样式" else "字幕样式已保存到全局配置"))
                                             },
                                             onResetSubtitleStyle = {
                                                 val defaultStyle = SubtitleStyleConfig()
-                                                draftSubtitleStyle = if (defaultStyle == config.subtitleStyle.sanitized()) null else defaultStyle
+                                                draftSubtitleStyle = if (defaultStyle == effectiveSubtitleStyle.sanitized()) null else defaultStyle
                                                 feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "已恢复默认字幕样式"))
                                             },
                                             exportOptions = exportOptions,
@@ -3877,7 +4036,7 @@ fun ClipEditorScreen(
                                             showSubtitlesPreview = showSubtitles,
                                             subtitlesStale = projectSubtitlesStale,
                                             danmakuStyle = activeDanmakuStyle,
-                                            danmakuFilter = config.danmakuFilter,
+                                            danmakuFilter = effectiveDanmakuFilter,
                                             onOpenDanmakuSettings = { danmakuPopoverOpen = true },
                                             chatAdjusting = chatAdjusting,
                                             onStartChatAdjust = {
@@ -4023,7 +4182,7 @@ fun ClipEditorScreen(
                                         onMarkIn = { markIn() },
                                         onMarkOut = { markOut() },
                                         onClearMarks = { clearMarks() },
-                                        isPlaying = previewPlaying,
+                                        isPlaying = effectivePlaying,
                                         onExtractRange = { extractRangeFromMarks() },
                                         onDuplicate = { idx -> duplicateSegmentAt(idx) },
                                         onSetMarksToSegment = { idx -> setMarksToSegment(idx) },
@@ -4043,7 +4202,8 @@ fun ClipEditorScreen(
                                         canTrimRight = canTrimRightNow,
                                         modifier = timelineSize
                                             .fillMaxWidth()
-                                            .padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                                            .padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+                                            .guideAnchor(GuideAnchorId.EDITOR_TIMELINE_AREA),
                                     )
                                 }
                             }
@@ -4408,6 +4568,7 @@ internal fun ClipEditorTopBar(
                 ClipAiHighlightsAction(hasVideoSegment, onAiHighlightsClick)
             }
 
+            Box(modifier = Modifier.guideAnchor(GuideAnchorId.EDITOR_TOP_OVERLAY_EXPORT_GROUP)) {
             EditorViewToggleGroup(
                 showGiftHighlights = showGiftHighlights,
                 giftHighlightCount = giftHighlightCount,
@@ -4422,6 +4583,7 @@ internal fun ClipEditorTopBar(
                 subtitleCount = subtitleCount,
                 onToggleSubtitles = onToggleSubtitles,
             )
+            }
 
             if (onToggleShortcutHelp != null) {
                 val helpInteraction = remember { MutableInteractionSource() }
@@ -4447,7 +4609,8 @@ internal fun ClipEditorTopBar(
                                 role = Role.Button,
                                 onClick = onToggleShortcutHelp,
                             )
-                            .testTag("btn_shortcut_help"),
+                            .testTag("btn_shortcut_help")
+                            .guideAnchor(GuideAnchorId.EDITOR_SHORTCUT_HELP_BUTTON),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(

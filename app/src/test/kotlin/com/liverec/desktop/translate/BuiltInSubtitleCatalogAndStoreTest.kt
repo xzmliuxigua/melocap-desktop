@@ -24,12 +24,14 @@ class BuiltInSubtitleCatalogAndStoreTest {
         assertEquals(6, EngineCatalog.API_TRANSLATION_ENGINES.size)
         assertEquals(8, EngineCatalog.OPEN_SOURCE_TRANSLATION_ENGINES.size)
         assertEquals(4, EngineCatalog.CLOUD_ASR_ENGINES.size)
-        assertEquals(8, LocalAsrModelCatalog.PRESETS.size)
+        assertEquals(6, LocalAsrModelCatalog.PRESETS.size)
 
         assertEquals("ALIDASHSCOPE", ModelPresets.canonicalTranslationId("QWEN"))
         assertEquals("OPENAI_CUSTOM", ModelPresets.canonicalTranslationId("OPENAI_COMPAT"))
         assertEquals("HY_MT3", ModelPresets.canonicalTranslationId("hy-mt3"))
         assertEquals("HY_MT3", ModelPresets.canonicalTranslationId("HYMT3"))
+        assertEquals("TRANSLATE_GEMMA", ModelPresets.canonicalTranslationId("translate-gemma"))
+        assertEquals("QWEN_LOCAL", ModelPresets.canonicalTranslationId("qwen3"))
         assertEquals("ZHIPU", ModelPresets.canonicalTranslationId(""))
         assertEquals("NONE", ModelPresets.canonicalTranslationId("none"))
 
@@ -39,8 +41,27 @@ class BuiltInSubtitleCatalogAndStoreTest {
         assertTrue(EngineCatalog.isKeylessTranslation("GOOGLE_FREE"))
         assertTrue(EngineCatalog.isOpenSourceTranslation("HY_MT3"))
         assertTrue(EngineCatalog.isOpenSourceTranslation("hy-mt3"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("TRANSLATE_GEMMA"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("SEED_X"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("QWEN_LOCAL"))
+        assertTrue(EngineCatalog.isOpenSourceTranslation("NLLB_200"))
         assertTrue(EngineCatalog.isKeyOptionalTranslation("HY_MT3"))
         assertTrue(EngineCatalog.isKeyOptionalTranslation("HYMT3"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("TRANSLATE_GEMMA"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("SEED_X"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("QWEN_LOCAL"))
+        assertTrue(EngineCatalog.isKeyOptionalTranslation("NLLB_200"))
+        assertEquals("translategemma:4b", EngineCatalog.defaultModelForTranslation("TRANSLATE_GEMMA"))
+        assertEquals("qwen3:8b", EngineCatalog.defaultModelForTranslation("QWEN_LOCAL"))
+        assertTrue(ModelPresets.forEngine("SAKURA").contains("sakura:7b"))
+        assertEquals(
+            "http://127.0.0.1:11434/v1/chat/completions",
+            SubtitleTranslator.resolveTranslationEndpoint("TRANSLATE_GEMMA", ""),
+        )
+        assertEquals(
+            listOf("你好", "欢迎"),
+            SubtitleTranslator.parseTranslatedLines("<think>\n1. 思考过程\n</think>\n[1] 你好\n[2] 欢迎", 2),
+        )
         assertFalse(ModelPresets.RECOMMENDED_COMPAT_MODELS.contains("hy-mt3:1.8b"))
         assertEquals("hy-mt3:1.8b", EngineCatalog.defaultModelForTranslation("HY_MT3"))
         assertEquals(
@@ -372,7 +393,34 @@ class BuiltInSubtitleCatalogAndStoreTest {
             val frProbe = LocalAsrModelCatalog.probe(rootDir, "fire-red-asr")
             assertTrue("fire-red-asr preset directory must probe ready", frProbe.isReady)
 
-            // 3. Zipformer Transducer with joiner.onnx -> rejected cleanly instead of misclassified as Whisper
+            // 3. Parakeet-TDT-v3 (NeMo Transducer with joiner + bpe.vocab) -> routes to built-in parakeet-tdt-v3
+            val parakeetZip = File(tmpDir, "04_Parakeet_TDT_v3_欧美25语种极速标点_INT8.zip")
+            ZipOutputStream(parakeetZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/encoder.int8.onnx"))
+                zos.write(ByteArray(32) { 1 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/decoder.int8.onnx"))
+                zos.write(ByteArray(16) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/joiner.int8.onnx"))
+                zos.write(ByteArray(16) { 3 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/tokens.txt"))
+                zos.write("<blk> 0\n".toByteArray())
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/bpe.vocab"))
+                zos.write("hello 0\n".toByteArray())
+                zos.closeEntry()
+            }
+            val pkRes = LocalAsrArchiveImporter.importFromArchive(parakeetZip, rootDir, "sensevoice-small")
+            assertTrue("Expected Parakeet success, got $pkRes", pkRes is ModelImportResult.Success)
+            assertEquals("parakeet-tdt-v3", (pkRes as ModelImportResult.Success).modelId)
+            val pkProbe = LocalAsrModelCatalog.probe(rootDir, "parakeet-tdt-v3")
+            assertTrue("parakeet-tdt-v3 preset must probe ready", pkProbe.isReady)
+            assertNotNull(pkProbe.files["joiner_file"])
+            assertNotNull(pkProbe.files["bpe_vocab"])
+
+            // 4. Zipformer Transducer with joiner.onnx -> still rejected cleanly (neither Whisper nor Parakeet)
             val zipformerZip = File(tmpDir, "09_X_ASR_中英双语流式_Zipformer_ONNX.zip")
             ZipOutputStream(zipformerZip.outputStream()).use { zos ->
                 zos.putNextEntry(ZipEntry("encoder.onnx"))
@@ -388,9 +436,201 @@ class BuiltInSubtitleCatalogAndStoreTest {
                 zos.write("a\n".toByteArray())
                 zos.closeEntry()
             }
-            val zfRes = LocalAsrArchiveImporter.importFromArchive(zipformerZip, rootDir, "sensevoice-small")
-            assertTrue("Transducer must fail cleanly, got $zfRes", zfRes is ModelImportResult.Failure)
+            val zfRes = LocalAsrArchiveImporter.importFromArchive(zipformerZip, rootDir, "parakeet-tdt-v3")
+            assertTrue("Zipformer Transducer must fail cleanly even when Parakeet targeted, got $zfRes", zfRes is ModelImportResult.Failure)
             assertTrue((zfRes as ModelImportResult.Failure).reason.contains("joiner.onnx"))
+            assertTrue(zfRes.reason.contains("01～06"))
+
+            // 5. Unlabeled/nested streaming Transducer (no bpe.vocab, no parakeet/nemo/tdt) MUST also be rejected even when Parakeet card is selected
+            val unlabeledZip = File(tmpDir, "09_中英流式.zip")
+            ZipOutputStream(unlabeledZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("09_X_ASR_Zipformer/onnx/encoder-epoch-99-avg-1.onnx"))
+                zos.write(ByteArray(16) { 1 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("09_X_ASR_Zipformer/onnx/decoder-epoch-99-avg-1.onnx"))
+                zos.write(ByteArray(16) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("09_X_ASR_Zipformer/onnx/joiner-epoch-99-avg-1.onnx"))
+                zos.write(ByteArray(16) { 3 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("09_X_ASR_Zipformer/onnx/tokens.txt"))
+                zos.write("a\n".toByteArray())
+                zos.closeEntry()
+            }
+            val unlabeledRes = LocalAsrArchiveImporter.importFromArchive(unlabeledZip, rootDir, "parakeet-tdt-v3")
+            assertTrue("Unlabeled streaming Transducer must be rejected, got $unlabeledRes", unlabeledRes is ModelImportResult.Failure)
+
+            // 6. Nested Parakeet WITHOUT bpe.vocab (ModelScope fenghs layout) still detects via parent path
+            val noBpePkZip = File(tmpDir, "pack.zip")
+            ZipOutputStream(noBpePkZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/onnx/encoder.int8.onnx"))
+                zos.write(ByteArray(16) { 1 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/onnx/decoder.int8.onnx"))
+                zos.write(ByteArray(16) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/onnx/joiner.int8.onnx"))
+                zos.write(ByteArray(16) { 3 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("parakeet-tdt-v3/onnx/tokens.txt"))
+                zos.write("a\n".toByteArray())
+                zos.closeEntry()
+            }
+            val noBpePkRes = LocalAsrArchiveImporter.importFromArchive(noBpePkZip, rootDir, "sensevoice-small")
+            assertTrue("Nested Parakeet without bpe.vocab must succeed, got $noBpePkRes", noBpePkRes is ModelImportResult.Success)
+            assertEquals("parakeet-tdt-v3", (noBpePkRes as ModelImportResult.Success).modelId)
+
+            // 7. Targeting whisper-small and importing Turbo / renamed tiny zip must NOT overwrite whisper-small
+            val smallDir = File(rootDir, "models/asr/whisper-small").apply { mkdirs() }
+            val smallSentinel = File(smallDir, "small-encoder.int8.onnx").apply { writeBytes(ByteArray(24) { 9 }) }
+            File(smallDir, "small-decoder.int8.onnx").writeBytes(ByteArray(16) { 9 })
+            File(smallDir, "small-tokens.txt").writeText("s\n")
+            val renamedTinyZip = File(tmpDir, "model.zip")
+            ZipOutputStream(renamedTinyZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("tiny-encoder.int8.onnx"))
+                zos.write(ByteArray(16) { 1 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("tiny-decoder.int8.onnx"))
+                zos.write(ByteArray(16) { 2 })
+                zos.closeEntry()
+                zos.putNextEntry(ZipEntry("tiny-tokens.txt"))
+                zos.write("t\n".toByteArray())
+                zos.closeEntry()
+            }
+            val tinyImportRes = LocalAsrArchiveImporter.importFromArchive(renamedTinyZip, rootDir, "whisper-small")
+            assertTrue("Expected custom Whisper import, got $tinyImportRes", tinyImportRes is ModelImportResult.Success)
+            assertTrue((tinyImportRes as ModelImportResult.Success).modelId.startsWith("custom-whisper-"))
+            assertTrue("Existing whisper-small weights must stay intact", smallSentinel.isFile && smallSentinel.length() == 24L)
+
+            // 8. Legacy pre-installed whisper-tiny / moonshine-tiny stay discoverable, usable, and deletable
+            val legacyMoonDir = File(rootDir, "models/asr/moonshine-tiny").apply { mkdirs() }
+            File(legacyMoonDir, "preprocess.onnx").writeBytes(ByteArray(8) { 1 })
+            File(legacyMoonDir, "encode.int8.onnx").writeBytes(ByteArray(8) { 2 })
+            File(legacyMoonDir, "uncached_decode.int8.onnx").writeBytes(ByteArray(8) { 3 })
+            File(legacyMoonDir, "cached_decode.int8.onnx").writeBytes(ByteArray(8) { 4 })
+            File(legacyMoonDir, "tokens.txt").writeText("a\n")
+            assertEquals(LocalAsrArch.MOONSHINE, LocalAsrModelCatalog.getPresetById(rootDir, "moonshine-tiny").architecture)
+            assertTrue(LocalAsrModelCatalog.probe(rootDir, "moonshine-tiny").isReady)
+            assertTrue(LocalAsrModelCatalog.getAllPresets(rootDir).any { it.id == "moonshine-tiny" })
+            assertTrue(LocalAsrModelCatalog.deleteModelFiles(rootDir, "moonshine-tiny"))
+            assertFalse(LocalAsrModelCatalog.getAllPresets(rootDir).any { it.id == "moonshine-tiny" })
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `parakeet cli flags non-ascii staging and firered sil filtering work cleanly`() {
+        val tmpDir = Files.createTempDirectory("中文目录_sherpa_stage").toFile()
+        try {
+            val pkDir = File(tmpDir, "模型/parakeet-tdt-v3").apply { mkdirs() }
+            val enc = File(pkDir, "encoder.int8.onnx").apply { writeBytes(ByteArray(16) { 1 }) }
+            val dec = File(pkDir, "decoder.int8.onnx").apply { writeBytes(ByteArray(16) { 2 }) }
+            val join = File(pkDir, "joiner.int8.onnx").apply { writeBytes(ByteArray(16) { 3 }) }
+            val tok = File(pkDir, "tokens.txt").apply { writeText("<blk> 0\n") }
+            val bpe = File(pkDir, "bpe.vocab").apply { writeText("a 0\n") }
+            val wav = File(tmpDir, "音频.wav").apply { writeBytes(ByteArray(64) { 4 }) }
+            val exe = File(tmpDir, "引擎/sherpa-onnx-offline.exe").apply { parentFile.mkdirs(); writeBytes(ByteArray(16) { 5 }) }
+            val files = mapOf(
+                "encoder_file" to enc,
+                "decoder_file" to dec,
+                "joiner_file" to join,
+                "tokens_file" to tok,
+                "bpe_vocab" to bpe,
+            )
+
+            assertTrue(BuiltInSubtitleEngine.needsAsciiPathStaging(pkDir, wav, files))
+            val stageDir = File(tmpDir, "work/s")
+            val staged = BuiltInSubtitleEngine.stageFilesForAsciiCli(
+                stageDir = stageDir,
+                modelEntry = pkDir,
+                wavFile = wav,
+                architecture = LocalAsrArch.NEMO_TRANSDUCER,
+                archFiles = files,
+            )
+            val cmd = BuiltInSubtitleEngine.buildLocalCliCommand(
+                runtimeExe = exe,
+                modelEntry = staged.modelEntry,
+                wavFile = staged.wavFile,
+                outPrefix = File(tmpDir, "out"),
+                language = "auto",
+                architecture = LocalAsrArch.NEMO_TRANSDUCER,
+                archFiles = staged.archFiles,
+                relativeToDir = stageDir,
+            )
+            assertTrue(cmd.contains("--model-type=nemo_transducer"))
+            assertTrue(cmd.contains("--modeling-unit=bpe"))
+            assertTrue(cmd.any { it == "--encoder=m_encoder_file.onnx" })
+            assertTrue(cmd.any { it == "--decoder=m_decoder_file.onnx" })
+            assertTrue(cmd.any { it == "--joiner=m_joiner_file.onnx" })
+            assertTrue(cmd.any { it == "--tokens=m_tokens_file.txt" })
+            assertTrue(cmd.any { it == "--bpe-vocab=m_bpe_vocab.vocab" })
+            assertEquals("audio.wav", cmd.last())
+            // Every CLI argument after executable path must be strictly ASCII!
+            assertTrue(
+                "All arguments after exe must be pure ASCII, got $cmd",
+                cmd.drop(1).all { arg -> arg.all { it.code <= 0x7F } },
+            )
+
+            // FireRedASR2 <sil> silence output and "null" must not produce fake subtitle cues, and inline <sil> normalizes spaces
+            val silOut = """{"lang": "", "text": "<sil>", "tokens":["<sil>"]}"""
+            assertTrue(BuiltInSubtitleEngine.parseLocalAsrOutput(null, silOut).isEmpty())
+            assertTrue(BuiltInSubtitleEngine.parseLocalAsrOutput(null, """{"text": "null"}""").isEmpty())
+            val speechOut = """{"lang": "", "text": "<sil> 你好 <sil> 世界 <sil>"}"""
+            val cues = BuiltInSubtitleEngine.parseLocalAsrOutput(null, speechOut)
+            assertEquals(1, cues.size)
+            assertEquals("你好 世界", cues[0].source)
+
+            // Whisper-cli.exe and Qwen3-ASR tokenizer dir also stage cleanly to pure ASCII relative args
+            val ggmlModel = File(tmpDir, "模型/ggml-small.bin").apply { parentFile.mkdirs(); writeBytes(ByteArray(32) { 6 }) }
+            val whisperStage = File(tmpDir, "work/s_whisper")
+            val stagedWhisper = BuiltInSubtitleEngine.stageFilesForAsciiCli(
+                stageDir = whisperStage,
+                modelEntry = ggmlModel,
+                wavFile = wav,
+                architecture = LocalAsrArch.WHISPER,
+                archFiles = mapOf("whisper_ggml" to ggmlModel),
+            )
+            val whisperCmd = BuiltInSubtitleEngine.buildLocalCliCommand(
+                runtimeExe = File(tmpDir, "引擎/whisper-cli.exe"),
+                modelEntry = stagedWhisper.modelEntry,
+                wavFile = stagedWhisper.wavFile,
+                outPrefix = File(whisperStage, "transcript"),
+                language = "auto",
+                architecture = LocalAsrArch.WHISPER,
+                archFiles = stagedWhisper.archFiles,
+                relativeToDir = whisperStage,
+            )
+            assertTrue(whisperCmd.drop(1).all { arg -> arg.all { it.code <= 0x7F } })
+            assertTrue(whisperCmd.contains("transcript"))
+
+            val qwenDir = File(tmpDir, "模型/qwen3-asr").apply { mkdirs() }
+            val qConv = File(qwenDir, "conv_frontend.onnx").apply { writeBytes(ByteArray(8) { 1 }) }
+            val qEnc = File(qwenDir, "encoder.int8.onnx").apply { writeBytes(ByteArray(8) { 2 }) }
+            val qDec = File(qwenDir, "decoder.int8.onnx").apply { writeBytes(ByteArray(8) { 3 }) }
+            val qTokDir = File(qwenDir, "tokenizer").apply { mkdirs() }
+            File(qTokDir, "vocab.json").writeText("{}")
+            val qStage = File(tmpDir, "work/s_qwen")
+            val stagedQwen = BuiltInSubtitleEngine.stageFilesForAsciiCli(
+                stageDir = qStage,
+                modelEntry = qwenDir,
+                wavFile = wav,
+                architecture = LocalAsrArch.QWEN3_ASR,
+                archFiles = mapOf("conv_frontend" to qConv, "encoder" to qEnc, "decoder" to qDec, "tokenizer" to qTokDir),
+            )
+            assertTrue(File(qStage, "m_tokenizer/vocab.json").isFile)
+            val qCmd = BuiltInSubtitleEngine.buildLocalCliCommand(
+                runtimeExe = exe,
+                modelEntry = stagedQwen.modelEntry,
+                wavFile = stagedQwen.wavFile,
+                outPrefix = File(qStage, "transcript"),
+                language = "zh",
+                architecture = LocalAsrArch.QWEN3_ASR,
+                archFiles = stagedQwen.archFiles,
+                relativeToDir = qStage,
+            )
+            assertTrue(qCmd.drop(1).all { arg -> arg.all { it.code <= 0x7F } })
+            assertTrue(qCmd.contains("--qwen3-asr-tokenizer=m_tokenizer"))
         } finally {
             tmpDir.deleteRecursively()
         }

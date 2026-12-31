@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui.player
 
 import com.liverec.desktop.player.PlaybackMarkerTarget
+import com.liverec.desktop.ui.guide.GuideDemoPlayerSession
 import java.io.File
 
 /**
@@ -30,6 +31,8 @@ data class PlaybackRequest(
     val sourceAlreadyBurned: Boolean = false,
     /** 是否允许在播放器及快速切片弹窗中展示字幕识别/导入与样式调节入口；导出作品成片设为 false。 */
     val allowSubtitleTools: Boolean = true,
+    /** 非空时启用纯内存示例播放演示（零磁盘/配置副作用，不依赖 FFmpeg）。 */
+    val demoSession: GuideDemoPlayerSession? = null,
 ) {
     fun atPosition(positionMillis: Long): PlaybackRequest =
         copy(startAtMillis = positionMillis.coerceAtLeast(0L), initialMarker = null)

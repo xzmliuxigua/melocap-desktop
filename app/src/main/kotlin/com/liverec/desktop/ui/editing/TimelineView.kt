@@ -126,6 +126,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import androidx.compose.ui.zIndex
 import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
@@ -820,6 +822,13 @@ fun TimelineView(
                                         onRegisterEdgeReeval = { activeEdgeReeval.value = it },
                                     )
 
+                                    val showAnyTimelineStrip = (showDensityStrip && totalMs > 0L && mediaWidthPx > 0f) || showGiftStrip
+                                    if (showAnyTimelineStrip) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .guideAnchor(GuideAnchorId.EDITOR_TIMELINE_DENSITY_GIFTS),
+                                        ) {
                                     if (showDensityStrip && totalMs > 0L && mediaWidthPx > 0f) {
                                         val maxBufferW = minOf(
                                             mediaWidthPx,
@@ -921,6 +930,8 @@ fun TimelineView(
                                             modifier = Modifier.fillMaxWidth().testTag("timeline_gift_strip"),
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
+                                    }
+                                        }
                                     }
 
                                     Box(modifier = Modifier.fillMaxWidth().height(76.dp)) {
