@@ -334,7 +334,7 @@ try {
             $env:JAVA_HOME = $JavaHome
             $env:JAVA_TOOL_OPTIONS = ""
             Write-Host "正在构建 MeloCap UberJar……"
-            & .\gradlew.bat :app:packageUberJarForCurrentOS --console=plain
+            & .\gradlew.bat :app:packageUberJarForCurrentOS :daemon-headless:daemonFatJar :daemon-headless:buildDaemonRuntime --console=plain
             if ($LASTEXITCODE -ne 0) {
                 throw ("Gradle 构建失败（退出码：{0}）。" -f $LASTEXITCODE)
             }
@@ -455,6 +455,14 @@ try {
                 }
             }
             $SherpaOnnxSha256 = (Get-FileHash -LiteralPath (Join-Path $StageSherpaDir "sherpa-onnx-offline.exe") -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+        $DaemonJarSrc = Join-Path $ProjectRoot "daemon-headless\build\dist\melocap-daemon.jar"
+        $DaemonRtSrc = Join-Path $ProjectRoot "daemon-headless\build\daemon-runtime"
+        if ((Test-Path -LiteralPath $DaemonJarSrc -PathType Leaf) -and (Test-Path -LiteralPath $DaemonRtSrc -PathType Container)) {
+            $StageDaemonDir = Join-Path $StageDir "daemon"
+            [void][System.IO.Directory]::CreateDirectory($StageDaemonDir)
+            Copy-Item -LiteralPath $DaemonJarSrc -Destination (Join-Path $StageDaemonDir "melocap-daemon.jar") -Force
+            Copy-Item -LiteralPath $DaemonRtSrc -Destination (Join-Path $StageDaemonDir "runtime") -Recurse -Force
         }
         $StageJar = Join-Path $StageDir "app\$JarName"
         Assert-RequiredFile -Path $StageJar -Label "待打包的 UberJar"

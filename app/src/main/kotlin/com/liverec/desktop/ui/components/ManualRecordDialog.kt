@@ -1,4 +1,6 @@
 package com.liverec.desktop.ui.components
+import com.liverec.desktop.platform.localizedName
+import com.liverec.desktop.platform.localizedRoomPlaceholder
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border

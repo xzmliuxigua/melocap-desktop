@@ -17,4 +17,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LiveRecDesktop"
-include(":app")
+include(":core-headless", ":daemon-headless", ":app")

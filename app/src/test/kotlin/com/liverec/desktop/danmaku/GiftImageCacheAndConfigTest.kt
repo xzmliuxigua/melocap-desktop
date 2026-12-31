@@ -261,8 +261,9 @@ class GiftImageCacheAndConfigTest {
         assertTrue(root.getJSONObject("config").getBoolean("recordDanmakuGift"))
         assertEquals(0, root.getJSONObject("config").getInt("minGiftPriceRmb"))
         val parsed = ConfigTransfer.parse(exported)!!
-        assertTrue(parsed.config!!.recordDanmakuGift)
-        assertEquals(0, parsed.config.minGiftPriceRmb)
+        val parsedCfg = checkNotNull(parsed.config)
+        assertTrue(parsedCfg.recordDanmakuGift)
+        assertEquals(0, parsedCfg.minGiftPriceRmb)
         val merged = ConfigTransfer.applyImportedConfig(
             local = MonitorConfig(recordDanmakuGift = false, minGiftPriceRmb = 50),
             imported = parsed,

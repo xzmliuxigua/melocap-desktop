@@ -97,6 +97,8 @@ private data class TraySnapshot(
     val hotkeyStatus: HotkeyStatus,
     val isMonitoring: Boolean,
     val ui: TrayUiFlags,
+    val detachableCount: Int,
+    val headlessEligibleCount: Int,
 )
 private var lockFileChannel: RandomAccessFile? = null
 private var instanceLock: FileLock? = null
@@ -104,6 +106,7 @@ private var ipcServerSocket: java.net.ServerSocket? = null
 @Volatile
 private var onWakeRequested: (() -> Unit)? = null
 private val shutdownExecuted = java.util.concurrent.atomic.AtomicBoolean(false)
+private val detachExitRequested = java.util.concurrent.atomic.AtomicBoolean(false)
 
 private fun logWindowSkikoRenderInfo(root: java.awt.Container): Boolean {
     fun findSkiaLayer(c: java.awt.Container): org.jetbrains.skiko.SkiaLayer? {
@@ -162,11 +165,31 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
         .onFailure { AppLog.w(TAG, "关闭全局快捷键失败：${it.message}", it) }
     runCatching {
         kotlinx.coroutines.runBlocking {
-            // 先阻止新任务，再停止调度；停录与转封装回调也不再派发后续自动任务。
+            // 先阻止新任务：若为「退出界面转后台挂机」，必须先置位 detachShuttingDown，阻止 MonitorHost.shutdown() 误杀已移交会话！
             ReplayController.beginShutdown()
-            RecordingController.beginShutdown()
+            val detachRequested = detachExitRequested.get()
+            val hasActiveDetached = if (detachRequested) {
+                RecordingController.beginDetachShutdown()
+            } else {
+                RecordingController.beginShutdown()
+                false
+            }
             com.liverec.desktop.upload.BilibiliUploadController.beginShutdown()
             MonitorHost.shutdown()
+            val handedOffMonitor = if (detachRequested) {
+                runCatching {
+                    val cfg = MonitorHost.currentConfigOrNull()
+                    val list = runCatching { MonitorHost.streamers.value }.getOrDefault(emptyList())
+                    if (cfg != null) {
+                        RecordingController.handoffHeadlessMonitorIfEligible(list, cfg)
+                    } else {
+                        false
+                    }
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+            val detachMode = detachRequested && (hasActiveDetached || handedOffMonitor)
 
             // 并行等待录制段尾落盘与回放缓冲收尾。
             val replayShutdown = launch(Dispatchers.IO) {
@@ -184,7 +207,13 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
                     }
                 }.onFailure { AppLog.w(TAG, "收尾即时回放失败：${it.message}", it) }
             }
-            RecordingController.stopAllAndJoin(4_500L)
+            if (detachMode) {
+                com.liverec.desktop.recorder.DaemonRuntime.requestDetachOnExit(true)
+                RecordingController.stopNonDetachableAndJoin(4_500L)
+                RecordingController.joinActiveJobs(4_500L)
+            } else {
+                RecordingController.stopAllAndJoin(4_500L)
+            }
             replayShutdown.join()
 
             // 取消进行中的转码、投稿、剪辑导出与快速挑段任务。
@@ -209,6 +238,7 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
     runCatching { com.liverec.desktop.multiview.MultiViewController.shutdownAndAwait(2_000L) }
         .onFailure { AppLog.w(TAG, "等待监控室解码进程清理超时或失败：${it.message}", it) }
     runCatching { com.liverec.desktop.recorder.LiveFlvRelayHub.shutdown() }
+    runCatching { com.liverec.desktop.recorder.DaemonRuntime.shutdownIfNotDetached() }
     runCatching { com.liverec.desktop.danmaku.LiveDanmakuHub.shutdown() }
     runCatching { com.liverec.desktop.player.PlaybackController.awaitPendingCleanups(2_000L) }
         .onFailure { AppLog.w(TAG, "等待播放器子进程清理超时或失败：${it.message}", it) }
@@ -338,7 +368,16 @@ fun main(args: Array<String>) {
     Credentials.init()
     com.liverec.desktop.translate.SubtitleKeys.init()
     com.liverec.desktop.translate.SubtitleGlossary.init()
-    MonitorHost.init(startPaused = compareUi || ShowcaseWorkspace.enabled)
+    // 重开恢复顺序铁律：先探测 daemon.json 并恢复活跃录制会话 + 解除后台盯开播/清 Cookie，再初始化 MonitorHost！
+    val daemonRestore = if (!compareUi && !ShowcaseWorkspace.enabled) {
+        RecordingController.restoreFromDaemonOnStartup()
+    } else {
+        RecordingController.DaemonRestoreResult()
+    }
+    MonitorHost.init(
+        startPaused = compareUi || ShowcaseWorkspace.enabled,
+        skipLegacyMigration = daemonRestore.queryFailed || daemonRestore.restoredCount > 0,
+    )
     if (compareUi) AppLog.i(TAG, "新版对比使用本机配置，本次启动暂停自动监控")
     if (ShowcaseWorkspace.prepareIfEnabled()) {
         MonitorHost.store.updateConfig {
@@ -359,8 +398,15 @@ fun main(args: Array<String>) {
     com.liverec.desktop.translate.SubtitleKeys.migrateFromLegacyConfig(MonitorHost.config.value)
     com.liverec.desktop.translate.SubtitleGlossary.migrateLegacyPromptIfEmpty(MonitorHost.config.value.subtitleModel.glossaryPrompt)
 
-    // 3. 扫描并自动救回崩溃残留分段 + 清理剪辑临时残骸
-    val recovered = RecordingStorage.recoverOrphans()
+    // 3. 扫描并自动救回崩溃残留分段（若后台查询失败则跳过以免误伤在录文件）+ 清理剪辑临时残骸
+    val recovered = if (daemonRestore.queryFailed) {
+        AppLog.w(TAG, "跳过启动孤儿分段恢复：轻后台会话查询未成功")
+        0
+    } else {
+        RecordingStorage.recoverOrphans(
+            excludedSessionDirs = if (daemonRestore.restoredCount > 0) RecordingController.activeSessionPaths() else emptySet(),
+        )
+    }
     if (recovered > 0) {
         AppLog.i(TAG, "启动自检：已恢复 $recovered 个上次异常崩溃残留的分段文件")
     }
@@ -497,6 +543,19 @@ fun main(args: Array<String>) {
             }
         })
         val requestExit = remember { { latestRequestExit() } }
+        val latestRequestDetachExit by rememberUpdatedState<() -> Unit>({
+            if (!isExiting) {
+                detachExitRequested.set(true)
+                isExiting = true
+                isOpen = false
+                awtTray.remove()
+                kotlin.concurrent.thread(isDaemon = true, name = "LiveRec-DetachExit") {
+                    finishBackendShutdown(hotkeyManager)
+                    exitApplication()
+                }
+            }
+        })
+        val requestDetachExit = remember { { latestRequestDetachExit() } }
         var pendingUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
         // 注册多进程单实例唤醒回调：当用户再次双击快捷方式或 bat 时，立即唤醒窗口至最前
@@ -628,13 +687,29 @@ fun main(args: Array<String>) {
                 )
             }.distinctUntilChanged()
 
+            val headlessEligibleFlow = combine(
+                MonitorHost.streamers,
+                MonitorHost.config,
+            ) { list, cfg ->
+                if (!compareUi && !ShowcaseWorkspace.enabled &&
+                    cfg.recordingBackendMode != com.liverec.desktop.data.MonitorConfig.RECORDING_BACKEND_IN_PROCESS
+                ) {
+                    RecordingController.countEligibleHeadlessMonitorRooms(list, cfg.monitoringEnabled)
+                } else {
+                    0
+                }
+            }.distinctUntilChanged()
+
             combine(
-                activeRecordingsFlow,
+                combine(
+                    activeRecordingsFlow,
+                    combine(RecordingController.detachableRecordingCount, headlessEligibleFlow) { d, h -> d to h },
+                ) { recs, (det, h) -> Triple(recs, det, h) },
                 replaySummaryFlow,
                 monitorCountsFlow,
                 combine(hotkeyManager.status, MonitorHost.running) { hk, running -> hk to running }.distinctUntilChanged(),
                 uiFlagsFlow,
-            ) { activeRecs, replay, counts, (hotkeyStatus, isMonitoring), ui ->
+            ) { (activeRecs, detachableCount, headlessEligibleCount), replay, counts, (hotkeyStatus, isMonitoring), ui ->
                 TraySnapshot(
                     activeRecordings = activeRecs,
                     replay = replay,
@@ -642,6 +717,8 @@ fun main(args: Array<String>) {
                     hotkeyStatus = hotkeyStatus,
                     isMonitoring = isMonitoring,
                     ui = ui,
+                    detachableCount = detachableCount,
+                    headlessEligibleCount = headlessEligibleCount,
                 )
             }.distinctUntilChanged().collect { snapshot ->
                 if (isExiting || shutdownExecuted.get()) return@collect
@@ -828,6 +905,25 @@ fun main(args: Array<String>) {
                             ),
                         )
                         add(TrayMenuEntry.Separator)
+                        if (snapshot.detachableCount > 0 || snapshot.headlessEligibleCount > 0) {
+                            val detachBadge = when {
+                                snapshot.detachableCount > 0 && snapshot.headlessEligibleCount > 0 ->
+                                    I18nCatalog.format(lang, "保活 {0} · 盯 {1}", snapshot.detachableCount, snapshot.headlessEligibleCount)
+                                snapshot.detachableCount > 0 ->
+                                    I18nCatalog.format(lang, "保活 {0} 路", snapshot.detachableCount)
+                                else ->
+                                    I18nCatalog.format(lang, "盯 {0} 人", snapshot.headlessEligibleCount)
+                            }
+                            add(
+                                TrayMenuEntry.Action(
+                                    label = I18nCatalog.tr(lang, "退出界面（后台挂机）"),
+                                    icon = TrayMenuIcon.WINDOW,
+                                    badgeText = detachBadge,
+                                    badgeTone = TrayBadgeTone.LIVE,
+                                    onClick = requestDetachExit,
+                                ),
+                            )
+                        }
                         add(
                             TrayMenuEntry.Action(
                                 label = I18nCatalog.tr(lang, "退出程序"),

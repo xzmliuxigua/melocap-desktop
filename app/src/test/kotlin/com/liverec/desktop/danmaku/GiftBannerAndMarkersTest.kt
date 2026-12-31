@@ -1,4 +1,5 @@
 package com.liverec.desktop.danmaku
+import com.liverec.desktop.danmaku.tierColorsFor
 
 import androidx.compose.ui.graphics.toArgb
 import com.liverec.desktop.platform.PlatformId

@@ -1,4 +1,10 @@
 package com.liverec.desktop.ui
+import com.liverec.desktop.platform.localizedName
+import com.liverec.desktop.platform.localizedShortBadge
+import com.liverec.desktop.platform.localizedRoomPlaceholder
+import com.liverec.desktop.data.localizedTitle
+import com.liverec.desktop.data.localizedCompactTitle
+import com.liverec.desktop.data.localizedDescription
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box

@@ -135,11 +135,17 @@ object RecordingController {
     )
 
     private val jobs = mutableMapOf<String, Job>()
-    private val recorders = mutableMapOf<String, FlvRecorder>()
+    private val recorders = mutableMapOf<String, RecordingBackend>()
     private val segmentBindings = mutableMapOf<String, ActiveSegmentBinding>()
+
+    private val _detachableRecordingCount = MutableStateFlow(0)
+    val detachableRecordingCount: StateFlow<Int> = _detachableRecordingCount.asStateFlow()
 
     @Volatile
     private var shuttingDown = false
+
+    @Volatile
+    private var detachShuttingDown = false
 
     private var segmentMinutesProvider: () -> Int = { MonitorConfig.DEFAULT_SEGMENT_MINUTES }
     private var latestPerRoomSegmentMinutesProvider: ((streamerId: String?, key: String) -> Int?)? = null
@@ -148,6 +154,10 @@ object RecordingController {
     private var minGiftPriceRmbProvider: () -> Int = { 1 }
     private var recordDanmakuSuperChatProvider: () -> Boolean = { true }
     private var filterDuplicateDanmakuProvider: () -> Boolean = { true }
+    private var recordingBackendModeProvider: () -> String = {
+        com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.recordingBackendMode
+            ?: MonitorConfig.RECORDING_BACKEND_AUTO
+    }
     private var ffmpegPathProvider: () -> String = {
         com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
     }
@@ -382,10 +392,13 @@ object RecordingController {
         job.invokeOnCompletion {
             val finishedDir = synchronized(lock) {
                 if (jobs[key] !== job) return@invokeOnCompletion
+                val backend = recorders.remove(key)
+                segmentBindings.remove(key)
+                updateDetachableCountLocked()
                 val dir = session(key)?.takeIf { it.recordingId == recordingId }?.sessionDir
                 jobs.remove(key)
                 _sessions.update { current -> current.filterNot { it.recordingId == recordingId } }
-                dir
+                if ((backend as? DaemonRecordingBackend)?.isDetached == true) null else dir
             }
             if (finishedDir != null && !shuttingDown) {
                 runCatching { onSessionFinished?.invoke(finishedDir, overrides) }
@@ -400,11 +413,250 @@ object RecordingController {
 
     /** 标记应用进入退出阶段，阻止停录收尾时触发新的自动转码与新录制。 */
     fun beginShutdown() {
-        synchronized(lock) { shuttingDown = true }
+        synchronized(lock) {
+            shuttingDown = true
+            detachShuttingDown = false
+        }
+    }
+
+    /**
+     * 托盘「退出界面（后台挂机）」前置步骤（防误杀竞态）：
+     * 必须**先**置位 `detachShuttingDown = true`，阻止随后的 `MonitorHost.shutdown()` 给已移交会话发 `stop`！
+     */
+    fun beginDetachShutdown(): Boolean {
+        val (detachable, conn) = synchronized(lock) {
+            shuttingDown = true
+            detachShuttingDown = true
+            recorders.values.filter { it.supportsDetach } to DaemonRuntime.currentConnection()
+        }
+        if (detachable.isEmpty()) return false
+        val detachedAllOk = if (conn != null) {
+            runCatching { DaemonRuntime.detachAll(conn) > 0 }.getOrDefault(false)
+        } else {
+            false
+        }
+        detachable.forEach { backend ->
+            if (detachedAllOk && backend is DaemonRecordingBackend) {
+                backend.markDetachedLocalOnly()
+            } else {
+                backend.markDetached()
+            }
+        }
+        synchronized(lock) { updateDetachableCountLocked() }
+        return true
+    }
+
+    /** 挂机退出时若仍有未支持挂机的进程内/回退录制，仍须优雅停录落盘，防止强退丢数据。 */
+    suspend fun stopNonDetachableAndJoin(timeoutMillis: Long = 4_500L) {
+        val nonDetachable = synchronized(lock) {
+            jobs.mapNotNull { (key, job) ->
+                val backend = recorders[key]
+                if (backend == null || !backend.supportsDetach) Triple(key, job, backend) else null
+            }
+        }
+        if (nonDetachable.isEmpty()) return
+        for ((key, job, backend) in nonDetachable) {
+            AppLog.i(TAG, "挂机退出前优雅收尾非挂机会话：$key")
+            synchronized(lock) { session(key)?.let { sealLiveMarkers(it.key, it.recordingId) } }
+            if (backend == null) job.cancel() else backend.stop()
+        }
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
+            nonDetachable.forEach { (_, job, _) -> job.join() }
+        }
+    }
+
+    /** 挂机退出时仅等待本地镜像协程收尾，绝不向后台发 stop。 */
+    suspend fun joinActiveJobs(timeoutMillis: Long = 4_500L) {
+        val activeJobs = synchronized(lock) { jobs.values.toList() }
+        if (activeJobs.isEmpty()) return
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
+            activeJobs.forEach { it.join() }
+        }
+    }
+
+    data class DaemonRestoreResult(
+        val restoredCount: Int = 0,
+        val queryFailed: Boolean = false,
+        val disarmedMonitor: Boolean = false,
+    )
+
+    /**
+     * 启动时**必须**在 `MonitorHost.init()` 之前调用：
+     * 1. 探测 `~/.liverec/daemon.json` 并区分「查到 0 个会话」与「查询失败」；
+     * 2. 先恢复运行中的后台会话镜像并加入 `activeSessionPaths()` 保护，避免 `MonitorHost` 重复开录或误回收孤儿文件；
+     * 3. 随后解除后台盯开播并清空后台残留敏感 Cookie。
+     */
+    fun restoreFromDaemonOnStartup(): DaemonRestoreResult {
+        val probe = DaemonRuntime.probeExistingDaemon()
+        return when (probe) {
+            DaemonProbeResult.NotRunning -> DaemonRestoreResult()
+            is DaemonProbeResult.QueryFailed -> {
+                AppLog.w(TAG, "探测已有轻后台会话失败（跳过孤儿文件恢复以免误删）：${probe.reason}")
+                DaemonRestoreResult(restoredCount = 0, queryFailed = true)
+            }
+            is DaemonProbeResult.Attached -> {
+                var restored = 0
+                for (summary in probe.sessions) {
+                    if (!summary.running) continue
+                    val platform = summary.platform?.let(PlatformId::fromKey) ?: continue
+                    val roomId = summary.roomId?.takeIf { it.isNotBlank() } ?: continue
+                    val key = "${platform.key}:$roomId"
+                    val dir = summary.sessionDir.takeIf { it.isNotBlank() }?.let(::File)
+                    val recordingId = summary.sessionId.ifBlank { UUID.randomUUID().toString() }
+                    val backend = DaemonRecordingBackend.forAttachedSession(probe.connection, summary)
+                    val sessionObj = RecordingSession(
+                        key = key,
+                        platform = platform,
+                        roomInput = roomId,
+                        roomId = roomId,
+                        streamerId = summary.streamerId,
+                        displayName = summary.displayName ?: roomId,
+                        automatic = summary.automatic,
+                        phase = Phase.RECORDING,
+                        sessionDir = dir,
+                        title = summary.roomTitle,
+                        anchorName = summary.anchorName,
+                        qualityLabel = summary.qualityLabel,
+                        startedAtMillis = summary.startedAtMillis,
+                        recordingId = recordingId,
+                        splitPending = summary.splitPending,
+                    )
+                    val job = synchronized(lock) {
+                        if (jobs.containsKey(key)) return@synchronized null
+                        recorders[key] = backend
+                        segmentBindings[key] = ActiveSegmentBinding(summary.streamerId, SEGMENT_INHERIT)
+                        _sessions.update { it.filterNot { s -> s.key == key } + sessionObj }
+                        updateDetachableCountLocked()
+                        scope.launch {
+                            attachDaemonMirrorLoop(key, recordingId, backend, dir, RoomOverrides())
+                        }.also { jobs[key] = it }
+                    }
+                    if (job != null) {
+                        job.invokeOnCompletion {
+                            val finishedDir = synchronized(lock) {
+                                if (jobs[key] !== job) return@invokeOnCompletion
+                                jobs.remove(key)
+                                recorders.remove(key)
+                                segmentBindings.remove(key)
+                                updateDetachableCountLocked()
+                                _sessions.update { it.filterNot { s -> s.recordingId == recordingId } }
+                                if (backend.isDetached) null else dir
+                            }
+                            if (finishedDir != null && !shuttingDown) {
+                                RecordingStorage.notifyChanged()
+                            }
+                        }
+                        restored++
+                    }
+                }
+                val disarmed = DaemonRuntime.disarmMonitor(probe.connection)
+                if (!disarmed) {
+                    AppLog.w(TAG, "重连轻后台成功，但解除后台盯开播/清理敏感 Cookie 未成功（稍后需留意后台状态）")
+                } else if (restored > 0) {
+                    AppLog.i(TAG, "已自动重新附着 $restored 路后台挂机录制会话，并解除后台盯开播与清理敏感 Cookie")
+                } else {
+                    AppLog.i(TAG, "已连接空闲轻后台，确认当前 0 路运行中会话，已解除后台盯开播与清理敏感 Cookie")
+                }
+                DaemonRestoreResult(restoredCount = restored, queryFailed = false, disarmedMonitor = disarmed)
+            }
+        }
+    }
+
+    fun countEligibleHeadlessMonitorRooms(streamers: List<Streamer>, monitoringEnabled: Boolean): Int {
+        if (!monitoringEnabled) return 0
+        if (recordingBackendModeProvider() == MonitorConfig.RECORDING_BACKEND_IN_PROCESS) return 0
+        if (!DaemonRuntime.hasAvailableRuntime()) return 0
+        return streamers.count { it.enabled && it.liveMode == com.liverec.desktop.data.LiveTriggerMode.FULL_RECORD }
+    }
+
+    /**
+     * 托盘挂机退出前同步关注名单、分段/弹幕样式配置与必要平台 Cookie 给轻后台盯开播引擎。
+     */
+    fun handoffHeadlessMonitorIfEligible(streamers: List<Streamer>, config: MonitorConfig): Boolean {
+        if (config.recordingBackendMode == MonitorConfig.RECORDING_BACKEND_IN_PROCESS) return false
+        if (!config.monitoringEnabled) return false
+        val eligible = streamers.filter { it.enabled && it.liveMode == com.liverec.desktop.data.LiveTriggerMode.FULL_RECORD }
+        if (eligible.isEmpty()) return false
+        val conn = DaemonRuntime.ensureStarted(
+            recordingRoot = RecordingStorage.root(),
+            ffmpegPath = ffmpegPathProvider(),
+        ) ?: return false
+
+        val platformsNeeded = eligible.mapTo(linkedSetOf()) { it.platform }
+        val cookiesJson = org.json.JSONObject()
+        for (p in platformsNeeded) {
+            val c = com.liverec.desktop.data.Credentials.cookieFor(p)
+            if (!c.isNullOrBlank()) cookiesJson.put(p.key, c)
+        }
+        val wireGlobalSeg = if (config.segmentMinutes == com.liverec.desktop.data.SEGMENT_NEVER || config.segmentMinutes <= 0) {
+            0
+        } else {
+            config.segmentMinutes
+        }
+        val streamersArr = org.json.JSONArray()
+        for (s in eligible) {
+            val wireRoomSeg = when {
+                s.segmentMinutes == SEGMENT_INHERIT -> -1
+                s.segmentMinutes == com.liverec.desktop.data.SEGMENT_NEVER || s.segmentMinutes <= 0 -> 0
+                else -> s.segmentMinutes
+            }
+            streamersArr.put(
+                org.json.JSONObject()
+                    .put("id", s.id)
+                    .put("platform", s.platform.key)
+                    .put("roomInput", s.roomInput)
+                    .put("roomId", s.roomId)
+                    .put("displayName", s.displayName)
+                    .put("enabled", s.enabled)
+                    .put("quality", s.quality)
+                    .put("segmentMinutes", wireRoomSeg)
+                    .put("recordDanmaku", s.recordDanmaku)
+                    .put("recordDanmakuGift", s.recordDanmakuGift)
+                    .put("recordDanmakuSuperChat", s.recordDanmakuSuperChat)
+                    .put("autoRecord", s.autoRecord)
+                    .put("liveMode", s.liveMode.id),
+            )
+        }
+        val payload = org.json.JSONObject()
+            .put("monitoringEnabled", true)
+            .put("pollIntervalSeconds", config.pollIntervalSeconds)
+            .put("maxConcurrentRecordings", config.maxConcurrentRecordings)
+            .put("segmentMinutes", wireGlobalSeg)
+            .put("recordDanmaku", config.recordDanmaku)
+            .put("recordDanmakuGift", config.recordDanmakuGift)
+            .put("minGiftPriceRmb", config.minGiftPriceRmb)
+            .put("recordDanmakuSuperChat", config.recordDanmakuSuperChat)
+            .put("filterDuplicateDanmaku", config.filterDuplicateDanmaku)
+            .put("preventSleepWhileRecording", config.preventSleepWhileRecording)
+            .put("recordingRootPath", RecordingStorage.root().absolutePath)
+            .put("sessionDirNameTemplate", config.sessionDirNameTemplate)
+            .put("ffmpegPath", ffmpegPathProvider())
+            .put("danmakuStyle", DaemonRecordingBackend.encodeDanmakuStyle(config.danmakuStyle))
+            .put("danmakuFilter", org.json.JSONObject().also { com.liverec.desktop.data.ConfigCodec.encodeDanmakuFilter(it, config.danmakuFilter) }.optJSONObject("danmakuFilter") ?: org.json.JSONObject())
+            .put("cookies", cookiesJson)
+            .put("streamers", streamersArr)
+        val ok = DaemonRuntime.putMonitorConfig(conn, payload)
+        if (ok) {
+            AppLog.i(TAG, "已同步 ${eligible.size} 位关注主播至轻后台盯开播（退出界面后继续值守）")
+        } else {
+            AppLog.w(TAG, "同步关注名单至轻后台盯开播失败")
+        }
+        return ok
+    }
+
+    private fun updateDetachableCountLocked() {
+        _detachableRecordingCount.value = recorders.values.count { it.supportsDetach }
     }
 
     internal fun resetShutdownForTest() {
-        shuttingDown = false
+        synchronized(lock) {
+            shuttingDown = false
+            detachShuttingDown = false
+        }
+    }
+
+    internal fun setRecordingBackendModeProviderForTest(provider: () -> String) {
+        recordingBackendModeProvider = provider
     }
 
     internal fun upsertSessionForTest(session: RecordingSession) {
@@ -431,8 +683,9 @@ object RecordingController {
     }
 
     internal fun attachRecorderForTest(key: String, recorder: FlvRecorder) = synchronized(lock) {
-        recorders[key] = recorder
+        recorders[key] = InProcessRecordingBackend(recorder)
         segmentBindings[key] = ActiveSegmentBinding(streamerId = session(key)?.streamerId, initialPerRoomSegmentMinutes = SEGMENT_INHERIT)
+        updateDetachableCountLocked()
     }
 
     internal fun attachRecorderForTest(
@@ -441,14 +694,24 @@ object RecordingController {
         streamerId: String?,
         initialPerRoomSegmentMinutes: Int,
     ) = synchronized(lock) {
-        recorders[key] = recorder
+        recorders[key] = InProcessRecordingBackend(recorder)
         segmentBindings[key] = ActiveSegmentBinding(streamerId, initialPerRoomSegmentMinutes)
+        updateDetachableCountLocked()
+    }
+
+    internal fun attachBackendForTest(key: String, backend: RecordingBackend, job: Job? = null) = synchronized(lock) {
+        recorders[key] = backend
+        if (job != null) jobs[key] = job
+        segmentBindings[key] = ActiveSegmentBinding(streamerId = session(key)?.streamerId, initialPerRoomSegmentMinutes = SEGMENT_INHERIT)
+        updateDetachableCountLocked()
     }
 
     internal fun removeSessionForTest(key: String) {
         synchronized(lock) {
             recorders.remove(key)
             segmentBindings.remove(key)
+            jobs.remove(key)
+            updateDetachableCountLocked()
         }
         _sessions.update { current -> current.filterNot { it.key == key } }
     }
@@ -480,8 +743,14 @@ object RecordingController {
     fun stop(key: String) {
         val (job, recorder) = synchronized(lock) {
             val currentJob = jobs[key] ?: return
+            val backend = recorders[key]
+            // 防误杀竞态：挂机退出阶段绝不允许 MonitorHost.shutdown() 给已移交后台的会话发 stop！
+            if (detachShuttingDown && backend?.supportsDetach == true) {
+                AppLog.i(TAG, "挂机退出阶段忽略对移交会话的停录请求：$key")
+                return
+            }
             session(key)?.let { sealLiveMarkers(it.key, it.recordingId) }
-            currentJob to recorders[key]
+            currentJob to backend
         }
         AppLog.i(TAG, "收到停止请求：$key")
         if (recorder == null) {
@@ -529,10 +798,11 @@ object RecordingController {
     ) {
         var sessionDir: File? = null
         var cleanEnd = false
-        var recorderRef: FlvRecorder? = null
+        var backendRef: RecordingBackend? = null
         var relayChannelRef: LiveFlvRelayHub.RelayChannel? = null
         var mirror: Job? = null
         var danmaku: Job? = null
+        var daemonMode = false
         val lastInfo = AtomicReference<StreamInfo?>(null)
         var meta = SessionMeta(
             platform = platform,
@@ -627,29 +897,77 @@ object RecordingController {
                 "分段策略：${formatSegmentMinutesLabel(effectiveSegMin)}" +
                     "（主播=${formatSegmentMinutesLabel(perRoomSegmentMinutes)}，全局=${formatSegmentMinutesLabel(globalSegMin)}）",
             )
-            val relayChannel = LiveFlvRelayHub.openChannel(key, qualityLabelForDir)
-            relayChannelRef = relayChannel
-            val recorder = FlvRecorder(
-                sessionDir = dir,
-                resolve = {
+            val backendMode = recordingBackendModeProvider()
+            val daemonConn = if (backendMode == MonitorConfig.RECORDING_BACKEND_AUTO) {
+                DaemonRuntime.ensureStarted(
+                    recordingRoot = RecordingStorage.root(),
+                    ffmpegPath = ffmpegPathProvider(),
+                )
+            } else {
+                null
+            }
+            val backend: RecordingBackend = if (daemonConn != null) {
+                daemonMode = true
+                val resolvedInitial = runCatching {
                     live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
-                        .also { info ->
-                            lastInfo.set(info)
-                            relayChannel.updateQualityLabel(info.qualityLabel)
-                        }
-                },
-                segmentMillis = resolveSegmentMillis(effectiveSegMin),
-                maxSegmentBytes = resolveMaxSegmentBytes(effectiveSegMin),
-                ffmpegBinProvider = ffmpegPathProvider,
-                onStreamFailure = { failed, reason ->
-                    live.reportStreamFailure(roomId, failed.url, reason)
-                },
-                onStreamSuccess = { healthy ->
-                    live.reportStreamSuccess(roomId, healthy.url)
-                },
-            )
-            recorder.onRelayTag = relayChannel::onTag
-            recorder.onRelayReset = relayChannel::onStreamReset
+                }.getOrNull()
+                if (resolvedInitial != null) {
+                    lastInfo.set(resolvedInitial)
+                }
+                val dmCfg = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()
+                DaemonRecordingBackend.forNewSession(
+                    connection = daemonConn,
+                    sessionId = recordingId,
+                    relayKey = key,
+                    platform = platform,
+                    roomId = roomId,
+                    streamerId = streamerId,
+                    displayName = meta.displayName,
+                    sessionDir = dir,
+                    quality = quality,
+                    qualityLabel = resolvedInitial?.qualityLabel ?: qualityLabelForDir,
+                    roomTitle = resolvedInitial?.roomTitle ?: meta.roomTitle,
+                    anchorName = resolvedInitial?.anchorName ?: meta.anchorName,
+                    automatic = automatic,
+                    segmentMinutes = effectiveSegMin,
+                    recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider()),
+                    recordDanmakuGift = effectiveSwitch(overrides.recordDanmakuGift, recordDanmakuGiftProvider()),
+                    minGiftPriceRmb = minGiftPriceRmbProvider(),
+                    recordDanmakuSuperChat = effectiveSwitch(overrides.recordDanmakuSuperChat, recordDanmakuSuperChatProvider()),
+                    filterDuplicateDanmaku = filterDuplicateDanmakuProvider(),
+                    danmakuStyle = dmCfg?.danmakuStyle ?: com.liverec.desktop.data.DanmakuStyleConfig(),
+                    danmakuFilter = dmCfg?.danmakuFilter ?: com.liverec.desktop.data.DanmakuFilterConfig(),
+                    ffmpegPath = ffmpegPathProvider(),
+                    recordingRoot = RecordingStorage.root(),
+                    initialStream = resolvedInitial,
+                )
+            } else {
+                val relayChannel = LiveFlvRelayHub.openChannel(key, qualityLabelForDir)
+                relayChannelRef = relayChannel
+                val inProc = FlvRecorder(
+                    sessionDir = dir,
+                    resolve = {
+                        live.resolveStream(roomId, quality.takeIf { it != QUALITY_AUTO })
+                            .also { info ->
+                                lastInfo.set(info)
+                                relayChannel.updateQualityLabel(info.qualityLabel)
+                            }
+                    },
+                    segmentMillis = resolveSegmentMillis(effectiveSegMin),
+                    maxSegmentBytes = resolveMaxSegmentBytes(effectiveSegMin),
+                    ffmpegBinProvider = ffmpegPathProvider,
+                    onStreamFailure = { failed, reason ->
+                        live.reportStreamFailure(roomId, failed.url, reason)
+                    },
+                    onStreamSuccess = { healthy ->
+                        live.reportStreamSuccess(roomId, healthy.url)
+                    },
+                )
+                inProc.onRelayTag = relayChannel::onTag
+                inProc.onRelayReset = relayChannel::onStreamReset
+                InProcessRecordingBackend(inProc)
+            }
+
             val subtitleConfig = runCatching { com.liverec.desktop.monitor.MonitorHost.store.config.value }.getOrNull()
             val subtitleOptions = if (subtitleConfig?.subtitleModuleEnabled == true && subtitleConfig.autoSubtitle) {
                 com.liverec.desktop.translate.SubtitleService.prepareSession(subtitleConfig)
@@ -657,7 +975,7 @@ object RecordingController {
                 null
             }
             // 无条件挂载：无论是否启用自动字幕，分段落地即通知媒体库与剪辑器静默刷新
-            recorder.onSegmentClosed = { file, offset ->
+            backend.onSegmentClosed = { file, offset ->
                 RecordingStorage.notifyChanged()
                 if (subtitleOptions != null) {
                     val liveConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()
@@ -666,19 +984,27 @@ object RecordingController {
                     }
                 }
             }
-            recorder.onFinishing = { sealLiveMarkers(key, recordingId) }
-            recorderRef = recorder
+            backend.onFinishing = { sealLiveMarkers(key, recordingId) }
+            backendRef = backend
+            val initialSegMillis: Long
             synchronized(lock) {
+                if (shuttingDown) {
+                    AppLog.i(TAG, "退出阶段跳过 PREPARING → RECORDING 切换：$key")
+                    return
+                }
                 val current = session(key) ?: return
                 if (current.recordingId != recordingId || current.phase != Phase.PREPARING) return
-                recorders[key] = recorder
+                recorders[key] = backend
                 segmentBindings[key] = ActiveSegmentBinding(streamerId, perRoomSegmentMinutes)
+                updateDetachableCountLocked()
                 // 补齐 PREPARING → RECORDING 窗口内发生的全局或单主播分段时长变更，防止 distinctUntilChanged 漏推送
                 val latestPerRoom = latestPerRoomSegmentMinutesProvider?.invoke(streamerId, key) ?: perRoomSegmentMinutes
                 val latestGlobal = segmentMinutesProvider()
-                recorder.updateSegmentMillis(resolveSegmentMillis(effectiveSegmentMinutes(latestPerRoom, latestGlobal)))
+                initialSegMillis = resolveSegmentMillis(effectiveSegmentMinutes(latestPerRoom, latestGlobal))
                 mutate(key, recordingId) { it.copy(phase = Phase.RECORDING, sessionDir = dir, message = null) }
             }
+            // 在锁外执行可能涉及 HTTP 的分段时长热更新
+            backend.updateSegmentMillis(initialSegMillis)
 
             mirror = scope.launch {
                 val mirrorLock = Any()
@@ -712,7 +1038,7 @@ object RecordingController {
                         mutate(key, recordingId) {
                             it.copy(
                                 stats = stats,
-                                splitPending = recorder.isSplitPending(),
+                                splitPending = backend.isSplitPending(),
                                 title = info?.roomTitle ?: it.title,
                                 anchorName = info?.anchorName ?: it.anchorName,
                                 qualityLabel = info?.qualityLabel ?: it.qualityLabel,
@@ -721,7 +1047,7 @@ object RecordingController {
                     }
                 }
 
-                recorder.stats.collect { stats ->
+                backend.stats.collect { stats ->
                     val info = lastInfo.get()
                     val nowNanos = System.nanoTime()
                     var immediateSeq = 0L
@@ -790,14 +1116,16 @@ object RecordingController {
                 }
             }
 
-            val recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
-            if (recordDanmaku) {
-                danmaku = scope.launch { collectDanmaku(recorder, dir, platform, roomId, overrides) }
-            } else {
-                AppLog.i(TAG, "房间 $roomId 关闭了弹幕采集，本场只录视频")
+            if (!daemonMode) {
+                val recordDanmaku = effectiveRecordDanmaku(perRoomRecordDanmaku, recordDanmakuProvider())
+                if (recordDanmaku && backend is InProcessRecordingBackend) {
+                    danmaku = scope.launch { collectDanmaku(backend.recorder, dir, platform, roomId, overrides) }
+                } else if (!recordDanmaku) {
+                    AppLog.i(TAG, "房间 $roomId 关闭了弹幕采集，本场只录视频")
+                }
             }
 
-            recorder.run()
+            backend.run()
             cleanEnd = true
         } catch (e: CancellationException) {
             throw e
@@ -805,10 +1133,15 @@ object RecordingController {
             AppLog.e(TAG, "录制失败：${e.message}", e)
             mutate(key, recordingId) { it.copy(message = e.message ?: e.javaClass.simpleName) }
         } finally {
-            runCatching { recorderRef?.onRelayTag = null }
-            runCatching { recorderRef?.onRelayReset = null }
+            val detached = (backendRef as? DaemonRecordingBackend)?.isDetached == true
+            if (backendRef is InProcessRecordingBackend) {
+                runCatching { (backendRef as InProcessRecordingBackend).recorder.onRelayTag = null }
+                runCatching { (backendRef as InProcessRecordingBackend).recorder.onRelayReset = null }
+            }
             runCatching { relayChannelRef?.close() }
-            sealLiveMarkers(key, recordingId)
+            if (!detached) {
+                sealLiveMarkers(key, recordingId)
+            }
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
                 try {
                     mirror?.cancel()
@@ -818,91 +1151,137 @@ object RecordingController {
                         kotlinx.coroutines.withTimeoutOrNull(3_000L) { danmaku.join() }
                     }
                     synchronized(lock) {
-                        if (recorders[key] === recorderRef) {
+                        if (recorders[key] === backendRef) {
                             recorders.remove(key)
                             segmentBindings.remove(key)
+                            updateDetachableCountLocked()
                         }
                     }
-                    sessionDir?.let { dir ->
-                        val segments = RecordingStorage.segments(dir)
-                        val finalMeta = meta.copy(
-                            endedAtMillis = System.currentTimeMillis(),
-                            segmentCount = segments.size,
-                            totalBytes = segments.sumOf { it.length() },
-                            firstTagAtMillis = recorderRef?.stats?.value?.firstTagAtMillis ?: 0L,
-                            videoDurationMillis = recorderRef?.stats?.value?.outputDurationMillis ?: 0L,
-                            roomTitle = RoomDirectory.titleToPersist(
-                                sessionKey = persistKey.orEmpty(),
-                                fromStream = lastInfo.get()?.roomTitle,
-                                previous = meta.roomTitle,
-                            ),
-                            anchorName = RoomDirectory.anchorToPersist(
-                                sessionKey = persistKey.orEmpty(),
-                                fromStream = lastInfo.get()?.anchorName,
-                                previous = meta.anchorName,
-                            ),
-                            qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
-                            cleanEnd = cleanEnd,
-                            segments = buildSegmentSpans(recorderRef?.segmentDurations().orEmpty()),
-                        )
-                        SessionMetaStore.write(dir, finalMeta)
-                        RecordingStorage.notifyChanged()
-                        com.liverec.desktop.translate.SubtitleService.finishSession(dir)
-
-                        // 录制结束时，若抓到了弹幕，在 IO 线程池自动输出一份标准的 ASS 字幕与 B站 XML
-                        kotlinx.coroutines.withContext(Dispatchers.IO) {
-                            runCatching {
-                                if (DanmakuStore.hasDanmaku(dir)) {
-                                    val rawItems = DanmakuStore.read(dir)
-                                    if (rawItems.isNotEmpty()) {
-                                        val items = if (filterDuplicateDanmakuProvider()) {
-                                            com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
-                                        } else {
-                                            rawItems
-                                        }
-                                        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
-                                            ?: com.liverec.desktop.data.DanmakuStyleConfig()
-                                        val assText = DanmakuExport.toCombinedAss(
-                                            items = items,
-                                            width = 1920,
-                                            height = 1080,
-                                            title = finalMeta.roomTitle ?: finalMeta.label,
-                                            style = assStyle,
-                                            includeNormal = true,
-                                            includeSuperChat = true,
-                                            includeGiftBanners = true,
-                                            sessionPlatform = finalMeta.platform,
-                                        )
-                                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
-
-                                        val xmlText = DanmakuExport.toXml(
-                                            items = items,
-                                            startedAtMillis = finalMeta.firstTagAtMillis,
-                                        )
-                                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
-                                        AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
-                                    }
+                    if (!detached) {
+                        sessionDir?.let { dir ->
+                            if (!daemonMode) {
+                                val segments = RecordingStorage.segments(dir)
+                                val finalMeta = meta.copy(
+                                    endedAtMillis = System.currentTimeMillis(),
+                                    segmentCount = segments.size,
+                                    totalBytes = segments.sumOf { it.length() },
+                                    firstTagAtMillis = backendRef?.stats?.value?.firstTagAtMillis ?: 0L,
+                                    videoDurationMillis = backendRef?.stats?.value?.outputDurationMillis ?: 0L,
+                                    roomTitle = RoomDirectory.titleToPersist(
+                                        sessionKey = persistKey.orEmpty(),
+                                        fromStream = lastInfo.get()?.roomTitle,
+                                        previous = meta.roomTitle,
+                                    ),
+                                    anchorName = RoomDirectory.anchorToPersist(
+                                        sessionKey = persistKey.orEmpty(),
+                                        fromStream = lastInfo.get()?.anchorName,
+                                        previous = meta.anchorName,
+                                    ),
+                                    qualityLabel = lastInfo.get()?.qualityLabel ?: meta.qualityLabel,
+                                    cleanEnd = cleanEnd,
+                                    segments = buildSegmentSpans(backendRef?.segmentDurations().orEmpty()),
+                                )
+                                SessionMetaStore.write(dir, finalMeta)
+                                exportLocalDanmakuArtifacts(dir, finalMeta)
+                                val lost = finalMeta.lostMillis
+                                if (lost > HEAVY_LOSS_MILLIS) {
+                                    AppLog.w(
+                                        TAG,
+                                        "本场少录 ${lost / 1000}s：墙钟走了 " +
+                                            "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
+                                            "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
+                                    )
+                                    runCatching { onLostContent(lost) }
                                 }
-                            }.onFailure { e ->
-                                AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
                             }
-                        }
-
-                        val lost = finalMeta.lostMillis
-                        if (lost > HEAVY_LOSS_MILLIS) {
-                            AppLog.w(
-                                TAG,
-                                "本场少录 ${lost / 1000}s：墙钟走了 " +
-                                    "${(finalMeta.endedAtMillis - finalMeta.firstTagAtMillis) / 1000}s，" +
-                                    "文件里只有 ${finalMeta.videoDurationMillis / 1000}s",
-                            )
-                            runCatching { onLostContent(lost) }
+                            RecordingStorage.notifyChanged()
+                            com.liverec.desktop.translate.SubtitleService.finishSession(dir)
                         }
                     }
                 } finally {
-                    // 已封口的尾标签在房间释放前排空，但慢盘不能挡住录制元数据或轨道收尾。
-                    sessionDir?.let { SessionMarkerStore.flush(it) }
+                    if (!detached) {
+                        sessionDir?.let { SessionMarkerStore.flush(it) }
+                    }
                 }
+            }
+        }
+    }
+
+    private suspend fun attachDaemonMirrorLoop(
+        key: String,
+        recordingId: String,
+        backend: DaemonRecordingBackend,
+        sessionDir: File?,
+        @Suppress("UNUSED_PARAMETER") overrides: RoomOverrides,
+    ) {
+        val mirror = scope.launch {
+            backend.stats.collect { stats ->
+                mutate(key, recordingId) {
+                    it.copy(
+                        stats = stats,
+                        splitPending = backend.isSplitPending(),
+                        title = backend.lastRoomTitle ?: it.title,
+                        anchorName = backend.lastAnchorName ?: it.anchorName,
+                        qualityLabel = backend.lastQualityLabel ?: it.qualityLabel,
+                    )
+                }
+            }
+        }
+        backend.onSegmentClosed = { _, _ -> RecordingStorage.notifyChanged() }
+        backend.onFinishing = { sealLiveMarkers(key, recordingId) }
+        try {
+            backend.run()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            AppLog.w(TAG, "附着轻后台会话异常结束：$key | ${e.message}")
+        } finally {
+            mirror.cancel()
+            if (!backend.isDetached) {
+                sessionDir?.let { dir ->
+                    RecordingStorage.notifyChanged()
+                    SessionMarkerStore.flush(dir)
+                }
+            }
+        }
+    }
+
+    private suspend fun exportLocalDanmakuArtifacts(dir: File, finalMeta: SessionMeta) {
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                if (DanmakuStore.hasDanmaku(dir)) {
+                    val rawItems = DanmakuStore.read(dir)
+                    if (rawItems.isNotEmpty()) {
+                        val items = if (filterDuplicateDanmakuProvider()) {
+                            com.liverec.desktop.danmaku.collapseDuplicateDanmaku(rawItems)
+                        } else {
+                            rawItems
+                        }
+                        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+                            ?: com.liverec.desktop.data.DanmakuStyleConfig()
+                        val assText = DanmakuExport.toCombinedAss(
+                            items = items,
+                            width = 1920,
+                            height = 1080,
+                            title = finalMeta.roomTitle ?: finalMeta.label,
+                            style = assStyle,
+                            includeNormal = true,
+                            includeSuperChat = true,
+                            includeGiftBanners = true,
+                            sessionPlatform = finalMeta.platform,
+                        )
+                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.ass"), assText, Charsets.UTF_8)
+
+                        val xmlText = DanmakuExport.toXml(
+                            items = items,
+                            startedAtMillis = finalMeta.firstTagAtMillis,
+                        )
+                        AtomicFiles.writeTextAtomic(File(dir, "danmaku.xml"), xmlText, Charsets.UTF_8)
+                        AppLog.i(TAG, "已自动输出 ASS 弹幕字幕与 XML 文件")
+                    }
+                }
+            }.onFailure { e ->
+                AppLog.w(TAG, "输出弹幕字幕失败：${e.message}", e)
             }
         }
     }

@@ -1,4 +1,9 @@
 package com.liverec.desktop.danmaku
+import com.liverec.desktop.danmaku.tierColorsFor
+import com.liverec.desktop.danmaku.GOLD_TIER
+import com.liverec.desktop.danmaku.ORANGE_TIER
+import com.liverec.desktop.danmaku.RED_TIER
+import com.liverec.desktop.danmaku.MAGENTA_TIER
 
 import com.liverec.desktop.danmaku.bilibili.DanmakuParser
 import com.liverec.desktop.danmaku.bilibili.Parsed

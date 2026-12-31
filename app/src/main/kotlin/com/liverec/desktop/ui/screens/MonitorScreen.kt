@@ -1,4 +1,5 @@
 package com.liverec.desktop.ui.screens
+import com.liverec.desktop.data.localizedTitle
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
