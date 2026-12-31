@@ -231,6 +231,7 @@ fun MaterialLibraryPanel(
     onCardHighlight: (() -> Unit)? = null,
     dragCancelToken: Int = 0,
     sessionState: MaterialLibrarySessionState = remember { MaterialLibrarySessionState() },
+    allowCoverExtraction: Boolean = true,
 ) {
     var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
     val tab = selectedTab ?: internalTab
@@ -497,6 +498,7 @@ fun MaterialLibraryPanel(
                                 onDragEnd = { dragged, offset -> if (!isBusy) onDragEnd(dragged, offset) },
                                 onDragCancel = onDragCancel,
                                 dragCancelToken = dragCancelToken,
+                                allowCoverExtraction = allowCoverExtraction,
                             )
                         }
                     }
@@ -691,6 +693,7 @@ private fun MaterialCard(
     onDragEnd: (MaterialItem, Offset) -> Unit,
     onDragCancel: () -> Unit,
     dragCancelToken: Int,
+    allowCoverExtraction: Boolean = true,
 ) {
     var originInRoot by remember { mutableStateOf(Offset.Zero) }
     var lastDrag by remember { mutableStateOf(Offset.Zero) }
@@ -706,12 +709,16 @@ private fun MaterialCard(
         label = "mat_card_border",
     )
     val borderWidth = if (highlighted) 1.4.dp else 0.8.dp
-    // 优先直读已有封面图（含录播 cover.jpg 与静态图片），仅在缺失时才回退 FFmpeg 抽帧
-    val bitmap = rememberCoverBitmap(
-        cache = coverCache,
-        video = item.file.takeIf { item.tab != MaterialTab.IMAGE && item.coverFile == null },
-        still = item.coverFile,
-    )
+    // 优先直读已有封面图（含录播 cover.jpg 与静态图片），仅在缺失且允许抽帧时才回退 FFmpeg 抽帧
+    val bitmap = if (allowCoverExtraction) {
+        rememberCoverBitmap(
+            cache = coverCache,
+            video = item.file.takeIf { item.tab != MaterialTab.IMAGE && item.coverFile == null },
+            still = item.coverFile,
+        )
+    } else {
+        null
+    }
 
     val currentOnHighlight by rememberUpdatedState(onHighlight)
     val currentOnAdd by rememberUpdatedState(onAdd)

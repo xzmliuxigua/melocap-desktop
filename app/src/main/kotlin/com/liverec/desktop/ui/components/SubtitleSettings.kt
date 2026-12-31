@@ -84,6 +84,10 @@ import com.liverec.desktop.translate.syncLegacySubtitleFields
 import com.liverec.desktop.translate.withPickedSubtitleModel
 import com.liverec.desktop.translate.withSubtitleTranslationEnabled
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.InlineGuideTrigger
+import com.liverec.desktop.ui.guide.LocalGuideAnchorRegistry
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -113,6 +117,7 @@ fun SubtitleSettings(
     onConfigChange: (MonitorConfig) -> Unit = { updated -> MonitorHost.store.updateConfig { updated } },
     detect: (MonitorConfig) -> BuiltInSubtitleState = { cfg -> BuiltInSubtitleRuntime.inspect(cfg) },
     onRouteChange: (SubtitleSettingsRoute) -> Unit = {},
+    onStartSubtitleGuide: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val latestConfig by rememberUpdatedState(config)
@@ -161,6 +166,7 @@ fun SubtitleSettings(
         onChange = { next -> onConfigChange(syncLegacySubtitleFields(next)) },
         onRefresh = { refresh++ },
         onRouteChange = onRouteChange,
+        onStartSubtitleGuide = onStartSubtitleGuide,
         onImportRuntime = {
             val chooser = JFileChooser().apply {
                 dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)")
@@ -467,6 +473,7 @@ fun SubtitleSettingsContent(
     onChange: (MonitorConfig) -> Unit,
     onRefresh: () -> Unit = {},
     onRouteChange: (SubtitleSettingsRoute) -> Unit = {},
+    onStartSubtitleGuide: (() -> Unit)? = null,
     onImportRuntime: () -> Unit = {},
     onImportModelArchive: () -> Unit = {},
     onImportModelFile: () -> Unit = {},
@@ -497,8 +504,27 @@ fun SubtitleSettingsContent(
         }
     }
 
+    val guideRegistry = LocalGuideAnchorRegistry.current
+    val guideScrollReq = guideRegistry?.scrollRequest
+    LaunchedEffect(guideScrollReq) {
+        val target = guideScrollReq?.anchorId
+        val isSubtitleAnchor = target == GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_QUICK_GUIDE ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_CORE_ENGINE ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_RUNTIME_STORAGE ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_UNINSTALL_ACTIONS ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_GENERATION_PRIVACY ||
+            target == GuideAnchorId.SETTINGS_SUBTITLE_EXPORT
+        if (isSubtitleAnchor && route != SubtitleSettingsRoute.OVERVIEW) {
+            navigateTo(SubtitleSettingsRoute.OVERVIEW)
+        }
+    }
+
     if (!config.subtitleModuleEnabled) {
-        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN),
+        ) {
             SubtitleCard(tr("内置字幕模块已卸载关闭")) {
                 Text(
                     tr("字幕识别与组件已从内存与运行目录移除（当前组件占用 {0}）。录制与导出目录中已有的 .srt 字幕仍可正常显示与使用。", Format.formatBytes(state.storage.totalBytes)),
@@ -549,6 +575,7 @@ fun SubtitleSettingsContent(
             onClearCache = onClearCache,
             onReleaseMemory = onReleaseMemory,
             onRequestUninstall = onRequestUninstall,
+            onStartSubtitleGuide = onStartSubtitleGuide,
         )
 
         SubtitleSettingsRoute.CORE_ENGINE -> SubtitleCoreConfigHub(
@@ -697,6 +724,7 @@ private fun SubtitleOverviewContent(
     onClearCache: () -> Unit,
     onReleaseMemory: () -> Unit,
     onRequestUninstall: () -> Unit,
+    onStartSubtitleGuide: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val sub = config.subtitleModel
@@ -742,7 +770,10 @@ private fun SubtitleOverviewContent(
         mutableStateOf(detectCompleted && !state.ready)
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN),
+    ) {
         // Card 0: 快速上手引导（未就绪时展开直给操作，就绪后自动收敛为单行可展开条）
         SubtitleQuickGuideCard(
             config = config,
@@ -756,10 +787,15 @@ private fun SubtitleOverviewContent(
             onImportModelArchive = onImportModelArchive,
             onOpenAsrPicker = onOpenAsrPicker,
             onEnableNetwork = { onChange(config.copy(subtitleAllowNetwork = true)) },
+            onStartSubtitleGuide = onStartSubtitleGuide,
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_QUICK_GUIDE),
         )
 
         // Card 1: 核心引擎与翻译入口
-        SubtitleCard(tr("核心引擎与翻译")) {
+        SubtitleCard(
+            title = tr("核心引擎与翻译"),
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_CORE_ENGINE),
+        ) {
             Text(
                 tr("统一配置语音识别引擎（本地离线 8 套 / 云端 4 套）、翻译大模型（商业 API / 局域网 Ollama / 免费免密通道）、VAD 切分与术语库。"),
                 color = AppleColors.LabelSecondary,
@@ -806,7 +842,10 @@ private fun SubtitleOverviewContent(
         }
 
         // Card 2: 内置字幕引擎与组件 (存储 & 快速导入 & 释放内存)
-        SubtitleCard(tr("内置字幕引擎与组件")) {
+        SubtitleCard(
+            title = tr("内置字幕引擎与组件"),
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_RUNTIME_STORAGE),
+        ) {
             Text(
                 tr("字幕能力完全内置（安装包不预装模型权重，零外部软件联动），支持本地离线识别（模型与手机版通用）或云端 API 识别。"),
                 color = AppleColors.LabelSecondary,
@@ -958,6 +997,7 @@ private fun SubtitleOverviewContent(
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_UNINSTALL_ACTIONS),
             ) {
                 DesktopSecondaryButton(onClick = onClearCache, enabled = !busyAction) {
                     Text(tr("清理缓存"))
@@ -976,7 +1016,10 @@ private fun SubtitleOverviewContent(
         }
 
         // Card 3: 字幕生成
-        SubtitleCard(tr("字幕生成")) {
+        SubtitleCard(
+            title = tr("字幕生成"),
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_GENERATION_PRIVACY),
+        ) {
             SubtitleToggle(tr("录制时自动生成字幕"), config.autoSubtitle) { onChange(config.copy(autoSubtitle = it)) }
             Text(tr("完成一个分段后后台识别，录制优先。未完成的任务可在播放器或媒体库手动补跑。"), color = AppleColors.LabelSecondary, style = MaterialTheme.typography.bodySmall)
 
@@ -1035,7 +1078,10 @@ private fun SubtitleOverviewContent(
         }
 
         // Card 4: 字幕导出
-        SubtitleCard(tr("字幕导出")) {
+        SubtitleCard(
+            title = tr("字幕导出"),
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SUBTITLE_EXPORT),
+        ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(tr("剪辑成片字幕"), color = AppleColors.LabelPrimary)
                 DesktopDropdown(
@@ -1071,6 +1117,8 @@ private fun SubtitleQuickGuideCard(
     onImportModelArchive: () -> Unit,
     onOpenAsrPicker: (initialTab: Int?) -> Unit,
     onEnableNetwork: () -> Unit,
+    onStartSubtitleGuide: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
 ) {
     val language = LocalAppLanguage.current
     val hasAnyRuntime = state.storage.availableRuntimes.isNotEmpty()
@@ -1086,7 +1134,7 @@ private fun SubtitleQuickGuideCard(
     val accent = if (state.ready) AppleColors.SystemGreen else AppleColors.Accent
 
     Card(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .border(0.8.dp, accent.copy(alpha = 0.35f), AppDimens.RadiusCard),
         shape = AppDimens.RadiusCard,
@@ -1115,6 +1163,9 @@ private fun SubtitleQuickGuideCard(
                     tint = if (state.ready) AppleColors.SystemGreen else StatusColors.Queued,
                 )
                 Spacer(Modifier.weight(1f))
+                if (onStartSubtitleGuide != null) {
+                    InlineGuideTrigger(onClick = onStartSubtitleGuide)
+                }
                 Text(
                     text = if (expanded) tr("收起") else tr("查看指引"),
                     fontSize = 11.5.sp,
@@ -1324,9 +1375,13 @@ private fun StorageLegendDot(label: String, color: Color) {
 }
 
 @Composable
-private fun SubtitleCard(title: String, content: @Composable ColumnScope.() -> Unit) {
+private fun SubtitleCard(
+    title: String,
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .appleCardSurface(AppDimens.RadiusCard)
             .padding(horizontal = 20.dp, vertical = 18.dp),

@@ -54,6 +54,8 @@ import com.liverec.desktop.translate.SubtitleTaskState
 import com.liverec.desktop.ui.AvatarTones
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.avatarChipOf
 import com.liverec.desktop.ui.onNavRequested
 import com.liverec.desktop.ui.components.AppSearchField
@@ -198,6 +200,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 actions = {
                     DesktopGhostButton(
                         onClick = { coroutineScope.launch(Dispatchers.IO) { DesktopUtils.openDirectory(ExportLibrary.root()) } },
+                        modifier = Modifier.guideAnchor(GuideAnchorId.EXPORT_OPEN_FOLDER),
                     ) {
                         Icon(Icons.Default.Folder, contentDescription = null, modifier = Modifier.size(15.dp), tint = AppleColors.LabelSecondary)
                         Spacer(Modifier.width(5.dp))
@@ -214,10 +217,18 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 },
             )
             Column(
-                modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 16.dp)
+                    .guideAnchor(GuideAnchorId.EXPORT_CONTENT_AREA),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.EXPORT_SEARCH_VIEW_BAR),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 AppSearchField(searchQuery, { searchQuery = it }, placeholder = tr("搜索作品、文件名…"), modifier = Modifier.weight(1f))
                 MediaViewSelector(viewMode) { viewMode = it }
             }

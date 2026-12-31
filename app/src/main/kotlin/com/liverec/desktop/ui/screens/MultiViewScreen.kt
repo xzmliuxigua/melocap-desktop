@@ -109,6 +109,8 @@ import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.player.PlaybackRequest
 import com.liverec.desktop.ui.roomLabelsOf
 import com.liverec.desktop.ui.components.*
@@ -892,6 +894,7 @@ fun MultiViewScreen(
 
         Column(modifier = Modifier.fillMaxSize()) {
             if (!isFullscreen) {
+                Box(modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.MULTIVIEW_TOP_BAR)) {
                 BroadcastToolbar(
                     mvState = mvState,
                     liveCount = liveCount,
@@ -940,6 +943,7 @@ fun MultiViewScreen(
                     },
                     onExitFocus = MultiViewController::clearFocusSlot,
                 )
+                }
             }
 
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -948,7 +952,8 @@ fun MultiViewScreen(
                         .weight(1f)
                         .fillMaxHeight()
                         .background(Color.Black)
-                        .padding(if (isFullscreen) 4.dp else 6.dp),
+                        .padding(if (isFullscreen) 4.dp else 6.dp)
+                        .guideAnchor(GuideAnchorId.MULTIVIEW_CANVAS),
                 ) {
                     val focusedIdx = mvState.focusedSlotIndex
                     if (focusedIdx != null && focusedIdx in mvState.tiles.indices) {
@@ -1355,12 +1360,14 @@ private fun BroadcastToolbar(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        ToolbarIconAction(
-                            icon = Icons.AutoMirrored.Outlined.OpenInNew,
-                            tooltip = tr("在独立窗口中打开"),
-                            tint = AppleColors.LabelPrimary,
-                            onClick = onTogglePopout,
-                        )
+                        Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_POPOUT_BUTTON)) {
+                            ToolbarIconAction(
+                                icon = Icons.AutoMirrored.Outlined.OpenInNew,
+                                tooltip = tr("在独立窗口中打开"),
+                                tint = AppleColors.LabelPrimary,
+                                onClick = onTogglePopout,
+                            )
+                        }
                         if (chromeActions != null) {
                             Box(
                                 modifier = Modifier
@@ -1427,6 +1434,7 @@ private fun BroadcastToolbar(
                     // 图形化微缩布局切换组
                     Row(
                         modifier = Modifier
+                            .guideAnchor(GuideAnchorId.MULTIVIEW_LAYOUT_PICKER)
                             .clip(RoundedCornerShape(7.dp))
                             .background(AppleColors.SurfaceElevated)
                             .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
@@ -1467,7 +1475,7 @@ private fun BroadcastToolbar(
                     }
 
                     // 场景预设下拉
-                    Box {
+                    Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_SCENES_BUTTON)) {
                         if (compactLeft) {
                             ToolbarCompactIconButton(
                                 icon = Icons.Outlined.Bookmarks,
@@ -1529,6 +1537,11 @@ private fun BroadcastToolbar(
                     }
 
                     // 画质减负档位（循环切换紧凑胶囊，窄屏自动折叠为图标按钮）
+                    Row(
+                        modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_QUALITY_SCALE_GROUP),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                     val qualityLabel = when (mvState.qualityPreset) {
                         MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
                         MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
@@ -1620,11 +1633,12 @@ private fun BroadcastToolbar(
                             }
                         }
                     }
+                    }
 
                     // 自动上墙策略菜单（合并「空位自动补入」「下播 25 秒自动替换」与「高能自动切声/切主屏」，不额外占用顶栏宽度）
                     val autoActive = mvState.autoFillLive || mvState.autoReplaceOffline || mvState.autoFocusOnSurge
                     val autoTip = tr("自动补入与下播替换设置")
-                    Box {
+                    Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_AUTO_MENU)) {
                         if (compactLeft) {
                             ToolbarCompactIconButton(
                                 icon = Icons.Default.Autorenew,
@@ -1712,6 +1726,7 @@ private fun BroadcastToolbar(
 
                 // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切）
                 Row(
+                    modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {

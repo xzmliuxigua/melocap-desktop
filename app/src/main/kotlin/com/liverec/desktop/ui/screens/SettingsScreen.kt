@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -119,6 +120,14 @@ import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.replay.ReplayRamPool
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.PlatformAccountsSection
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.GuideHubDialog
+import com.liverec.desktop.ui.guide.GuideHubSection
+import com.liverec.desktop.ui.guide.GuideStartSource
+import com.liverec.desktop.ui.guide.GuideTourId
+import com.liverec.desktop.ui.guide.InlineGuideTrigger
+import com.liverec.desktop.ui.guide.LocalGuideAnchorRegistry
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
@@ -180,6 +189,8 @@ fun SettingsScreen(
     initialTabNonce: Int = 0,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
     onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
+    completedGuideTourIds: Set<String> = emptySet(),
+    onStartGuideTour: ((GuideTourId, GuideStartSource) -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
@@ -187,11 +198,15 @@ fun SettingsScreen(
     val credentialRevision by Credentials.revision.collectAsState()
 
     var selectedTab by remember { mutableStateOf(initialTab) }
+    var pendingScrollToReplayCleanup by remember { mutableStateOf(false) }
     LaunchedEffect(initialTab, initialTabNonce) {
+        pendingScrollToReplayCleanup = false
         selectedTab = initialTab
     }
 
     var showReplayGuideDialog by remember { mutableStateOf(false) }
+    var showGuideHubDialog by remember { mutableStateOf(false) }
+    val guideRegistry = LocalGuideAnchorRegistry.current
 
     var detectedEncoder by remember { mutableStateOf<GpuEncoder?>(null) }
     var probingGpu by remember { mutableStateOf(false) }
@@ -210,10 +225,12 @@ fun SettingsScreen(
     var manualUpdateInfo by remember { mutableStateOf<RemoteUpdateInfo?>(null) }
 
     val rightScrollState = rememberScrollState()
-    var pendingScrollToReplayCleanup by remember { mutableStateOf(false) }
     LaunchedEffect(selectedTab) {
-        if (!(selectedTab == SettingsTab.STORAGE && pendingScrollToReplayCleanup)) {
+        if (!(selectedTab == SettingsTab.STORAGE && pendingScrollToReplayCleanup) && guideRegistry?.scrollRequest == null) {
             rightScrollState.scrollTo(0)
+        }
+        if (selectedTab != SettingsTab.STORAGE && pendingScrollToReplayCleanup) {
+            pendingScrollToReplayCleanup = false
         }
     }
 
@@ -227,6 +244,7 @@ fun SettingsScreen(
     }
     val onDismissFailure = remember { { failureMessage = null } }
     val onOpenReplayGuide = remember { { showReplayGuideDialog = true } }
+    val onOpenGuideHub = remember { { showGuideHubDialog = true } }
     val onOpenStorageTabForReplayCleanup = remember(initialTab) {
         {
             pendingScrollToReplayCleanup = true
@@ -329,11 +347,15 @@ fun SettingsScreen(
                 onSelectTab = onSelectTab,
                 onDismissFailure = onDismissFailure,
                 onOpenReplayGuide = onOpenReplayGuide,
+                onOpenGuideHub = onOpenGuideHub,
+                completedGuideTourIds = completedGuideTourIds,
+                onStartGuideTour = onStartGuideTour,
                 onOpenStorageTabForReplayCleanup = onOpenStorageTabForReplayCleanup,
                 onProbeGpu = onProbeGpu,
                 onSnackbar = onSnackbar,
                 onError = showFailure,
                 onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
+                onCancelScrollToReplayCleanup = { pendingScrollToReplayCleanup = false },
                 onSubtitleRouteChange = onSubtitleRouteChange,
                 onCheckUpdate = onCheckUpdate,
             )
@@ -346,6 +368,21 @@ fun SettingsScreen(
                 showReplayGuideDialog = false
                 onOpenUsage()
             },
+        )
+    }
+
+    if (showGuideHubDialog) {
+        GuideHubDialog(
+            completedTourIds = completedGuideTourIds,
+            onStartTour = { tourId, source ->
+                showGuideHubDialog = false
+                onStartGuideTour?.invoke(tourId, source)
+            },
+            onOpenUsage = {
+                showGuideHubDialog = false
+                onOpenUsage()
+            },
+            onDismiss = { showGuideHubDialog = false },
         )
     }
 
@@ -383,11 +420,15 @@ private fun SettingsScreenBody(
     onSelectTab: (SettingsTab) -> Unit,
     onDismissFailure: () -> Unit,
     onOpenReplayGuide: () -> Unit,
+    onOpenGuideHub: () -> Unit,
+    completedGuideTourIds: Set<String>,
+    onStartGuideTour: ((GuideTourId, GuideStartSource) -> Unit)?,
     onOpenStorageTabForReplayCleanup: () -> Unit,
     onProbeGpu: () -> Unit,
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
     onConsumedScrollToReplayCleanup: () -> Unit,
+    onCancelScrollToReplayCleanup: () -> Unit,
     onSubtitleRouteChange: (com.liverec.desktop.ui.components.SubtitleSettingsRoute) -> Unit,
     onCheckUpdate: () -> Unit,
 ) {
@@ -403,10 +444,118 @@ private fun SettingsScreenBody(
         SettingsTab.GENERAL -> tr("播放器联动、桌面系统托盘行为、界面主题与实时运行日志")
     }
 
+    val guideRegistry = LocalGuideAnchorRegistry.current
+    val allowMotion = com.liverec.desktop.ui.components.rememberRecordingPulseAllowed()
+    var viewportTopInRoot by remember { mutableStateOf(0f) }
+    val scrollReq = guideRegistry?.scrollRequest
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    LaunchedEffect(scrollReq, activeTab, allowMotion) {
+        val registry = guideRegistry ?: return@LaunchedEffect
+        val activeReq = scrollReq ?: return@LaunchedEffect
+        if (pendingScrollToReplayCleanup) {
+            onCancelScrollToReplayCleanup()
+        }
+        val reqAnchor = activeReq.anchorId
+        val matchesTab = when (reqAnchor) {
+            GuideAnchorId.SETTINGS_SECTION_RECORDING_CORE,
+            GuideAnchorId.SETTINGS_RECORDING_POLL_ROW,
+            GuideAnchorId.SETTINGS_RECORDING_SEGMENT_ROW,
+            GuideAnchorId.SETTINGS_RECORDING_CONCURRENCY_ROW,
+            GuideAnchorId.SETTINGS_SECTION_REPLAY,
+            GuideAnchorId.SETTINGS_REPLAY_BUFFER_CARD,
+            GuideAnchorId.SETTINGS_REPLAY_HOTKEY_CARD,
+            GuideAnchorId.SETTINGS_REPLAY_SURGE_CARD,
+            GuideAnchorId.SETTINGS_REPLAY_ADVANCED_TOGGLE -> activeTab == SettingsTab.RECORDING
+            GuideAnchorId.SETTINGS_SECTION_DANMAKU_CORE,
+            GuideAnchorId.SETTINGS_DANMAKU_MODE_SWITCH,
+            GuideAnchorId.SETTINGS_DANMAKU_PREVIEW_STAGE,
+            GuideAnchorId.SETTINGS_SECTION_DANMAKU_STYLE,
+            GuideAnchorId.SETTINGS_SECTION_DANMAKU_FILTER -> activeTab == SettingsTab.DANMAKU
+            GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN,
+            GuideAnchorId.SETTINGS_SUBTITLE_QUICK_GUIDE,
+            GuideAnchorId.SETTINGS_SUBTITLE_CORE_ENGINE,
+            GuideAnchorId.SETTINGS_SUBTITLE_RUNTIME_STORAGE,
+            GuideAnchorId.SETTINGS_SUBTITLE_UNINSTALL_ACTIONS,
+            GuideAnchorId.SETTINGS_SUBTITLE_GENERATION_PRIVACY,
+            GuideAnchorId.SETTINGS_SUBTITLE_EXPORT -> activeTab == SettingsTab.SUBTITLE
+            GuideAnchorId.SETTINGS_SECTION_STORAGE_CLEANUP,
+            GuideAnchorId.SETTINGS_SECTION_FILE_NAMING,
+            GuideAnchorId.SETTINGS_SECTION_REPLAY_CLEANUP,
+            GuideAnchorId.SETTINGS_SECTION_FFMPEG_GPU,
+            GuideAnchorId.SETTINGS_GPU_PROBE_BUTTON -> activeTab == SettingsTab.STORAGE
+            GuideAnchorId.SETTINGS_SECTION_PLATFORM_ACCOUNTS,
+            GuideAnchorId.SETTINGS_SECTION_BILIBILI_UPLOAD,
+            GuideAnchorId.SETTINGS_SECTION_CONFIG_TRANSFER -> activeTab == SettingsTab.PLATFORMS
+            GuideAnchorId.SETTINGS_SECTION_GENERAL_APPEARANCE,
+            GuideAnchorId.SETTINGS_SECTION_GENERAL_GUIDE_HUB,
+            GuideAnchorId.SETTINGS_SECTION_GENERAL_PLAYER,
+            GuideAnchorId.SETTINGS_SECTION_GENERAL_TRAY,
+            GuideAnchorId.SETTINGS_SECTION_GENERAL_LOG -> activeTab == SettingsTab.GENERAL
+            else -> false
+        }
+        if (!matchesTab) return@LaunchedEffect
+        try {
+            withFrameNanos { }
+            withFrameNanos { }
+            val padTopPx = with(density) { 20.dp.toPx() }
+            var bounds = registry.currentBounds(reqAnchor)
+            var attempts = 0
+            val maxAttempts = if (activeTab == SettingsTab.SUBTITLE) 10 else 6
+            while (bounds == null && attempts < maxAttempts) {
+                kotlinx.coroutines.delay(35L)
+                bounds = registry.currentBounds(reqAnchor)
+                attempts++
+            }
+            if (bounds == null &&
+                activeTab == SettingsTab.SUBTITLE &&
+                reqAnchor != GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN
+            ) {
+                bounds = registry.currentBounds(GuideAnchorId.SETTINGS_SECTION_SUBTITLE_MAIN)
+            }
+            if (bounds != null) {
+                val maxScroll = rightScrollState.maxValue.takeIf { it != Int.MAX_VALUE } ?: Int.MAX_VALUE
+                val desired = (rightScrollState.value + (bounds.top - viewportTopInRoot) - padTopPx)
+                    .roundToInt()
+                    .coerceIn(0, maxScroll)
+                if (abs(desired - rightScrollState.value) > 4) {
+                    if (allowMotion) {
+                        rightScrollState.animateScrollTo(
+                            value = desired,
+                            animationSpec = tween(durationMillis = AppMotion.PageEnterMs, easing = AppMotion.EaseOutFluid),
+                        )
+                    } else {
+                        rightScrollState.scrollTo(desired)
+                    }
+                }
+            }
+        } finally {
+            registry.clearScrollRequest(activeReq.nonce)
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
         DesktopTopBar(
             title = tr("系统设置"),
             subtitle = "${tr(activeTab.title)} · $tabDescription",
+            actions = {
+                DesktopSecondaryButton(
+                    onClick = onOpenGuideHub,
+                    contentPadding = PaddingValues(horizontal = 11.dp),
+                    modifier = Modifier
+                        .height(30.dp)
+                        .guideAnchor(GuideAnchorId.SETTINGS_TOP_GUIDE_BUTTON)
+                        .testTag("settings-open-guide-hub"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Explore,
+                        contentDescription = null,
+                        tint = AppleColors.Accent,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(tr("功能引导"), fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                }
+            },
         )
 
         // 居中单行胶囊分类条（宽度收拢至 780dp，保证整洁平铺不换行）
@@ -416,7 +565,12 @@ private fun SettingsScreenBody(
                 .padding(horizontal = scrollBarPadding, vertical = 12.dp),
             contentAlignment = Alignment.TopCenter,
         ) {
-            Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 780.dp)
+                    .fillMaxWidth()
+                    .guideAnchor(GuideAnchorId.SETTINGS_CATEGORY_BAR),
+            ) {
                 if (compactSettings) {
                     SettingsCategoryPicker(
                         selected = selectedTab,
@@ -502,7 +656,14 @@ private fun SettingsScreenBody(
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
         // 居中分组内容滚动区
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .onGloballyPositioned { coords ->
+                    viewportTopInRoot = coords.boundsInRoot().top
+                },
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -528,20 +689,37 @@ private fun SettingsScreenBody(
 
                         when (tab) {
                             SettingsTab.RECORDING -> {
-                                RecordingSettingsTab(config = config, streamersFlow = streamersFlow)
+                                RecordingSettingsTab(
+                                    config = config,
+                                    streamersFlow = streamersFlow,
+                                    onStartRecordingGuide = onStartGuideTour?.let { start ->
+                                        { start(GuideTourId.ADD_AND_MONITOR, GuideStartSource.SETTINGS_INLINE) }
+                                    },
+                                )
                                 InstantReplaySettings(
                                     config = config,
                                     hotkeyStatusFlow = hotkeyStatusFlow,
                                     streamersFlow = streamersFlow,
                                     onOpenGuide = onOpenReplayGuide,
+                                    onStartInteractiveGuide = onStartGuideTour?.let { start ->
+                                        { start(GuideTourId.INSTANT_REPLAY, GuideStartSource.SETTINGS_INLINE) }
+                                    },
                                     onOpenStorageTab = onOpenStorageTabForReplayCleanup,
                                     onUpdateConfig = onUpdateConfig,
                                 )
                             }
-                            SettingsTab.DANMAKU -> DanmakuSettingsTab(config)
+                            SettingsTab.DANMAKU -> DanmakuSettingsTab(
+                                config = config,
+                                onStartDanmakuGuide = onStartGuideTour?.let { start ->
+                                    { start(GuideTourId.DANMAKU, GuideStartSource.SETTINGS_INLINE) }
+                                },
+                            )
                             SettingsTab.SUBTITLE -> com.liverec.desktop.ui.components.SubtitleSettings(
                                 config = config,
                                 onRouteChange = onSubtitleRouteChange,
+                                onStartSubtitleGuide = onStartGuideTour?.let { start ->
+                                    { start(GuideTourId.SUBTITLE, GuideStartSource.SETTINGS_INLINE) }
+                                },
                             )
                             SettingsTab.AI -> com.liverec.desktop.ui.components.AiModelSettings()
                             SettingsTab.STORAGE -> StorageSettingsTab(
@@ -554,12 +732,18 @@ private fun SettingsScreenBody(
                                 scrollState = rightScrollState,
                                 scrollToReplayCleanup = pendingScrollToReplayCleanup,
                                 onConsumedScrollToReplayCleanup = onConsumedScrollToReplayCleanup,
+                                onStartStorageGuide = onStartGuideTour?.let { start ->
+                                    { start(GuideTourId.STORAGE_AND_GPU, GuideStartSource.SETTINGS_INLINE) }
+                                },
                             )
                             SettingsTab.PLATFORMS -> PlatformsSettingsTab(
                                 config = config,
                                 credentialRevision = credentialRevision,
                                 onSnackbar = onSnackbar,
                                 onError = onError,
+                                onStartPlatformsGuide = onStartGuideTour?.let { start ->
+                                    { start(GuideTourId.PLATFORMS_AND_SYNC, GuideStartSource.SETTINGS_INLINE) }
+                                },
                             )
                             SettingsTab.GENERAL -> GeneralSettingsTab(
                                 config = config,
@@ -567,6 +751,8 @@ private fun SettingsScreenBody(
                                 isCheckingUpdate = isCheckingUpdate,
                                 onCheckUpdate = onCheckUpdate,
                                 onSnackbar = onSnackbar,
+                                completedGuideTourIds = completedGuideTourIds,
+                                onStartGuideTour = onStartGuideTour,
                             )
                         }
                     }
@@ -662,6 +848,7 @@ internal fun SettingsCredentialInput(value: String, onValueChange: (String) -> U
 private fun RecordingSettingsTab(
     config: MonitorConfig,
     streamersFlow: StateFlow<List<Streamer>>? = null,
+    onStartRecordingGuide: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val ms = LocalAppStrings.current.monitor
@@ -673,10 +860,14 @@ private fun RecordingSettingsTab(
         title = tr("监控调度与分段策略"),
         subtitle = tr("管理房间开播轮询间隔、自动录制切片时长与并发任务上限"),
         icon = Icons.Default.Tune,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_RECORDING_CORE),
+        trailing = onStartRecordingGuide?.let { start ->
+            { InlineGuideTrigger(onClick = start) }
+        },
     ) {
         // 轮询周期
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SETTINGS_RECORDING_POLL_ROW),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -713,7 +904,7 @@ private fun RecordingSettingsTab(
 
         // 全局默认分段
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SETTINGS_RECORDING_SEGMENT_ROW),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -754,7 +945,7 @@ private fun RecordingSettingsTab(
 
         // 同时录制路数
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SETTINGS_RECORDING_CONCURRENCY_ROW),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -823,6 +1014,7 @@ private fun InstantReplaySettings(
     hotkeyStatusFlow: StateFlow<HotkeyStatus>?,
     streamersFlow: StateFlow<List<Streamer>>? = null,
     onOpenGuide: () -> Unit = {},
+    onStartInteractiveGuide: (() -> Unit)? = null,
     onOpenStorageTab: () -> Unit = {},
     onUpdateConfig: (((MonitorConfig) -> MonitorConfig) -> Unit)? = null,
 ) {
@@ -857,7 +1049,9 @@ private fun InstantReplaySettings(
     val standardDefaults = remember { ReplaySurgeParams() }
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .guideAnchor(GuideAnchorId.SETTINGS_SECTION_REPLAY),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         // ---- 分区 1：即时回放 · 基础缓冲 ----
@@ -865,11 +1059,20 @@ private fun InstantReplaySettings(
             title = tr("即时回放 · 基础缓冲"),
             subtitle = tr("像行车记录仪一样循环暂存最近画面，需要时再保存成正式视频"),
             icon = Icons.Default.Replay,
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_REPLAY_BUFFER_CARD),
             trailing = {
-                ReplayGuideButton(
-                    onClick = onOpenGuide,
-                    modifier = Modifier.testTag("settings-replay-guide-button"),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (onStartInteractiveGuide != null) {
+                        InlineGuideTrigger(onClick = onStartInteractiveGuide)
+                    }
+                    ReplayGuideButton(
+                        onClick = onOpenGuide,
+                        modifier = Modifier.testTag("settings-replay-guide-button"),
+                    )
+                }
             },
         ) {
             ReplaySettingRow(
@@ -947,6 +1150,7 @@ private fun InstantReplaySettings(
             title = tr("手动抓拍与全局热键"),
             subtitle = tr("通过后台快捷键或右键菜单，一键回溯过去画面或前瞻续录反应"),
             icon = Icons.Default.Save,
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_REPLAY_HOTKEY_CARD),
         ) {
             ReplaySettingRow(
                 label = tr("Windows 全局快捷键"),
@@ -1027,6 +1231,7 @@ private fun InstantReplaySettings(
             title = tr("弹幕刷屏自动抓拍"),
             subtitle = tr("弹幕突然暴涨时自动存下前后完整片段；每个直播间可在主播设置中单独调灵敏度"),
             icon = Icons.Default.LocalFireDepartment,
+            modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_REPLAY_SURGE_CARD),
         ) {
             ReplaySettingRow(
                 label = tr("弹幕刷屏自动抓拍"),
@@ -1329,6 +1534,7 @@ private fun InstantReplaySettings(
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .padding(vertical = 2.dp)
+                    .guideAnchor(GuideAnchorId.SETTINGS_REPLAY_ADVANCED_TOGGLE)
                     .testTag("settings-replay-advanced-toggle"),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -2119,6 +2325,7 @@ internal fun DanmakuSettingsTab(
     onUpdateConfig: ((MonitorConfig) -> MonitorConfig) -> Unit = { transform ->
         MonitorHost.store.updateConfig(transform)
     },
+    onStartDanmakuGuide: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val safeStyle = remember(config.danmakuStyle) { config.danmakuStyle.sanitized() }
@@ -2138,7 +2345,14 @@ internal fun DanmakuSettingsTab(
     }
 
     // ---- 卡片 1：弹幕录制与礼物 ----
-    SettingsSection(title = tr("弹幕录制与礼物"), icon = Icons.Default.Forum) {
+    SettingsSection(
+        title = tr("弹幕录制与礼物"),
+        icon = Icons.Default.Forum,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_DANMAKU_CORE),
+        trailing = onStartDanmakuGuide?.let { start ->
+            { InlineGuideTrigger(onClick = start) }
+        },
+    ) {
         // 默认弹幕抓取
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2263,7 +2477,11 @@ internal fun DanmakuSettingsTab(
     }
 
     // ---- 卡片 2：弹幕视觉样式（预览与烧录 1:1 同步） ----
-    SettingsSection(title = tr("弹幕视觉样式（预览与烧录 1:1 同步）"), icon = Icons.Default.Tune) {
+    SettingsSection(
+        title = tr("弹幕视觉样式（预览与烧录 1:1 同步）"),
+        icon = Icons.Default.Tune,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_DANMAKU_STYLE),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2291,7 +2509,7 @@ internal fun DanmakuSettingsTab(
         val isChatMode = safeStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
         var advancedChatExpanded by remember { mutableStateOf(false) }
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SETTINGS_DANMAKU_MODE_SWITCH),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2538,6 +2756,7 @@ internal fun DanmakuSettingsTab(
                         drawLine(gridColor, Offset(0f, size.height / 3f), Offset(size.width, size.height / 3f), strokeWidth = 1f)
                         drawLine(gridColor, Offset(0f, size.height * 2f / 3f), Offset(size.width, size.height * 2f / 3f), strokeWidth = 1f)
                     }
+                    .guideAnchor(GuideAnchorId.SETTINGS_DANMAKU_PREVIEW_STAGE)
                     .testTag("settings-danmaku-chat-preview-stage"),
             ) {
                 val stageW = constraints.maxWidth
@@ -3275,6 +3494,7 @@ internal fun DanmakuSettingsTab(
     SettingsSection(
         title = if (activeFilterCount > 0) tr("弹幕过滤与密度限流（已启用 {0} 项）", activeFilterCount) else tr("弹幕过滤与密度限流"),
         icon = Icons.Default.FilterList,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_DANMAKU_FILTER),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3676,12 +3896,20 @@ private fun StorageSettingsTab(
     scrollState: ScrollState? = null,
     scrollToReplayCleanup: Boolean = false,
     onConsumedScrollToReplayCleanup: () -> Unit = {},
+    onStartStorageGuide: (() -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     var isCleaningNow by remember { mutableStateOf(false) }
 
-    SettingsSection(title = tr("文件存储与自动清理"), icon = Icons.Default.Folder) {
+    SettingsSection(
+        title = tr("文件存储与自动清理"),
+        icon = Icons.Default.Folder,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_STORAGE_CLEANUP),
+        trailing = onStartStorageGuide?.let { start ->
+            { InlineGuideTrigger(onClick = start) }
+        },
+    ) {
         // 录制落盘目录
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3908,7 +4136,11 @@ private fun StorageSettingsTab(
         onConsumedScrollToSelf = onConsumedScrollToReplayCleanup,
     )
 
-    SettingsSection(title = tr("FFmpeg 后处理与 GPU 硬件加速"), icon = Icons.Default.LocalFireDepartment) {
+    SettingsSection(
+        title = tr("FFmpeg 后处理与 GPU 硬件加速"),
+        icon = Icons.Default.LocalFireDepartment,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_FFMPEG_GPU),
+    ) {
         // FFmpeg 路径
         val resolved by produceState(initialValue = config.ffmpegPath, key1 = config.ffmpegPath) {
             value = withContext(Dispatchers.IO) { FFmpegEngine.resolveFfmpegPath(config.ffmpegPath) }
@@ -3933,6 +4165,7 @@ private fun StorageSettingsTab(
                 onClick = onProbeGpu,
                 enabled = !probingGpu,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_GPU_PROBE_BUTTON),
             ) {
                 if (probingGpu) {
                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = LocalContentColor.current)
@@ -4201,7 +4434,11 @@ private fun FileNamingSettingsSection(
         sessionDraft == FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE &&
         exportDraft == FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
 
-    SettingsSection(title = tr("自定义文件命名格式"), icon = Icons.Default.Edit) {
+    SettingsSection(
+        title = tr("自定义文件命名格式"),
+        icon = Icons.Default.Edit,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_FILE_NAMING),
+    ) {
         Text(
             text = tr("仅定制录播场次文件夹名与导出作品文件名；场次内部视频、弹幕与字幕协议文件保持固定，确保媒体库与剪辑链路稳定"),
             style = MaterialTheme.typography.bodySmall,
@@ -4363,7 +4600,11 @@ private fun BilibiliAutoUploadSettingsSection(
     ).sanitized()
     val hasPendingChanges = draftConfig != current
 
-    SettingsSection(title = tr("B 站自动投稿设置"), icon = Icons.Default.CloudUpload) {
+    SettingsSection(
+        title = tr("B 站自动投稿设置"),
+        icon = Icons.Default.CloudUpload,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_BILIBILI_UPLOAD),
+    ) {
         Text(
             text = tr("录制或转封装完成后自动按模板分片上传至 B 站（不会删除本地录像）；也可在单主播设置里按房间覆写"),
             style = MaterialTheme.typography.bodySmall,
@@ -4604,6 +4845,7 @@ private fun ReplayCleanupSettingsSection(
         icon = Icons.Default.DeleteSweep,
         modifier = Modifier
             .testTag("settings-replay-cleanup-section")
+            .guideAnchor(GuideAnchorId.SETTINGS_SECTION_REPLAY_CLEANUP)
             .onGloballyPositioned { coords ->
                 sectionTopPx = coords.positionInParent().y.roundToInt()
             },
@@ -4916,16 +5158,19 @@ private fun PlatformsSettingsTab(
     credentialRevision: Int,
     onSnackbar: (String) -> Unit,
     onError: (String) -> Unit,
+    onStartPlatformsGuide: (() -> Unit)? = null,
 ) {
     val coroutineScope = rememberCoroutineScope()
     val language = LocalAppLanguage.current
     var pendingImport by remember { mutableStateOf<Pair<ImportedConfig, MergeOutcome>?>(null) }
 
-    PlatformAccountsSection(
-        credentialRevision = credentialRevision,
-        onSnackbar = onSnackbar,
-        onError = onError,
-    )
+    Box(modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SETTINGS_SECTION_PLATFORM_ACCOUNTS)) {
+        PlatformAccountsSection(
+            credentialRevision = credentialRevision,
+            onSnackbar = onSnackbar,
+            onError = onError,
+        )
+    }
 
     BilibiliAutoUploadSettingsSection(
         config = config,
@@ -4933,7 +5178,14 @@ private fun PlatformsSettingsTab(
         onSnackbar = onSnackbar,
     )
 
-    SettingsSection(title = tr("移动端与跨设备数据互通 (备份与同步)"), icon = Icons.Default.SwapHoriz) {
+    SettingsSection(
+        title = tr("移动端与跨设备数据互通 (备份与同步)"),
+        icon = Icons.Default.SwapHoriz,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_CONFIG_TRANSFER),
+        trailing = onStartPlatformsGuide?.let { start ->
+            { InlineGuideTrigger(onClick = start) }
+        },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -5099,9 +5351,18 @@ private fun GeneralSettingsTab(
     isCheckingUpdate: Boolean,
     onCheckUpdate: () -> Unit,
     onSnackbar: (String) -> Unit,
+    completedGuideTourIds: Set<String> = emptySet(),
+    onStartGuideTour: ((GuideTourId, GuideStartSource) -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
-    SettingsSection(title = tr("界面外观与主题风格"), icon = Icons.Default.Palette) {
+    SettingsSection(
+        title = tr("界面外观与主题风格"),
+        icon = Icons.Default.Palette,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_GENERAL_APPEARANCE),
+        trailing = onStartGuideTour?.let { start ->
+            { InlineGuideTrigger(onClick = { start(GuideTourId.POWER_USER_TIPS, GuideStartSource.SETTINGS_INLINE) }) }
+        },
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -5218,7 +5479,18 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SettingsSection(title = tr("外部专业播放器与字幕挂载联动"), icon = Icons.Default.PlayCircle) {
+    GuideHubSection(
+        completedTourIds = completedGuideTourIds,
+        onStartTour = { tourId, source -> onStartGuideTour?.invoke(tourId, source) },
+        onOpenUsage = onOpenUsage,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_GENERAL_GUIDE_HUB),
+    )
+
+    SettingsSection(
+        title = tr("外部专业播放器与字幕挂载联动"),
+        icon = Icons.Default.PlayCircle,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_GENERAL_PLAYER),
+    ) {
         val detectedPlayers by produceState(initialValue = emptyList<DesktopUtils.KnownPlayer>()) {
             value = withContext(Dispatchers.IO) { DesktopUtils.detectInstalledPlayers() }
         }
@@ -5313,7 +5585,11 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SettingsSection(title = tr("桌面系统托盘与常驻行为"), icon = Icons.Default.DesktopWindows) {
+    SettingsSection(
+        title = tr("桌面系统托盘与常驻行为"),
+        icon = Icons.Default.DesktopWindows,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_GENERAL_TRAY),
+    ) {
         val autoStartScope = rememberCoroutineScope()
         val autoStartAvailability = remember { WindowsAutoStart.availability() }
         val autoStartSupported = autoStartAvailability is WindowsAutoStart.Availability.Supported
@@ -5448,11 +5724,17 @@ private fun GeneralSettingsTab(
         }
     }
 
-    SystemLogSettingsSection(onSnackbar = onSnackbar)
+    SystemLogSettingsSection(
+        onSnackbar = onSnackbar,
+        modifier = Modifier.guideAnchor(GuideAnchorId.SETTINGS_SECTION_GENERAL_LOG),
+    )
 }
 
 @Composable
-private fun SystemLogSettingsSection(onSnackbar: (String) -> Unit) {
+private fun SystemLogSettingsSection(
+    onSnackbar: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val language = LocalAppLanguage.current
     val logLines by AppLog.lines.collectAsState()
     val logListState = rememberLazyListState()
@@ -5463,7 +5745,7 @@ private fun SystemLogSettingsSection(onSnackbar: (String) -> Unit) {
         }
     }
 
-    SettingsSection(title = tr("系统运行日志"), icon = Icons.Default.Terminal) {
+    SettingsSection(title = tr("系统运行日志"), icon = Icons.Default.Terminal, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,

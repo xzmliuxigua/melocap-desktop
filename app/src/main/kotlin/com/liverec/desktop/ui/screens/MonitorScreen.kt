@@ -83,6 +83,8 @@ import com.liverec.desktop.replay.selectHotkeyTarget
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.NavItem
 import com.liverec.desktop.ui.components.*
+import com.liverec.desktop.ui.guide.GuideAnchorId
+import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.i18n.MonitorStrings
@@ -852,6 +854,7 @@ private fun MonitorWorkbenchBody(
                         DesktopTonalButton(
                             onClick = onToggleScheduling,
                             contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.guideAnchor(GuideAnchorId.MONITOR_SCHEDULING_TOGGLE),
                         ) {
                             Box(
                                 modifier = Modifier
@@ -875,12 +878,14 @@ private fun MonitorWorkbenchBody(
                         onBatchCheck = onBatchCheck,
                         onManualRecord = onManualRecord,
                         onSniffer = onSniffer,
+                        modifier = Modifier.guideAnchor(GuideAnchorId.MONITOR_TOOLS_MENU),
                     )
                     if (wide) {
                         AppTooltip(if (showInspector) ms.inspectorHideTooltip else ms.inspectorShowTooltip) {
                             DesktopGhostButton(
                                 onClick = onToggleInspector,
                                 hoverWash = true,
+                                modifier = Modifier.guideAnchor(GuideAnchorId.MONITOR_INSPECTOR_TOGGLE),
                             ) {
                                 Icon(
                                     Icons.AutoMirrored.Outlined.ViewSidebar,
@@ -891,7 +896,7 @@ private fun MonitorWorkbenchBody(
                             }
                         }
                     }
-                    if (streamers.isNotEmpty()) AddRoomButton(onAdd)
+                    if (streamers.isNotEmpty()) AddRoomButton(onAdd, Modifier.guideAnchor(GuideAnchorId.MONITOR_ADD_STREAMER))
                 },
             )
 
@@ -944,7 +949,8 @@ private fun MonitorWorkbenchBody(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 24.dp, end = 24.dp + animatedReservedEndDp, top = 12.dp),
+                        .padding(start = 24.dp, end = 24.dp + animatedReservedEndDp, top = 12.dp)
+                        .guideAnchor(GuideAnchorId.MONITOR_CONTENT_AREA),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     if (streamers.isNotEmpty()) MonitorFilterSearchBar(
@@ -981,7 +987,15 @@ private fun MonitorWorkbenchBody(
                                 .padding(bottom = 18.dp)
                                 .appleCardSurface(AppDimens.RadiusCard),
                             action = if (emptyConfig) {
-                                { AddRoomButton(onAdd, Modifier.focusRequester(addFocus).height(36.dp)) }
+                                {
+                                    AddRoomButton(
+                                        onAdd,
+                                        Modifier
+                                            .focusRequester(addFocus)
+                                            .height(36.dp)
+                                            .guideAnchor(GuideAnchorId.MONITOR_ADD_STREAMER),
+                                    )
+                                }
                             } else {
                                 { MonitorButton(ms.clearFiltersLabel, onClearFilters, tonal = true) }
                             },
@@ -1250,6 +1264,7 @@ private fun MonitorToolsDropdown(
     onBatchCheck: () -> Unit,
     onManualRecord: () -> Unit,
     onSniffer: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     var expanded by remember { mutableStateOf(false) }
     val isDark = AppleColors.isDark
@@ -1260,7 +1275,7 @@ private fun MonitorToolsDropdown(
             Triple(Icons.Outlined.Download, ms.snifferLabel, onSniffer),
         )
     }
-    Box {
+    Box(modifier = modifier) {
         DesktopGhostButton(
             onClick = { expanded = true },
             hoverWash = true,
