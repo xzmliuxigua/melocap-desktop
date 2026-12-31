@@ -245,6 +245,7 @@ fun MainWindow(
     onCloseWindow: (() -> Unit)? = null,
     hotkeyStatusFlow: StateFlow<HotkeyStatus>? = null,
     onExitComparison: (() -> Unit)? = null,
+    onPlayerFullscreenChanged: ((Boolean) -> Unit)? = null,
 ) {
     val showcasePreview = ShowcaseWorkspace.enabled
     var confirmExitComparison by remember { mutableStateOf(false) }
@@ -449,6 +450,14 @@ fun MainWindow(
     val overviewTourSeenAt by MonitorHost.store.overviewTourSeenAtMillis.collectAsState()
     val completedGuideTourIds by MonitorHost.store.completedGuideTourIds.collectAsState()
     var onboardingDismissed by remember { mutableStateOf(false) }
+    var playerFullscreen by remember { mutableStateOf(false) }
+    val latestOnPlayerFullscreenChanged by rememberUpdatedState(onPlayerFullscreenChanged)
+    LaunchedEffect(playerFullscreen) {
+        latestOnPlayerFullscreenChanged?.invoke(playerFullscreen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { latestOnPlayerFullscreenChanged?.invoke(false) }
+    }
 
     // 根部只订阅主题模式、界面语言与关闭策略；录制/回放/转码/主播状态全部下沉到侧栏角标与各页面内部。
     val themeMode by remember {
@@ -694,7 +703,7 @@ fun MainWindow(
             LocalWindowChromeActions provides chromeActions,
             LocalGuideAnchorRegistry provides guideRegistry,
         ) {
-            val isFloatingWindow = windowScope != null && windowState?.placement == WindowPlacement.Floating
+            val isFloatingWindow = windowScope != null && windowState?.placement == WindowPlacement.Floating && !playerFullscreen
             val frameModifier = if (isFloatingWindow) {
                 Modifier.fillMaxSize().border(0.8.dp, AppleColors.HairlineBorderLight.copy(alpha = 0.72f))
             } else {
@@ -1258,7 +1267,10 @@ fun MainWindow(
                 LaunchedEffect(playback) {
                     if (playback == null && activePlayback != null) {
                         delay(200L)
-                        if (latestPlayback == null) activePlayback = null
+                        if (latestPlayback == null) {
+                            activePlayback = null
+                            playerFullscreen = false
+                        }
                     }
                 }
                 AnimatedVisibility(
@@ -1292,6 +1304,7 @@ fun MainWindow(
                                         guideController.currentStep?.destination?.playerOpenDensity == true,
                                     forceClipBarOpen = current.demoSession != null &&
                                         guideController.currentStep?.destination?.playerOpenClipBar == true,
+                                    onFullscreenChanged = { playerFullscreen = it },
                                 )
                             }
                         }

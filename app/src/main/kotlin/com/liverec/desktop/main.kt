@@ -954,20 +954,27 @@ fun main(args: Array<String>) {
                 }
             }
             val isDarkTheme = themeMode != "light"
-            var appliedWindowThemeOnce by remember { mutableStateOf(false) }
-            LaunchedEffect(isOpen, isDarkTheme) {
+            var playerFullscreen by remember { mutableStateOf(false) }
+            var lastAppliedDarkTheme by remember { mutableStateOf<Boolean?>(null) }
+            LaunchedEffect(isOpen, isDarkTheme, playerFullscreen) {
                 if (isOpen) {
-                    // 首次启动立刻同步 DWM；运行时切主题延迟到扩散动效收尾后再调 dwmapi，避免 DWM 同步 IPC 抢占首帧
-                    if (appliedWindowThemeOnce) {
+                    val themeChanged = lastAppliedDarkTheme != null && lastAppliedDarkTheme != isDarkTheme
+                    // 仅在运行时切换主题时延迟到扩散动效收尾后再调 dwmapi；全屏切换立刻同步圆角避免露缝
+                    if (themeChanged) {
                         kotlinx.coroutines.delay(com.liverec.desktop.ui.components.AppMotion.ThemeRevealDurationMs.toLong() + 60L)
                     }
-                    appliedWindowThemeOnce = true
+                    lastAppliedDarkTheme = isDarkTheme
                     val caption = if (isDarkTheme) {
                         com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
                     } else {
                         com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
                     }
-                    com.liverec.desktop.ui.WindowsWindowTheme.apply(window, isDarkTheme, caption)
+                    com.liverec.desktop.ui.WindowsWindowTheme.apply(
+                        window = window,
+                        isDark = isDarkTheme,
+                        captionColor = caption,
+                        roundedCorners = !playerFullscreen,
+                    )
                 }
             }
             LaunchedEffect(isOpen, bringToFrontNonce) {
@@ -983,6 +990,7 @@ fun main(args: Array<String>) {
                 windowScope = this,
                 onCloseWindow = closeWindowAction,
                 hotkeyStatusFlow = hotkeyManager.status,
+                onPlayerFullscreenChanged = { playerFullscreen = it },
             )
 
             if (isOpen) {
@@ -1007,17 +1015,64 @@ fun main(args: Array<String>) {
                 height = androidx.compose.ui.unit.Dp(popoutSavedDims.second.toFloat()),
                 position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
             )
-            val popoutFullscreen = popoutState.placement == WindowPlacement.Fullscreen
-            LaunchedEffect(popoutState.size, popoutState.placement) {
-                if (popoutState.placement == WindowPlacement.Floating &&
+            var popoutWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+            var popoutBorderlessFullscreen by remember { mutableStateOf(false) }
+            var popoutFullscreenSnapshot by remember {
+                mutableStateOf<com.liverec.desktop.ui.components.WindowsNativeWindowOps.BorderlessFullscreenSnapshot?>(null)
+            }
+            var popoutPreFullscreenPlacement by remember { mutableStateOf(WindowPlacement.Floating) }
+            val popoutFullscreen = popoutBorderlessFullscreen || popoutState.placement == WindowPlacement.Fullscreen
+            val setPopoutFullscreen: (Boolean) -> Unit = { next ->
+                val win = popoutWindowRef
+                if (next) {
+                    if (!popoutFullscreen) {
+                        val snapshot = if (win != null && com.sun.jna.Platform.isWindows()) {
+                            com.liverec.desktop.ui.components.WindowsNativeWindowOps.enterBorderlessFullscreen(win)
+                        } else {
+                            null
+                        }
+                        if (snapshot != null) {
+                            popoutFullscreenSnapshot = snapshot
+                            popoutBorderlessFullscreen = true
+                        } else {
+                            if (popoutState.placement != WindowPlacement.Fullscreen) {
+                                popoutPreFullscreenPlacement = popoutState.placement
+                            }
+                            popoutState.placement = WindowPlacement.Fullscreen
+                        }
+                    }
+                } else {
+                    val snapshot = popoutFullscreenSnapshot
+                    if (snapshot != null) {
+                        if (win != null) {
+                            val exited = com.liverec.desktop.ui.components.WindowsNativeWindowOps.exitBorderlessFullscreen(win, snapshot)
+                            if (!exited) {
+                                AppLog.w(TAG, "独立监控室退出无边框全屏返回失败，已重置全屏状态")
+                            }
+                        }
+                        popoutFullscreenSnapshot = null
+                        popoutBorderlessFullscreen = false
+                    }
+                    if (popoutState.placement == WindowPlacement.Fullscreen) {
+                        popoutState.placement = popoutPreFullscreenPlacement
+                    }
+                }
+            }
+            LaunchedEffect(popoutState.size, popoutState.placement, popoutFullscreen) {
+                if (!popoutFullscreen &&
+                    popoutState.placement == WindowPlacement.Floating &&
                     popoutState.size.width != androidx.compose.ui.unit.Dp.Unspecified &&
                     popoutState.size.height != androidx.compose.ui.unit.Dp.Unspecified
                 ) {
                     kotlinx.coroutines.delay(500L)
-                    com.liverec.desktop.multiview.MultiViewController.savePopoutSize(
-                        popoutState.size.width.value.toInt(),
-                        popoutState.size.height.value.toInt(),
-                    )
+                    val win = popoutWindowRef
+                    val isMaximizedNow = (((win as? java.awt.Frame)?.extendedState ?: 0) and java.awt.Frame.MAXIMIZED_BOTH) != 0
+                    if (win != null && !popoutFullscreen && !isMaximizedNow && popoutState.placement == WindowPlacement.Floating) {
+                        com.liverec.desktop.multiview.MultiViewController.savePopoutSize(
+                            win.width,
+                            win.height,
+                        )
+                    }
                 }
             }
             Window(
@@ -1030,19 +1085,15 @@ fun main(args: Array<String>) {
                     if (event.type == androidx.compose.ui.input.key.KeyEventType.KeyDown) {
                         when (event.key) {
                             androidx.compose.ui.input.key.Key.F11 -> {
-                                popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
-                                    WindowPlacement.Floating
-                                } else {
-                                    WindowPlacement.Fullscreen
-                                }
+                                setPopoutFullscreen(!popoutFullscreen)
                                 true
                             }
                             androidx.compose.ui.input.key.Key.Escape -> {
                                 if (com.liverec.desktop.multiview.MultiViewController.state.value.focusedSlotIndex != null) {
                                     com.liverec.desktop.multiview.MultiViewController.clearFocusSlot()
                                     true
-                                } else if (popoutState.placement == WindowPlacement.Fullscreen) {
-                                    popoutState.placement = WindowPlacement.Floating
+                                } else if (popoutFullscreen) {
+                                    setPopoutFullscreen(false)
                                     true
                                 } else {
                                     false
@@ -1070,19 +1121,30 @@ fun main(args: Array<String>) {
                 }
                 DisposableEffect(window) {
                     multiViewPopoutWindowRef = window
-                    onDispose { if (multiViewPopoutWindowRef === window) multiViewPopoutWindowRef = null }
+                    popoutWindowRef = window
+                    onDispose {
+                        if (multiViewPopoutWindowRef === window) multiViewPopoutWindowRef = null
+                        if (popoutWindowRef === window) popoutWindowRef = null
+                        popoutFullscreenSnapshot = null
+                        popoutBorderlessFullscreen = false
+                    }
                 }
                 val popoutDark = themeMode != "light"
                 val popoutCard3d by remember {
                     MonitorHost.config.map { it.card3dEffectsEnabled }.distinctUntilChanged()
                 }.collectAsState(initial = MonitorHost.config.value.card3dEffectsEnabled)
-                LaunchedEffect(popoutDark) {
+                LaunchedEffect(popoutDark, popoutFullscreen) {
                     val caption = if (popoutDark) {
                         com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
                     } else {
                         com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
                     }
-                    com.liverec.desktop.ui.WindowsWindowTheme.apply(window, popoutDark, caption)
+                    com.liverec.desktop.ui.WindowsWindowTheme.apply(
+                        window = window,
+                        isDark = popoutDark,
+                        captionColor = caption,
+                        roundedCorners = !popoutFullscreen,
+                    )
                 }
                 LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
                     androidx.compose.runtime.CompositionLocalProvider(
@@ -1092,13 +1154,7 @@ fun main(args: Array<String>) {
                             isPopoutWindow = true,
                             hostVisible = !popoutState.isMinimized,
                             isFullscreen = popoutFullscreen,
-                            onToggleFullscreen = {
-                                popoutState.placement = if (popoutState.placement == WindowPlacement.Fullscreen) {
-                                    WindowPlacement.Floating
-                                } else {
-                                    WindowPlacement.Fullscreen
-                                }
-                            },
+                            onToggleFullscreen = { setPopoutFullscreen(!popoutFullscreen) },
                             onDockToMain = {
                                 com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
                                 com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)

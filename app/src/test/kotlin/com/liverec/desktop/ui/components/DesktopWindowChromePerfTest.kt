@@ -32,11 +32,114 @@ import java.awt.Dimension
 import java.awt.Point
 import java.awt.Rectangle
 import java.awt.Window
+import com.sun.jna.platform.win32.WinUser
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import javax.swing.SwingUtilities
 
 class DesktopWindowChromePerfTest {
+
+    @Test
+    fun `computeBorderlessFullscreenStyles strips frame and maximize bits while keeping visibility and topmost`() {
+        val style = WinUser.WS_OVERLAPPEDWINDOW or
+            WinUser.WS_VISIBLE or
+            WinUser.WS_CLIPCHILDREN or
+            WinUser.WS_CLIPSIBLINGS or
+            WinUser.WS_POPUP or
+            WinUser.WS_MAXIMIZE or
+            WinUser.WS_BORDER or
+            WinUser.WS_DLGFRAME
+        val exStyle = WindowsNativeWindowOps.WS_EX_DLGMODALFRAME or
+            WindowsNativeWindowOps.WS_EX_WINDOWEDGE or
+            WindowsNativeWindowOps.WS_EX_CLIENTEDGE or
+            WindowsNativeWindowOps.WS_EX_STATICEDGE or
+            WindowsNativeWindowOps.WS_EX_TOPMOST
+
+        val (fsStyle, fsExStyle) = WindowsNativeWindowOps.computeBorderlessFullscreenStyles(style, exStyle)
+        assertEquals(0, fsStyle and WinUser.WS_CAPTION)
+        assertEquals(0, fsStyle and WinUser.WS_THICKFRAME)
+        assertEquals(0, fsStyle and WinUser.WS_SYSMENU)
+        assertEquals(0, fsStyle and WinUser.WS_MINIMIZEBOX)
+        assertEquals(0, fsStyle and WinUser.WS_MAXIMIZEBOX)
+        assertEquals(0, fsStyle and WinUser.WS_BORDER)
+        assertEquals(0, fsStyle and WinUser.WS_DLGFRAME)
+        assertEquals(0, fsStyle and WinUser.WS_MAXIMIZE)
+        assertTrue((fsStyle and WinUser.WS_VISIBLE) != 0)
+        assertTrue((fsStyle and WinUser.WS_CLIPCHILDREN) != 0)
+        assertTrue((fsStyle and WinUser.WS_CLIPSIBLINGS) != 0)
+        assertTrue((fsStyle and WinUser.WS_POPUP) != 0)
+
+        assertEquals(0, fsExStyle and WindowsNativeWindowOps.WS_EX_DLGMODALFRAME)
+        assertEquals(0, fsExStyle and WindowsNativeWindowOps.WS_EX_WINDOWEDGE)
+        assertEquals(0, fsExStyle and WindowsNativeWindowOps.WS_EX_CLIENTEDGE)
+        assertEquals(0, fsExStyle and WindowsNativeWindowOps.WS_EX_STATICEDGE)
+        assertTrue((fsExStyle and WindowsNativeWindowOps.WS_EX_TOPMOST) != 0)
+    }
+
+    @Test
+    fun `computeRestoredWindowStyles restores frame clears stale max-min and preserves live topmost toggle`() {
+        val savedStyle = WinUser.WS_OVERLAPPEDWINDOW or WinUser.WS_MAXIMIZE or WinUser.WS_MINIMIZE or WinUser.WS_VISIBLE
+        val savedExWithoutTopMost = WindowsNativeWindowOps.WS_EX_WINDOWEDGE
+        val savedExWithTopMost = WindowsNativeWindowOps.WS_EX_WINDOWEDGE or WindowsNativeWindowOps.WS_EX_TOPMOST
+
+        // 全屏期间用户开启置顶：退出后应保留 WS_EX_TOPMOST，同时清除陈旧的最大化/最小化位
+        val (restoredStyleOn, restoredExOn) = WindowsNativeWindowOps.computeRestoredWindowStyles(
+            savedStyle = savedStyle,
+            savedExStyle = savedExWithoutTopMost,
+            currentStyle = WinUser.WS_VISIBLE,
+            currentExStyle = WindowsNativeWindowOps.WS_EX_TOPMOST,
+        )
+        assertTrue((restoredStyleOn and WinUser.WS_CAPTION) != 0)
+        assertTrue((restoredStyleOn and WinUser.WS_THICKFRAME) != 0)
+        assertTrue((restoredStyleOn and WinUser.WS_VISIBLE) != 0)
+        assertEquals(0, restoredStyleOn and WinUser.WS_MAXIMIZE)
+        assertEquals(0, restoredStyleOn and WinUser.WS_MINIMIZE)
+        assertTrue((restoredExOn and WindowsNativeWindowOps.WS_EX_WINDOWEDGE) != 0)
+        assertTrue((restoredExOn and WindowsNativeWindowOps.WS_EX_TOPMOST) != 0)
+
+        // 全屏期间用户关闭置顶：退出后不得把旧 WS_EX_TOPMOST 强行写回
+        val (_, restoredExOff) = WindowsNativeWindowOps.computeRestoredWindowStyles(
+            savedStyle = savedStyle,
+            savedExStyle = savedExWithTopMost,
+            currentStyle = 0,
+            currentExStyle = 0,
+        )
+        assertTrue((restoredExOff and WindowsNativeWindowOps.WS_EX_WINDOWEDGE) != 0)
+        assertEquals(0, restoredExOff and WindowsNativeWindowOps.WS_EX_TOPMOST)
+
+        // Win32 Z 序句柄：置顶用 HWND_TOPMOST(-1)，取消置顶必须用 HWND_NOTOPMOST(-2)
+        assertEquals(
+            WindowsNativeWindowOps.HWND_TOPMOST,
+            WindowsNativeWindowOps.resolveFullscreenInsertAfter(isTopMost = true),
+        )
+        assertEquals(
+            WindowsNativeWindowOps.HWND_NOTOPMOST,
+            WindowsNativeWindowOps.resolveFullscreenInsertAfter(isTopMost = false),
+        )
+    }
+
+    @Test
+    fun `borderless fullscreen safely no-ops on undisplayable window`() {
+        val window = Window(null)
+        try {
+            assertEquals(null, WindowsNativeWindowOps.enterBorderlessFullscreen(window))
+            val dummySnapshot = WindowsNativeWindowOps.BorderlessFullscreenSnapshot(
+                style = WinUser.WS_OVERLAPPEDWINDOW,
+                exStyle = 0,
+                wasMaximized = false,
+                placementFlags = 0,
+                placementShowCmd = WinUser.SW_SHOWNORMAL,
+                minPosition = Point(0, 0),
+                maxPosition = Point(0, 0),
+                normalRect = Rectangle(0, 0, 1200, 740),
+                fallbackWindowRect = Rectangle(0, 0, 1200, 740),
+                hadPlacement = false,
+            )
+            assertFalse(WindowsNativeWindowOps.exitBorderlessFullscreen(window, dummySnapshot))
+        } finally {
+            window.dispose()
+        }
+    }
 
     @Test
     fun `packScreenPoint preserves positive and negative multi-monitor coordinates`() {

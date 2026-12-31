@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui.components
 
+import com.liverec.desktop.core.AppLog
+import com.liverec.desktop.ui.WindowsWindowTheme
 import com.sun.jna.Native
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
@@ -10,6 +12,7 @@ import com.sun.jna.ptr.IntByReference
 import java.awt.Component
 import java.awt.Container
 import java.awt.Dimension
+import java.awt.Frame
 import java.awt.GraphicsEnvironment
 import java.awt.Point
 import java.awt.Rectangle
@@ -34,6 +37,7 @@ import kotlin.math.roundToInt
  *    `SetWindowPos` 可保证锚定边缘 0px 抖动，并严格执行逻辑最小安全尺寸（980x640）。
  */
 internal object WindowsNativeWindowOps {
+    private const val TAG = "WindowsNativeWindowOps"
     internal const val EDGE_LEFT = 1
     internal const val EDGE_RIGHT = 2
     internal const val EDGE_TOP = 4
@@ -51,6 +55,292 @@ internal object WindowsNativeWindowOps {
     private const val SWP_NOACTIVATE = 0x0010
     private const val CANCEL_TIMEOUT_MS = 100
     private const val MAX_TRAVERSED_HWNDS = 64
+
+    internal const val WS_EX_DLGMODALFRAME = 0x00000001
+    internal const val WS_EX_TOPMOST = 0x00000008
+    internal const val WS_EX_WINDOWEDGE = 0x00000100
+    internal const val WS_EX_CLIENTEDGE = 0x00000200
+    internal const val WS_EX_STATICEDGE = 0x00020000
+
+    internal const val FULLSCREEN_STRIP_STYLE_MASK =
+        WinUser.WS_CAPTION or
+            WinUser.WS_THICKFRAME or
+            WinUser.WS_MINIMIZEBOX or
+            WinUser.WS_MAXIMIZEBOX or
+            WinUser.WS_SYSMENU or
+            WinUser.WS_BORDER or
+            WinUser.WS_DLGFRAME or
+            WinUser.WS_MAXIMIZE
+
+    internal const val FULLSCREEN_STRIP_EXSTYLE_MASK =
+        WS_EX_DLGMODALFRAME or
+            WS_EX_WINDOWEDGE or
+            WS_EX_CLIENTEDGE or
+            WS_EX_STATICEDGE
+
+    internal val HWND_TOPMOST = WinDef.HWND(Pointer.createConstant(-1L))
+    internal val HWND_NOTOPMOST = WinDef.HWND(Pointer.createConstant(-2L))
+
+    /** 根据当前期望置顶状态选择 Win32 Z 序句柄（取消置顶必须传 `HWND_NOTOPMOST`，不可传 `HWND_TOP`）。 */
+    internal fun resolveFullscreenInsertAfter(isTopMost: Boolean): WinDef.HWND =
+        if (isTopMost) HWND_TOPMOST else HWND_NOTOPMOST
+
+    /** 进入 Win32 无边框全屏前保存的不可变窗口状态快照，供退出全屏时精确还原。 */
+    internal data class BorderlessFullscreenSnapshot(
+        val style: Int,
+        val exStyle: Int,
+        val wasMaximized: Boolean,
+        val placementFlags: Int,
+        val placementShowCmd: Int,
+        val minPosition: Point,
+        val maxPosition: Point,
+        val normalRect: Rectangle,
+        val fallbackWindowRect: Rectangle,
+        val hadPlacement: Boolean,
+    )
+
+    /**
+     * 计算无边框全屏所需的 `GWL_STYLE` / `GWL_EXSTYLE`：
+     * 剥离标题栏、边框与最大化位，保留 `WS_VISIBLE`、`WS_CLIPCHILDREN`、`WS_CLIPSIBLINGS`、
+     * `WS_POPUP`、`WS_EX_TOPMOST`、`WS_EX_APPWINDOW` 等关键运行位。
+     */
+    internal fun computeBorderlessFullscreenStyles(style: Int, exStyle: Int): Pair<Int, Int> {
+        val fsStyle = style and FULLSCREEN_STRIP_STYLE_MASK.inv()
+        val fsExStyle = exStyle and FULLSCREEN_STRIP_EXSTYLE_MASK.inv()
+        return fsStyle to fsExStyle
+    }
+
+    /**
+     * 计算退出无边框全屏时应还原的 `GWL_STYLE` / `GWL_EXSTYLE`：
+     * - 清除陈旧的 `WS_MAXIMIZE` / `WS_MINIMIZE`，交由随后的 `SetWindowPlacement` 统一恢复；
+     * - 保留当前实时的 `WS_VISIBLE` 与 `WS_EX_TOPMOST`，确保全屏期间切换过的“窗口置顶”不被覆盖。
+     */
+    internal fun computeRestoredWindowStyles(
+        savedStyle: Int,
+        savedExStyle: Int,
+        currentStyle: Int,
+        currentExStyle: Int,
+    ): Pair<Int, Int> {
+        val clearStyleMask = WinUser.WS_MAXIMIZE or WinUser.WS_MINIMIZE or WinUser.WS_VISIBLE
+        val restoredStyle = (savedStyle and clearStyleMask.inv()) or (currentStyle and WinUser.WS_VISIBLE)
+        val restoredExStyle = (savedExStyle and WS_EX_TOPMOST.inv()) or (currentExStyle and WS_EX_TOPMOST)
+        return restoredStyle to restoredExStyle
+    }
+
+    /**
+     * 进入 Win32 原生无边框全屏（替代 AWT 独占全屏 `GraphicsDevice.setFullScreenWindow`）：
+     * 在多屏场景下点击主屏不会触发 JDK `Win32FSWindowAdapter.windowDeactivated` 强制最小化，
+     * 同时覆盖任务栏并完整保留“窗口置顶”与原显示器定位。
+     */
+    fun enterBorderlessFullscreen(window: Window): BorderlessFullscreenSnapshot? {
+        if (!Platform.isWindows() || !window.isDisplayable) return null
+        val hwnd = resolveHwnd(window) ?: return null
+        val hMonitor = runCatching {
+            User32.INSTANCE.MonitorFromWindow(hwnd, WinUser.MONITOR_DEFAULTTONEAREST)
+        }.onFailure {
+            AppLog.w(TAG, "获取全屏目标显示器失败：${it.message}", it)
+        }.getOrNull() ?: return null
+        val monitorInfo = WinUser.MONITORINFO().apply { cbSize = size() }
+        val gotMonitor = runCatching {
+            User32.INSTANCE.GetMonitorInfo(hMonitor, monitorInfo).booleanValue()
+        }.getOrDefault(false)
+        if (!gotMonitor) return null
+        val rcMonitor = monitorInfo.rcMonitor
+        val monX = rcMonitor.left
+        val monY = rcMonitor.top
+        val monW = rcMonitor.right - rcMonitor.left
+        val monH = rcMonitor.bottom - rcMonitor.top
+        if (monW <= 0 || monH <= 0) return null
+
+        val style = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_STYLE)
+        val exStyle = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_EXSTYLE)
+        val wp = WinUser.WINDOWPLACEMENT().apply { length = size() }
+        val hadPlacement = runCatching {
+            User32.INSTANCE.GetWindowPlacement(hwnd, wp).booleanValue()
+        }.getOrDefault(false)
+        val fallbackRect = getPhysicalWindowRect(window) ?: run {
+            val (sx, sy) = getDpiScale(window)
+            val b = window.bounds
+            Rectangle(
+                (b.x * sx).roundToInt(),
+                (b.y * sy).roundToInt(),
+                (b.width * sx).roundToInt().coerceAtLeast(1),
+                (b.height * sy).roundToInt().coerceAtLeast(1),
+            )
+        }
+
+        val frame = window as? Frame
+        val originalExtendedState = frame?.extendedState ?: 0
+        val wasMaximized = (originalExtendedState and Frame.MAXIMIZED_BOTH) == Frame.MAXIMIZED_BOTH ||
+            (style and WinUser.WS_MAXIMIZE) != 0 ||
+            (hadPlacement && wp.showCmd == WinUser.SW_SHOWMAXIMIZED)
+
+        val snapshot = BorderlessFullscreenSnapshot(
+            style = style,
+            exStyle = exStyle,
+            wasMaximized = wasMaximized,
+            placementFlags = if (hadPlacement) wp.flags else 0,
+            placementShowCmd = if (hadPlacement) wp.showCmd else WinUser.SW_SHOWNORMAL,
+            minPosition = if (hadPlacement) Point(wp.ptMinPosition.x, wp.ptMinPosition.y) else Point(0, 0),
+            maxPosition = if (hadPlacement) Point(wp.ptMaxPosition.x, wp.ptMaxPosition.y) else Point(0, 0),
+            normalRect = if (hadPlacement) {
+                val rc = wp.rcNormalPosition
+                Rectangle(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top)
+            } else {
+                Rectangle(fallbackRect)
+            },
+            fallbackWindowRect = Rectangle(fallbackRect),
+            hadPlacement = hadPlacement,
+        )
+
+        fun rollback() {
+            runCatching {
+                User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_STYLE, style)
+                User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, exStyle)
+                WindowsWindowTheme.setRoundedCorners(window, rounded = true)
+                User32.INSTANCE.SetWindowPos(
+                    hwnd,
+                    resolveFullscreenInsertAfter(window.isAlwaysOnTop),
+                    0,
+                    0,
+                    0,
+                    0,
+                    WinUser.SWP_NOMOVE or WinUser.SWP_NOSIZE or WinUser.SWP_NOOWNERZORDER or WinUser.SWP_FRAMECHANGED or SWP_NOACTIVATE,
+                )
+                if (frame != null && frame.extendedState != originalExtendedState) {
+                    frame.extendedState = originalExtendedState
+                }
+            }.onFailure {
+                AppLog.w(TAG, "回滚无边框全屏状态失败：${it.message}", it)
+            }
+        }
+
+        return try {
+            // 提前清除 AWT Maximized 状态，防止 WFramePeer 的 SW_RESTORE 在 SetWindowPos 之后把窗口缩回浮动尺寸
+            if (frame != null && wasMaximized) {
+                frame.extendedState = originalExtendedState and Frame.MAXIMIZED_BOTH.inv()
+            }
+
+            // 以 AWT window.isAlwaysOnTop 作为置顶唯一真值，避免与短暂残留的 WS_EX_TOPMOST 位竞态锁死置顶
+            val isTopMost = window.isAlwaysOnTop
+            val (fsStyle, fsExStyle) = computeBorderlessFullscreenStyles(style, exStyle)
+            val effectiveFsExStyle = if (isTopMost) {
+                fsExStyle or WS_EX_TOPMOST
+            } else {
+                fsExStyle and WS_EX_TOPMOST.inv()
+            }
+
+            User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_STYLE, fsStyle)
+            User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, effectiveFsExStyle)
+            WindowsWindowTheme.setRoundedCorners(window, rounded = false)
+
+            val positioned = User32.INSTANCE.SetWindowPos(
+                hwnd,
+                resolveFullscreenInsertAfter(isTopMost),
+                monX,
+                monY,
+                monW,
+                monH,
+                WinUser.SWP_NOOWNERZORDER or WinUser.SWP_FRAMECHANGED or WinUser.SWP_SHOWWINDOW,
+            )
+            if (!positioned) {
+                AppLog.w(TAG, "进入无边框全屏 SetWindowPos 失败，回滚原窗口样式")
+                rollback()
+                return null
+            }
+
+            window.invalidate()
+            window.validate()
+            window.repaint()
+            snapshot
+        } catch (t: Throwable) {
+            AppLog.w(TAG, "进入无边框全屏异常，已回滚原窗口样式：${t.message}", t)
+            rollback()
+            null
+        }
+    }
+
+    /** 退出 Win32 原生无边框全屏，精确恢复原窗口样式、圆角、位置/最大化状态并保留最新置顶状态。 */
+    fun exitBorderlessFullscreen(window: Window, snapshot: BorderlessFullscreenSnapshot): Boolean {
+        if (!Platform.isWindows() || !window.isDisplayable) return false
+        return runCatching {
+            val hwnd = resolveHwnd(window) ?: return@runCatching false
+            val currentStyle = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_STYLE)
+            val isTopMost = window.isAlwaysOnTop
+            val (restoredStyle, restoredExStyle) = computeRestoredWindowStyles(
+                savedStyle = snapshot.style,
+                savedExStyle = snapshot.exStyle,
+                currentStyle = currentStyle,
+                currentExStyle = if (isTopMost) WS_EX_TOPMOST else 0,
+            )
+            val insertAfter = resolveFullscreenInsertAfter(isTopMost)
+            val noActivateFlag = if (window.isFocused) 0 else SWP_NOACTIVATE
+
+            User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_STYLE, restoredStyle)
+            User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, restoredExStyle)
+            WindowsWindowTheme.setRoundedCorners(window, rounded = true)
+
+            var restoredByPlacement = false
+            if (snapshot.hadPlacement) {
+                val wp = WinUser.WINDOWPLACEMENT().apply {
+                    length = size()
+                    flags = snapshot.placementFlags
+                    showCmd = if (snapshot.wasMaximized) WinUser.SW_SHOWMAXIMIZED else WinUser.SW_SHOWNORMAL
+                    ptMinPosition = WinDef.POINT(snapshot.minPosition.x, snapshot.minPosition.y)
+                    ptMaxPosition = WinDef.POINT(snapshot.maxPosition.x, snapshot.maxPosition.y)
+                    val r = snapshot.normalRect
+                    rcNormalPosition = WinDef.RECT().apply {
+                        left = r.x
+                        top = r.y
+                        right = r.x + r.width
+                        bottom = r.y + r.height
+                    }
+                }
+                restoredByPlacement = User32.INSTANCE.SetWindowPlacement(hwnd, wp).booleanValue()
+            }
+            if (!restoredByPlacement) {
+                val fb = snapshot.fallbackWindowRect
+                User32.INSTANCE.SetWindowPos(
+                    hwnd,
+                    insertAfter,
+                    fb.x,
+                    fb.y,
+                    fb.width,
+                    fb.height,
+                    WinUser.SWP_NOOWNERZORDER or WinUser.SWP_FRAMECHANGED or noActivateFlag,
+                )
+            }
+
+            User32.INSTANCE.SetWindowPos(
+                hwnd,
+                insertAfter,
+                0,
+                0,
+                0,
+                0,
+                WinUser.SWP_NOMOVE or WinUser.SWP_NOSIZE or WinUser.SWP_NOOWNERZORDER or WinUser.SWP_FRAMECHANGED or noActivateFlag,
+            )
+
+            val frame = window as? Frame
+            if (frame != null) {
+                val nextState = if (snapshot.wasMaximized) {
+                    frame.extendedState or Frame.MAXIMIZED_BOTH
+                } else {
+                    frame.extendedState and Frame.MAXIMIZED_BOTH.inv()
+                }
+                if (frame.extendedState != nextState) {
+                    frame.extendedState = nextState
+                }
+            }
+
+            window.invalidate()
+            window.validate()
+            window.repaint()
+            true
+        }.onFailure {
+            AppLog.w(TAG, "退出无边框全屏异常：${it.message}", it)
+        }.getOrDefault(false)
+    }
 
     /**
      * 将物理屏幕坐标打包为 Win32 `LPARAM` (`MAKELPARAM(x, y)`)，

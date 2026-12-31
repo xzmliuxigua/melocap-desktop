@@ -18,10 +18,16 @@ internal object WindowsWindowTheme {
     private const val DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19
     private const val DWMWA_USE_IMMERSIVE_DARK_MODE = 20
     private const val DWMWA_WINDOW_CORNER_PREFERENCE = 33
+    private const val DWMWCP_DONOTROUND = 1
     private const val DWMWCP_ROUND = 2
     private const val DWMWA_CAPTION_COLOR = 35
 
-    fun apply(window: Window, isDark: Boolean, captionColor: Color) {
+    fun apply(
+        window: Window,
+        isDark: Boolean,
+        captionColor: Color,
+        roundedCorners: Boolean = true,
+    ) {
         if (!Platform.isWindows() || !window.isDisplayable) return
         runCatching {
             val pointer = Native.getComponentPointer(window) ?: return
@@ -35,13 +41,26 @@ internal object WindowsWindowTheme {
                 dwmSet.invokeInt(arrayOf(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, darkFlag, 4))
             }
 
-            // Windows 11 原生微圆角与外投影（Windows 10 不支持时返回非 0，直接忽略即可）
-            val cornerPref = IntByReference(DWMWCP_ROUND)
+            // Windows 11 原生微圆角与外投影（全屏时关闭圆角避免四角露缝；Windows 10 返回非 0 直接忽略）
+            val cornerPref = IntByReference(if (roundedCorners) DWMWCP_ROUND else DWMWCP_DONOTROUND)
             dwmSet.invokeInt(arrayOf(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref, 4))
 
             // Windows 11 支持精确标题栏底色；Windows 10 不支持时返回非 0，直接忽略即可
             val colorRef = IntByReference(toColorRef(captionColor))
             dwmSet.invokeInt(arrayOf(hwnd, DWMWA_CAPTION_COLOR, colorRef, 4))
+        }
+    }
+
+    /** 切换 Windows 11 原生窗口圆角偏好（无边框全屏时关闭，退出全屏后恢复）。 */
+    fun setRoundedCorners(window: Window, rounded: Boolean) {
+        if (!Platform.isWindows() || !window.isDisplayable) return
+        runCatching {
+            val pointer = Native.getComponentPointer(window) ?: return
+            val hwnd = WinDef.HWND(pointer)
+            val dwmSet = NativeLibrary.getInstance("dwmapi")
+                .getFunction("DwmSetWindowAttribute", Function.ALT_CONVENTION)
+            val cornerPref = IntByReference(if (rounded) DWMWCP_ROUND else DWMWCP_DONOTROUND)
+            dwmSet.invokeInt(arrayOf(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, cornerPref, 4))
         }
     }
 

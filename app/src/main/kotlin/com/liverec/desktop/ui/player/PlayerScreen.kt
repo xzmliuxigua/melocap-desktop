@@ -98,8 +98,11 @@ import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
+import com.liverec.desktop.ui.components.WindowsNativeWindowOps
+import com.sun.jna.Platform
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
 import com.liverec.desktop.danmaku.SuperChatLogic
@@ -226,7 +229,7 @@ private data class DanmakuDerivedMeta(
  * ## 桌面端独有的三个东西
  *
  * 1. **键盘快捷键**：空格/方向键/字母键，比鼠标点按钮快得多；
- * 2. **真全屏**：直接操作 `WindowState.placement`，不是假全屏；
+ * 2. **无边框全屏**：Windows 下优先走 Win32 无边框全屏（避免多屏失焦最小化），其它平台回退 `WindowState.placement`；
  * 3. **控制栏自动隐藏**：可见时占独立空间；播放时鼠标 2.5 秒不动，隐藏后归还画面空间。
  */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -249,6 +252,7 @@ fun PlayerScreen(
     demoSession: GuideDemoPlayerSession? = null,
     forceDensityOpen: Boolean = false,
     forceClipBarOpen: Boolean = false,
+    onFullscreenChanged: ((Boolean) -> Unit)? = null,
 ) {
     val isDemo = demoSession != null
     val guideActive = LocalGuideAnchorRegistry.current?.activeTourRunning == true
@@ -685,6 +689,11 @@ fun PlayerScreen(
 
     var fullscreen by remember { mutableStateOf(false) }
     var preFullscreenPlacement by remember { mutableStateOf(windowState?.placement ?: WindowPlacement.Floating) }
+    var borderlessFullscreenSnapshot by remember {
+        mutableStateOf<WindowsNativeWindowOps.BorderlessFullscreenSnapshot?>(null)
+    }
+    val hostWindow = LocalWindowDragScope.current?.window
+    val latestOnFullscreenChanged by rememberUpdatedState(onFullscreenChanged)
     var controlsVisible by remember { mutableStateOf(true) }
     var hudText by remember { mutableStateOf<String?>(null) }
     var hudNonce by remember { mutableStateOf(0L) }
@@ -1020,13 +1029,29 @@ fun PlayerScreen(
     val applyFullscreen: (Boolean) -> Unit = { next ->
         if (next != fullscreen) {
             if (next) {
-                windowState?.let {
-                    if (it.placement != WindowPlacement.Fullscreen) {
-                        preFullscreenPlacement = it.placement
+                val snapshot = if (hostWindow != null && Platform.isWindows()) {
+                    WindowsNativeWindowOps.enterBorderlessFullscreen(hostWindow)
+                } else {
+                    null
+                }
+                if (snapshot != null) {
+                    borderlessFullscreenSnapshot = snapshot
+                } else {
+                    windowState?.let {
+                        if (it.placement != WindowPlacement.Fullscreen) {
+                            preFullscreenPlacement = it.placement
+                        }
+                        it.placement = WindowPlacement.Fullscreen
                     }
-                    it.placement = WindowPlacement.Fullscreen
                 }
             } else {
+                val snapshot = borderlessFullscreenSnapshot
+                if (snapshot != null) {
+                    if (hostWindow != null) {
+                        WindowsNativeWindowOps.exitBorderlessFullscreen(hostWindow, snapshot)
+                    }
+                    borderlessFullscreenSnapshot = null
+                }
                 windowState?.let {
                     if (it.placement == WindowPlacement.Fullscreen) {
                         it.placement = preFullscreenPlacement
@@ -1034,6 +1059,7 @@ fun PlayerScreen(
                 }
             }
             fullscreen = next
+            latestOnFullscreenChanged?.invoke(next)
         }
     }
     val latestSubtitleAdjusting by rememberUpdatedState(subtitleAdjusting)
@@ -1063,13 +1089,21 @@ fun PlayerScreen(
                     }
                 }
             }
-            if (fullscreen) {
+            if (fullscreen || borderlessFullscreenSnapshot != null) {
+                val snapshot = borderlessFullscreenSnapshot
+                if (snapshot != null) {
+                    if (hostWindow != null) {
+                        WindowsNativeWindowOps.exitBorderlessFullscreen(hostWindow, snapshot)
+                    }
+                    borderlessFullscreenSnapshot = null
+                }
                 windowState?.let {
                     if (it.placement == WindowPlacement.Fullscreen) {
                         it.placement = preFullscreenPlacement
                     }
                 }
                 fullscreen = false
+                latestOnFullscreenChanged?.invoke(false)
             }
         }
     }
