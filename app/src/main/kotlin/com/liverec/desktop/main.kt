@@ -12,15 +12,19 @@ import com.liverec.desktop.core.GlobalHotkeyManager
 import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.data.Credentials
+import com.liverec.desktop.data.DANMAKU_INHERIT
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.ReplayHotkeyAction
+import com.liverec.desktop.data.SEGMENT_INHERIT
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.platform.PlatformId
+import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.postprocess.ConversionController
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingStorage
+import com.liverec.desktop.recorder.RoomOverrides
 import com.liverec.desktop.replay.ReplayController
 import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
@@ -603,7 +607,8 @@ fun main(args: Array<String>) {
                     phase == MonitorPhase.RECORDING ||
                         phase == MonitorPhase.REPLAY_BUFFERING ||
                         phase == MonitorPhase.WATCH_ONLY ||
-                        phase == MonitorPhase.QUEUED
+                        phase == MonitorPhase.QUEUED ||
+                        phase == MonitorPhase.SKIPPED
                 }
                 TrayMonitorCounts(totalStreamers = streamers.size, liveStreamers = live)
             }.distinctUntilChanged()
@@ -1174,12 +1179,29 @@ private fun startIpcServer() {
                                 if (room.isNullOrBlank()) {
                                     s.getOutputStream().write("ERR Missing roomId\n".toByteArray())
                                 } else {
-                                    RecordingController.start(
+                                    val normalizedRoom = runCatching {
+                                        kotlinx.coroutines.runBlocking {
+                                            kotlinx.coroutines.withTimeoutOrNull(5_000L) {
+                                                com.liverec.desktop.platform.Platforms.get(plat).normalizeRoomId(room)
+                                            }
+                                        }
+                                    }.getOrNull()?.takeIf { it.isNotBlank() } ?: room
+                                    val saved = runCatching { MonitorHost.store.find(plat, normalizedRoom) }.getOrNull()
+                                    val started = RecordingController.start(
                                         platform = plat,
-                                        roomInput = room,
-                                        key = "${plat.key}:$room",
+                                        roomInput = normalizedRoom,
+                                        key = "${plat.key}:$normalizedRoom",
+                                        streamerId = saved?.id,
+                                        displayName = saved?.label,
+                                        quality = saved?.quality ?: QUALITY_AUTO,
+                                        perRoomSegmentMinutes = saved?.segmentMinutes ?: SEGMENT_INHERIT,
+                                        perRoomRecordDanmaku = saved?.recordDanmaku ?: DANMAKU_INHERIT,
+                                        overrides = saved?.let { RoomOverrides.of(it) } ?: RoomOverrides(),
                                     )
-                                    s.getOutputStream().write("OK START_RECORD ${plat.key} $room\n".toByteArray())
+                                    if (started && saved != null) {
+                                        runCatching { MonitorHost.cancelSkipCurrentLive(saved.id, triggerCheck = false) }
+                                    }
+                                    s.getOutputStream().write("OK START_RECORD ${plat.key} $normalizedRoom\n".toByteArray())
                                 }
                             }
                             line.startsWith("STOP_ALL") -> {

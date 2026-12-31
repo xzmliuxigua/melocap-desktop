@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -19,11 +20,13 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.SEGMENT_INHERIT
+import com.liverec.desktop.data.SEGMENT_NEVER
 import com.liverec.desktop.data.SWITCH_OFF
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.formatCompactSecondsLabel
@@ -506,6 +509,84 @@ class DesktopDurationPickerTest {
                     assertFalse("In-range numeric 20s preset must NOT render (dark=$dark)", scene.hasTag("duration-picker-preset-20"))
                     scene.capture(if (dark) "duration-picker-special-dark.png" else "duration-picker-special-light.png")
                 }
+            }
+        }
+    }
+
+    @Test
+    fun `popover selects all text commits dirty edits on outside dismiss preserves SEGMENT_NEVER cancels on Esc and commits stepper on Enter`() {
+        var latestSelected = 30
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(420, 420), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    var selected by remember { mutableIntStateOf(30) }
+                    Box(Modifier.fillMaxSize().background(AppleColors.WindowBackground).padding(20.dp)) {
+                        DesktopDurationPicker(
+                            selected = selected,
+                            presets = MonitorConfig.SEGMENT_MINUTE_CHOICES,
+                            minValue = MonitorConfig.MIN_SEGMENT_MINUTES,
+                            maxValue = MonitorConfig.MAX_SEGMENT_MINUTES,
+                            unit = DurationUnit.MINUTES,
+                            step = 5,
+                            largeStep = 30,
+                            customSeedValue = MonitorConfig.DEFAULT_SEGMENT_MINUTES,
+                            labelFor = { if (it == SEGMENT_NEVER) "不切割" else "$it 分钟" },
+                            onSelect = {
+                                selected = it
+                                latestSelected = it
+                            },
+                            modifier = Modifier.width(148.dp).testTag("seg-picker"),
+                        )
+                    }
+                }
+            }.use { scene ->
+                scene.settle()
+
+                // 1. 打开浮层时默认全选原数字（防止直接输 100 变成 30100）
+                scene.clickTag("seg-picker")
+                scene.settle()
+                val inputNode = scene.nodeWithTag("duration-picker-input")
+                assertEquals(TextRange(0, 2), inputNode.config.getOrNull(SemanticsProperties.TextSelectionRange))
+
+                // 2. 输入 100 后直接点击弹窗外空白处（关闭浮层），必须自动提交 100 而不是静默丢弃
+                scene.setTextByTag("duration-picker-input", "100")
+                scene.pointerTap(Offset(390f, 390f))
+                scene.settle()
+                assertFalse(scene.hasTag("duration-picker-popover"))
+                assertEquals(100, latestSelected)
+
+                // 3. 输入 120 后按 Escape，必须取消且保持 100
+                scene.clickTag("seg-picker")
+                scene.settle()
+                scene.setTextByTag("duration-picker-input", "120")
+                scene.press(Key.Escape)
+                scene.settle()
+                assertFalse(scene.hasTag("duration-picker-popover"))
+                assertEquals(100, latestSelected)
+
+                // 4. 点 + 步进（100 -> 105），由于输入框仍保持焦点按 Enter 必须提交 105；且外部点击不劫持其他按钮回车
+                scene.clickTag("seg-picker")
+                scene.settle()
+                scene.clickTag("duration-picker-plus")
+                scene.settle()
+                scene.press(Key.Enter)
+                scene.settle()
+                assertFalse(scene.hasTag("duration-picker-popover"))
+                assertEquals(105, latestSelected)
+
+                // 5. 设为「不切割」后再次打开但不做修改直接点外部关闭，必须保持「不切割」
+                scene.clickTag("seg-picker")
+                scene.settle()
+                scene.clickTag("duration-picker-preset-$SEGMENT_NEVER")
+                scene.settle()
+                assertEquals(SEGMENT_NEVER, latestSelected)
+
+                scene.clickTag("seg-picker")
+                scene.settle()
+                scene.pointerTap(Offset(390f, 390f))
+                scene.settle()
+                assertFalse(scene.hasTag("duration-picker-popover"))
+                assertEquals(SEGMENT_NEVER, latestSelected)
             }
         }
     }

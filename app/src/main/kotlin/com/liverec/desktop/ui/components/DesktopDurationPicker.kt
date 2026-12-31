@@ -338,19 +338,39 @@ fun DesktopDurationPicker(
 
     var expanded by remember { mutableStateOf(false) }
     var inputInMinutes by remember { mutableStateOf(false) }
+    var draftDirty by remember { mutableStateOf(false) }
+    val inputFocusRequester = remember { FocusRequester() }
     var draftField by remember {
         val text = formatDurationDraft(seedValue, unit, inputInMinutes = false)
-        mutableStateOf(TextFieldValue(text, selection = TextRange(text.length)))
+        mutableStateOf(TextFieldValue(text, selection = TextRange(0, text.length)))
     }
     LaunchedEffect(enabled) {
-        if (!enabled) expanded = false
+        if (!enabled) {
+            draftDirty = false
+            expanded = false
+        }
     }
 
     fun openPopover() {
+        draftDirty = false
         inputInMinutes = false
         val initial = formatDurationDraft(seedValue, unit, inputInMinutes = false)
-        draftField = TextFieldValue(initial, selection = TextRange(initial.length))
+        draftField = TextFieldValue(initial, selection = TextRange(0, initial.length))
         expanded = true
+    }
+
+    fun dismissPopover(commitIfDirty: Boolean) {
+        val shouldCommit = commitIfDirty && draftDirty
+        val resolved = if (shouldCommit) {
+            resolveCustomDuration(draftField.text, unit, inputInMinutes, safeMin, safeMax)
+        } else {
+            null
+        }
+        draftDirty = false
+        expanded = false
+        if (resolved != null) {
+            onSelect(resolved)
+        }
     }
 
     val interaction = remember { MutableInteractionSource() }
@@ -397,7 +417,7 @@ fun DesktopDurationPicker(
                     enabled = enabled,
                     role = Role.DropdownList,
                     onClick = {
-                        if (expanded) expanded = false else openPopover()
+                        if (expanded) dismissPopover(commitIfDirty = true) else openPopover()
                     },
                 )
                 .padding(horizontal = 11.dp),
@@ -426,7 +446,7 @@ fun DesktopDurationPicker(
         val menuShape = RoundedCornerShape(12.dp)
         DropdownMenu(
             expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
+            onDismissRequest = { dismissPopover(commitIfDirty = true) },
             shape = menuShape,
             containerColor = AppleColors.CardBackground,
             tonalElevation = 0.dp,
@@ -451,6 +471,7 @@ fun DesktopDurationPicker(
             fun nudgeBy(delta: Int) {
                 val base = clampedValue ?: seedValue
                 val next = (base + delta).coerceIn(safeMin, safeMax)
+                draftDirty = true
                 setDraftForValue(next)
             }
 
@@ -464,8 +485,15 @@ fun DesktopDurationPicker(
             fun commitCustom() {
                 val resolved = resolveCustomDuration(draftField.text, unit, inputInMinutes, safeMin, safeMax)
                 if (resolved != null) {
+                    draftDirty = false
                     expanded = false
                     onSelect(resolved)
+                }
+            }
+
+            LaunchedEffect(expanded) {
+                if (expanded) {
+                    runCatching { inputFocusRequester.requestFocus() }
                 }
             }
 
@@ -476,6 +504,15 @@ fun DesktopDurationPicker(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onPreviewKeyEvent { event ->
+                        if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        if (event.key == Key.Escape) {
+                            dismissPopover(commitIfDirty = false)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -544,14 +581,16 @@ fun DesktopDurationPicker(
                             value = draftField,
                             onValueChange = { next ->
                                 if (next.text.length <= 16) {
+                                    if (next.text != draftField.text) draftDirty = true
                                     draftField = next
                                 }
                             },
                             unitSuffix = if (unit == DurationUnit.SECONDS && inputInMinutes) ms.pickerUnitMinShort else unit.localizedShortLabel(ms),
                             onCommit = ::commitCustom,
-                            onCancel = { expanded = false },
+                            onCancel = { dismissPopover(commitIfDirty = false) },
                             onStepUp = { shift -> nudgeBy(if (shift) activeLargeStep else activeStep) },
                             onStepDown = { shift -> nudgeBy(-(if (shift) activeLargeStep else activeStep)) },
+                            focusRequester = inputFocusRequester,
                             inputTag = "$tagPrefix-input",
                             modifier = Modifier.weight(1f),
                         )
@@ -629,6 +668,7 @@ fun DesktopDurationPicker(
                                 label = labelFor(option),
                                 selected = option == selected,
                                 onClick = {
+                                    draftDirty = false
                                     expanded = false
                                     onSelect(option)
                                 },
@@ -837,6 +877,7 @@ private fun DurationCustomInputBox(
     onCancel: () -> Unit,
     onStepUp: (shift: Boolean) -> Unit,
     onStepDown: (shift: Boolean) -> Unit,
+    focusRequester: FocusRequester,
     inputTag: String,
     modifier: Modifier = Modifier,
 ) {
@@ -868,6 +909,7 @@ private fun DurationCustomInputBox(
         keyboardActions = KeyboardActions(onDone = { onCommit() }),
         modifier = modifier
             .height(28.dp)
+            .focusRequester(focusRequester)
             .onFocusChanged { focused = it.isFocused }
             .onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false

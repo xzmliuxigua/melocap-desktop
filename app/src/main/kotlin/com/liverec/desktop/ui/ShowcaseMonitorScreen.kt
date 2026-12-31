@@ -172,6 +172,12 @@ internal fun ShowcaseMonitorScreen(
                     attentionById = attentionById - streamer.id
                 }
                 MonitorRoomAction.Stop -> recordingIds = recordingIds - streamer.id
+                MonitorRoomAction.SkipLive -> {
+                    recordingIds = recordingIds - streamer.id
+                    replayIds = replayIds - streamer.id
+                    attentionById = attentionById - streamer.id
+                }
+                MonitorRoomAction.CancelSkip -> attentionById = attentionById - streamer.id
                 MonitorRoomAction.StartReplay, MonitorRoomAction.SetModeReplay -> {
                     replayIds = replayIds + streamer.id
                     recordingIds = recordingIds - streamer.id

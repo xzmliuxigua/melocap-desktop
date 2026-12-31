@@ -364,12 +364,18 @@ internal fun PlatformPassCard(
     val (actionLabel, primaryAction) = when {
         row.activeRecording -> ms.actionCardStopRecord to MonitorRoomAction.Stop
         row.uiStatus == MonitorUiStatus.ReplayBuffering -> ms.actionCardStopReplay to MonitorRoomAction.StopReplay
+        row.uiStatus == MonitorUiStatus.Skipped -> ms.actionCardResumeLive to MonitorRoomAction.CancelSkip
         row.uiStatus == MonitorUiStatus.Backoff || row.uiStatus == MonitorUiStatus.Dead -> ms.actionCardRetryCheck to MonitorRoomAction.Check
         row.uiStatus == MonitorUiStatus.WatchOnly -> ms.actionCardStartRecord to MonitorRoomAction.Start
         else -> ms.actionCardCheckNow to MonitorRoomAction.Check
     }
     val invokePrimary = { if (primaryAction == MonitorRoomAction.StopReplay) stopReplay() else onAction(primaryAction) }
     val isDangerAction = primaryAction == MonitorRoomAction.Stop
+    val primaryTooltip = if (primaryAction == MonitorRoomAction.Stop) {
+        if (streamer.liveMode == LiveTriggerMode.FULL_RECORD) ms.recordStopAutoTooltip else ms.recordStopManualTooltip
+    } else {
+        null
+    }
     val hideWatchOnlyNote = row.uiStatus == MonitorUiStatus.WatchOnly &&
         row.roomStatus.lastError.isNullOrBlank() && !row.roomStatus.rateLimited
     val diagnosis = listOfNotNull(
@@ -446,7 +452,13 @@ internal fun PlatformPassCard(
                             ReplayPassActions(replaySession, streamer.liveMode, replayHotkey, saveReplay, stopReplay, platformAccent)
                         } else {
                             markOverlay?.invoke()
-                            MonitorButton(actionLabel, invokePrimary, danger = isDangerAction, tonal = true)
+                            if (primaryTooltip != null) {
+                                AppTooltip(primaryTooltip) {
+                                    MonitorButton(actionLabel, invokePrimary, danger = isDangerAction, tonal = true)
+                                }
+                            } else {
+                                MonitorButton(actionLabel, invokePrimary, danger = isDangerAction, tonal = true)
+                            }
                         }
                     },
                 )
@@ -1252,12 +1264,23 @@ internal fun PlatformPassCard(
                                             ghost = true,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
-                                        MonitorButton(
-                                            label = actionLabel,
-                                            onClick = invokePrimary,
-                                            danger = isDangerAction,
-                                            tonal = true,
-                                        )
+                                        if (primaryTooltip != null) {
+                                            AppTooltip(primaryTooltip) {
+                                                MonitorButton(
+                                                    label = actionLabel,
+                                                    onClick = invokePrimary,
+                                                    danger = isDangerAction,
+                                                    tonal = true,
+                                                )
+                                            }
+                                        } else {
+                                            MonitorButton(
+                                                label = actionLabel,
+                                                onClick = invokePrimary,
+                                                danger = isDangerAction,
+                                                tonal = true,
+                                            )
+                                        }
                                     } else {
                                         LightPassCardButton(
                                             label = ms.openInBrowser,
@@ -1266,13 +1289,25 @@ internal fun PlatformPassCard(
                                             ghost = true,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
-                                        LightPassCardButton(
-                                            label = actionLabel,
-                                            onClick = invokePrimary,
-                                            accentTint = platformAccent,
-                                            danger = isDangerAction,
-                                            tonal = true,
-                                        )
+                                        if (primaryTooltip != null) {
+                                            AppTooltip(primaryTooltip) {
+                                                LightPassCardButton(
+                                                    label = actionLabel,
+                                                    onClick = invokePrimary,
+                                                    accentTint = platformAccent,
+                                                    danger = isDangerAction,
+                                                    tonal = true,
+                                                )
+                                            }
+                                        } else {
+                                            LightPassCardButton(
+                                                label = actionLabel,
+                                                onClick = invokePrimary,
+                                                accentTint = platformAccent,
+                                                danger = isDangerAction,
+                                                tonal = true,
+                                            )
+                                        }
                                     }
                                 }
                             }

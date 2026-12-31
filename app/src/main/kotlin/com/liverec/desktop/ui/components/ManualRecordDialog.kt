@@ -12,10 +12,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.data.DANMAKU_INHERIT
+import com.liverec.desktop.data.SEGMENT_INHERIT
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.recorder.RecordingController
+import com.liverec.desktop.recorder.RoomOverrides
 import com.liverec.desktop.ui.i18n.LocalAppStrings
 import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.AppleColors
@@ -71,16 +75,23 @@ fun ManualRecordDialog(
                                 return@launch
                             }
 
+                            val saved = runCatching { MonitorHost.store.find(selectedPlatform, normalizedId) }.getOrNull()
                             val started = RecordingController.start(
                                 platform = selectedPlatform,
                                 roomInput = normalizedId,
                                 key = "${selectedPlatform.key}:$normalizedId",
-                                streamerId = null,
-                                displayName = null,
+                                streamerId = saved?.id,
+                                displayName = saved?.label,
                                 automatic = false,
-                                quality = QUALITY_AUTO,
+                                quality = saved?.quality ?: QUALITY_AUTO,
+                                perRoomSegmentMinutes = saved?.segmentMinutes ?: SEGMENT_INHERIT,
+                                perRoomRecordDanmaku = saved?.recordDanmaku ?: DANMAKU_INHERIT,
+                                overrides = saved?.let { RoomOverrides.of(it) } ?: RoomOverrides(),
                             )
                             if (started) {
+                                if (saved != null) {
+                                    runCatching { MonitorHost.cancelSkipCurrentLive(saved.id, triggerCheck = false) }
+                                }
                                 onStarted(ms.manualDialogStartedToast(selectedPlatform.localizedName(ms), normalizedId))
                                 onDismissRequest()
                             } else {

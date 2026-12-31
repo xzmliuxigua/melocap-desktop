@@ -590,12 +590,47 @@ internal fun MonitorRoomDetail(
             PanelSectionLabel(ms.detailQuickActions)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
-                    row.activeRecording -> MonitorButton(
-                        ms.actionCardStopRecord, { onAction(MonitorRoomAction.Stop) }, Modifier.weight(1f), danger = true, tonal = true,
-                    )
-                    replaySession == null && row.uiStatus == MonitorUiStatus.ReplayBuffering -> MonitorButton(
-                        ms.actionCardStopReplay, { onAction(MonitorRoomAction.StopReplay) }, Modifier.weight(1f),
-                    )
+                    row.activeRecording -> AppTooltip(
+                        text = if (streamer.liveMode == LiveTriggerMode.FULL_RECORD) {
+                            ms.recordStopAutoTooltip
+                        } else {
+                            ms.recordStopManualTooltip
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonitorButton(
+                            ms.actionCardStopRecord,
+                            { onAction(MonitorRoomAction.Stop) },
+                            Modifier.fillMaxWidth(),
+                            danger = true,
+                            tonal = true,
+                        )
+                    }
+                    replaySession == null && row.uiStatus == MonitorUiStatus.ReplayBuffering -> AppTooltip(
+                        text = if (streamer.liveMode == LiveTriggerMode.INSTANT_REPLAY) {
+                            ms.replayStopAutoTooltip
+                        } else {
+                            ms.replayStopManualTooltip
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonitorButton(
+                            ms.actionCardStopReplay,
+                            { onAction(MonitorRoomAction.StopReplay) },
+                            Modifier.fillMaxWidth(),
+                        )
+                    }
+                    row.uiStatus == MonitorUiStatus.Skipped -> AppTooltip(
+                        text = ms.noteSkippedLive,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        MonitorButton(
+                            ms.actionCardResumeLive,
+                            { onAction(MonitorRoomAction.CancelSkip) },
+                            Modifier.fillMaxWidth(),
+                            tonal = true,
+                        )
+                    }
                     replaySession == null -> MonitorButton(
                         ms.actionCardStartRecord, { onAction(MonitorRoomAction.Start) }, Modifier.weight(1f), tonal = true,
                     )
@@ -604,6 +639,16 @@ internal fun MonitorRoomDetail(
                     label = ms.detailCheckNowButton,
                     onClick = { onAction(MonitorRoomAction.Check) },
                     modifier = Modifier.weight(1f),
+                )
+            }
+            if (streamer.liveMode != LiveTriggerMode.WATCH_ONLY &&
+                row.uiStatus != MonitorUiStatus.Skipped &&
+                (row.uiStatus == MonitorUiStatus.Queued || (row.uiStatus == MonitorUiStatus.Recording && !row.activeRecording))
+            ) {
+                MonitorButton(
+                    label = ms.roomActionSkipLive,
+                    onClick = { onAction(MonitorRoomAction.SkipLive) },
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (session != null && session.phase == Phase.RECORDING && onSplitSegment != null) {

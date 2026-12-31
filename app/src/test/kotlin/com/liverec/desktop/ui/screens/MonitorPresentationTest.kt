@@ -29,6 +29,7 @@ class MonitorPresentationTest {
             MonitorPhase.REPLAY_BUFFERING to MonitorUiStatus.ReplayBuffering,
             MonitorPhase.QUEUED to MonitorUiStatus.Queued,
             MonitorPhase.WATCH_ONLY to MonitorUiStatus.WatchOnly,
+            MonitorPhase.SKIPPED to MonitorUiStatus.Skipped,
             MonitorPhase.BACKOFF to MonitorUiStatus.Backoff,
             MonitorPhase.DEAD to MonitorUiStatus.Dead,
         )
@@ -64,6 +65,8 @@ class MonitorPresentationTest {
         assertEquals(DesktopStatusTone.Critical, monitorStatusModel(MonitorUiStatus.Dead, room).tone)
         assertEquals("排队待录制", monitorStatusModel(MonitorUiStatus.Queued, room).label)
         assertEquals("仅监听", monitorStatusModel(MonitorUiStatus.WatchOnly, room).label)
+        assertEquals("已跳过本场", monitorStatusModel(MonitorUiStatus.Skipped, room).label)
+        assertEquals(DesktopStatusTone.Neutral, monitorStatusModel(MonitorUiStatus.Skipped, room).tone)
     }
 
     @Test

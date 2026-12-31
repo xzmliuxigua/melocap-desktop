@@ -448,5 +448,7 @@
   "在浏览器中打开直播间": "Abrir directo en navegador",
   "重连中": "Reconectando",
   "抓拍 {0}/{1}s": "Capturando {0}/{1}s",
-  "抓拍 +{0}s": "Auto +{0}s"
+  "抓拍 +{0}s": "Auto +{0}s",
+  "已停止并跳过本场：{0}（下次开播自动录）": "Detenido y omitido: {0} (se reanuda en el próximo directo)",
+  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Repetición detenida y omitida: {0} (se reanuda en el próximo directo)"
 }

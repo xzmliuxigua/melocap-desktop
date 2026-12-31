@@ -221,7 +221,11 @@ class DouyinPlatform internal constructor(
         try {
             when (val room = roomOf(roomId)) {
                 null -> LiveState.Failure("抖音页面解析失败：房间 $roomId")
-                else -> if (room.isLiving) LiveState.Living() else LiveState.Offline
+                else -> if (room.isLiving) {
+                    LiveState.Living(liveSessionId = room.roomId?.takeIf { it.isNotBlank() })
+                } else {
+                    LiveState.Offline
+                }
             }
         } catch (e: DouyinBlockedException) {
             AppLog.w(DOUYIN_LOG_TAG, "房间 $roomId 被风控：响应是 HTTP 200 但 body 为空")

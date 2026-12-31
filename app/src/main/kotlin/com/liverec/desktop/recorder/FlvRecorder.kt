@@ -79,7 +79,8 @@ class FlvRecorder(
     private val sessionDir: File,
     private val resolve: suspend () -> StreamInfo,
     private val client: OkHttpClient = Http.client,
-    private val segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
+    @Volatile
+    private var segmentMillis: Long = DEFAULT_SEGMENT_MILLIS,
     @Suppress("UNUSED_PARAMETER") maxSegmentBytes: Long = DEFAULT_MAX_SEGMENT_BYTES,
     private val stallTimeoutMillis: Long = STALL_TIMEOUT_MILLIS,
     private val ffmpegBinProvider: () -> String = {
@@ -154,6 +155,20 @@ class FlvRecorder(
 
     /** 是否已有手动切段请求正在等待下一个关键帧。 */
     fun isSplitPending(): Boolean = pendingManualSplit.get() != null
+
+    /**
+     * 录制运行期热更新目标分段时长（毫秒）。传 `<= 0` 或 [Long.MAX_VALUE] 表示不切割。
+     * 调短且当前分段已超限时会在下一个关键帧无损切段；调长或改为不切割则撤销挂起的定时切段。
+     */
+    fun updateSegmentMillis(newSegmentMillis: Long) {
+        val normalized = if (newSegmentMillis <= 0L) Long.MAX_VALUE else newSegmentMillis
+        val previous = segmentMillis
+        if (previous == normalized) return
+        segmentMillis = normalized
+        val desc = if (normalized == Long.MAX_VALUE) "不切割" else "${normalized / 1000}s"
+        val prevDesc = if (previous == Long.MAX_VALUE) "不切割" else "${previous / 1000}s"
+        AppLog.i(TAG, "分段时长已实时更新：$prevDesc → $desc")
+    }
 
     /**
      * 请求在下一个关键帧（视频 IDR / 纯音频帧）无损切出当前分段并无缝开启下一段。
@@ -265,8 +280,12 @@ class FlvRecorder(
     private var segmentStartOutTs = 0L
 
     private var pendingRotate = false
+    private var pendingRotateArmedOutTs = -1L
+    private var lastVideoMediaOutTs = -1L
+    internal var videoAbsentFallbackMillis: Long = VIDEO_ABSENT_FALLBACK_MILLIS
     private var pendingConfigRotate = false
     private var awaitingKeyframeAfterReset = false
+    private var awaitingVideoKeyframe = false
     private var headerDeclaresVideo = false
     private var seenVideo = false
     private var segmentHasVideoConfig = false
@@ -689,8 +708,32 @@ class FlvRecorder(
                     break
                 }
                 val now = System.currentTimeMillis()
-                val isNonMediaMetadata = tag.isScript || tag.isVideoConfig || tag.isAudioConfig || tag.isVideoSequenceEnd
-                val skipJumpCheck = !firstTagOfConnection && isNonMediaMetadata && tag.timestamp == 0L
+                val isNonMediaMetadata = tag.isScript ||
+                    tag.isVideoConfig ||
+                    tag.isAudioConfig ||
+                    tag.isVideoSequenceEnd ||
+                    tag.isVideoCommandFrame
+                if (firstTagOfConnection && isNonMediaMetadata) {
+                    if (firstTagAtMillis == 0L) {
+                        firstTagAtMillis = now
+                        publishStatsNow()
+                    }
+                    tagsThisConnection++
+                    if (tagSink == null) {
+                        pulled += handleTag(tag)
+                        segment?.syncIfDue()
+                    } else {
+                        val normalizedTag = if (tag.isScript) Flv.sanitizeScriptTag(tag) else tag
+                        val outTs = maxOutputTs.coerceAtLeast(0L)
+                        onRelayTag?.invoke(normalizedTag, outTs)
+                        val written = tagSink.onTag(normalizedTag, outTs, now)
+                        pulled += written
+                        bytesTotal += written
+                        publishStatsThrottled()
+                    }
+                    continue
+                }
+                val skipJumpCheck = !firstTagOfConnection && isNonMediaMetadata
                 if (firstTagOfConnection) firstRawTs = tag.timestamp
 
                 val delta = tag.timestamp - lastRawTs
@@ -722,9 +765,11 @@ class FlvRecorder(
                             // 又不打断直播正常结束时 onFinishing -> closeSegment 的收尾顺序。
                             AppLog.i(TAG, "重连收到新流数据，无损封口上一分段以隔离新旧流编码参数")
                             pendingRotate = false
+                            pendingRotateArmedOutTs = -1L
                             pendingConfigRotate = false
                             closeSegment()
                             awaitingKeyframeAfterReset = true
+                            awaitingVideoKeyframe = false
                         }
                         if (firstTagAtMillis == 0L) {
                             firstTagAtMillis = now
@@ -797,10 +842,10 @@ class FlvRecorder(
         tagsSeen++
         connectionTagsSeen++
         val normalizedTag = if (tag.isScript) Flv.sanitizeScriptTag(tag) else tag
-        // 丢弃视频序列结束标记（AVCPacketType==2 / Enhanced PacketType==2），避免污染分段中间
-        if (normalizedTag.isVideoSequenceEnd) return 0L
+        // 丢弃视频序列结束标记与信息/命令帧（FrameType == 5），避免污染分段或误判为有视频轨
+        if (normalizedTag.isVideoSequenceEnd || normalizedTag.isVideoCommandFrame) return 0L
 
-        if (normalizedTag.isVideo) seenVideo = true
+        if (normalizedTag.isVideoConfig || normalizedTag.isVideoMediaFrame) seenVideo = true
         if (normalizedTag.isScript) {
             scriptTag = normalizedTag
             onRelayTag?.invoke(normalizedTag, maxOutputTs)
@@ -853,38 +898,80 @@ class FlvRecorder(
 
         val expectVideo = expectsVideo()
         val hasManualSplit = pendingManualSplit.get() != null
+        val currentSegment = segment
+        if (currentSegment != null && segmentMediaFrames > 0) {
+            refreshPendingRotate(currentSegment)
+        }
+        val audioFallbackAllowed = pendingRotate &&
+            !pendingConfigRotate &&
+            expectVideo &&
+            seenVideo &&
+            pendingRotateArmedOutTs >= 0L &&
+            maxOutputTs - pendingRotateArmedOutTs >= videoAbsentFallbackMillis &&
+            (lastVideoMediaOutTs < 0L || maxOutputTs - lastVideoMediaOutTs >= videoAbsentFallbackMillis)
+        val canRotateNow = normalizedTag.canStartSegment(if (audioFallbackAllowed) false else expectVideo)
         if (segment == null) {
             if (!canOpenSegment(normalizedTag)) return 0L
             segment = openSegment()
             awaitingKeyframeAfterReset = false
+            awaitingVideoKeyframe = false
         } else if ((pendingRotate || pendingConfigRotate || hasManualSplit) &&
             segmentMediaFrames > 0 &&
-            normalizedTag.canStartSegment(expectVideo)
+            canRotateNow
         ) {
+            val openedViaAudioFallback = audioFallbackAllowed && normalizedTag.isAudio && seenVideo
+            if (openedViaAudioFallback) {
+                AppLog.w(TAG, "视频轨道已超过 ${videoAbsentFallbackMillis / 1000}s 无新帧，按音频帧无损切出当前分段；后续视频帧将等待关键帧恢复")
+            }
             val nextOutTs = (normalizedTag.timestamp + connectionOffset).coerceAtLeast(maxOutputTs)
             // 先关闭切段就绪标志再取出等待者，配合 requestSegmentSplit 内的回滚屏障杜绝切段窗口内的新请求泄露到新分段
             segmentReadyForSplit = false
             val splitWaiter = pendingManualSplit.getAndSet(null)
             pendingRotate = false
+            pendingRotateArmedOutTs = -1L
             pendingConfigRotate = false
             awaitingKeyframeAfterReset = false
             val outcome = closeSegment(endOutTs = nextOutTs, deferManualSplitCompletion = true)
             try {
                 segment = openSegment()
+                awaitingVideoKeyframe = openedViaAudioFallback
             } finally {
                 splitWaiter?.complete(outcome)
             }
         } else if (awaitingKeyframeAfterReset) {
             // 新旧配置切换窗口内、在下一关键帧到达前丢弃以新配置编码的孤立帧，防止花屏/绿屏
             return 0L
+        } else if (awaitingVideoKeyframe && normalizedTag.isVideoMediaFrame) {
+            // 音频兜底切段后若视频恢复，必须等到下一个 IDR 关键帧才恢复写入视频轨，严格遵守 GOP 对齐
+            if (!normalizedTag.isKeyframe) return 0L
+            awaitingVideoKeyframe = false
         }
 
         val active = segment ?: return 0L
         val written = writeTagTo(active, normalizedTag)
-        if (!pendingRotate && segmentMillis in 1L until Long.MAX_VALUE && active.durationMillis() >= segmentMillis) {
-            pendingRotate = true
-        }
+        refreshPendingRotate(active)
         return written
+    }
+
+    private fun refreshPendingRotate(active: SegmentWriter) {
+        val targetSegmentMillis = segmentMillis
+        if (targetSegmentMillis in 1L until Long.MAX_VALUE) {
+            val activeDuration = active.durationMillis()
+            if (!pendingRotate && activeDuration >= targetSegmentMillis) {
+                pendingRotate = true
+                pendingRotateArmedOutTs = maxOutputTs
+                AppLog.i(
+                    TAG,
+                    "当前分段已达设定时长（${activeDuration / 1000}s / ${targetSegmentMillis / 1000}s），等待下一关键帧无损切段",
+                )
+            } else if (pendingRotate && activeDuration < targetSegmentMillis) {
+                pendingRotate = false
+                pendingRotateArmedOutTs = -1L
+            }
+        } else if (pendingRotate) {
+            pendingRotate = false
+            pendingRotateArmedOutTs = -1L
+        }
     }
 
     /**
@@ -918,6 +1005,7 @@ class FlvRecorder(
         }
         if (tag.isVideoConfig) segmentHasVideoConfig = true
         if (tag.isAudioConfig) segmentHasAudioConfig = true
+        if (tag.isVideoMediaFrame) lastVideoMediaOutTs = outTs
 
         if ((tag.isVideo || tag.isAudio) && !tag.isVideoConfig && !tag.isAudioConfig && tag.data.isNotEmpty()) {
             segmentMediaFrames++
@@ -969,6 +1057,8 @@ class FlvRecorder(
         }
         segment = null
         segmentMediaFrames = 0
+        pendingRotateArmedOutTs = -1L
+        awaitingVideoKeyframe = false
         // 时长必须在 finish() 之前取，而且用整场输出时间轴的差值（切段时衔接下段首帧起点，消除帧间隔误差）
         val spanEnd = endOutTs
         val spanStart = segmentStartOutTs
@@ -1069,6 +1159,7 @@ class FlvRecorder(
         private const val STATS_PUBLISH_INTERVAL_NANOS = 250_000_000L
         private const val HEADER_VIDEO_PROBE_TAGS = 120L
         private const val CONFIG_FALLBACK_TAGS = 300L
+        internal const val VIDEO_ABSENT_FALLBACK_MILLIS = 30_000L
     }
 }
 

@@ -176,6 +176,13 @@ enum class LiveTriggerMode(val id: String, val displayName: String) {
     }
 }
 
+data class SkippedLiveSession(
+    val skippedAtMillis: Long,
+    val liveStartAtMillis: Long = 0L,
+    val liveSessionId: String? = null,
+    val offlineSinceMillis: Long = 0L,
+)
+
 data class Streamer(
     val id: String,
     val platform: PlatformId,

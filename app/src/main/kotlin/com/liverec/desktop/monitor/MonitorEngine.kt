@@ -4,6 +4,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.MonitorStore
+import com.liverec.desktop.data.SkippedLiveSession
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LivePlatform
 import com.liverec.desktop.platform.LiveState
@@ -35,6 +36,8 @@ data class RoomStatus(
     val lastError: String? = null,
     val note: String? = null,
     val rateLimited: Boolean = false,
+    val liveSessionId: String? = null,
+    val liveStartAtMillis: Long = 0L,
 )
 
 enum class MonitorPhase {
@@ -44,6 +47,7 @@ enum class MonitorPhase {
     REPLAY_BUFFERING,
     QUEUED,
     WATCH_ONLY,
+    SKIPPED,
     BACKOFF,
     DEAD,
 }
@@ -81,7 +85,11 @@ class MonitorEngine(
     private val _running = MutableStateFlow(false)
     val running: StateFlow<Boolean> = _running.asStateFlow()
 
-    private data class DispatchedSession(val sessionKey: String, val mode: LiveTriggerMode) {
+    private data class DispatchedSession(
+        val sessionKey: String,
+        val mode: LiveTriggerMode,
+        @Volatile var stoppedBySkip: Boolean = false,
+    ) {
         fun matches(streamer: Streamer?): Boolean =
             streamer != null && streamer.enabled && streamer.sessionKey == sessionKey && streamer.liveMode == mode
     }
@@ -99,6 +107,35 @@ class MonitorEngine(
     /** 立即触发一次对该主播的开播检测，不等下一轮轮询等待 */
     fun checkNow(streamerId: String) {
         update(streamerId) { it.copy(nextCheckAtMillis = 0L) }
+    }
+
+    /** 将房间标记为「已跳过本场」，不更改主播持久化模式，并按正常轮询间隔继续监测下播或新场次。 */
+    fun markSkipped(streamerId: String) {
+        dispatchedKeys[streamerId]?.stoppedBySkip = true
+        update(streamerId) {
+            it.copy(
+                phase = MonitorPhase.SKIPPED,
+                note = NOTE_SKIPPED,
+                consecutiveFailures = 0,
+                lastError = null,
+                nextCheckAtMillis = clock() + jittered(streamerId, store.config.value.pollIntervalSeconds * 1000L),
+            )
+        }
+    }
+
+    /** 取消跳过后立即复查，当前仍在播则立刻恢复录制/回放。 */
+    fun clearSkippedAndCheckNow(streamerId: String) {
+        update(streamerId) { status ->
+            if (status.phase == MonitorPhase.SKIPPED) {
+                status.copy(
+                    phase = MonitorPhase.WAITING,
+                    note = null,
+                    nextCheckAtMillis = 0L,
+                )
+            } else {
+                status.copy(nextCheckAtMillis = 0L)
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 主循环
@@ -169,7 +206,14 @@ class MonitorEngine(
             return
         }
 
-        update(streamer.id) { it.copy(phase = MonitorPhase.CHECKING, lastCheckAtMillis = clock()) }
+        // 检测中不把已跳过徽标闪烁回「检测中」
+        val currentlySkipped = store.isSkippedLive(streamer.id)
+        update(streamer.id) {
+            it.copy(
+                phase = if (currentlySkipped) MonitorPhase.SKIPPED else MonitorPhase.CHECKING,
+                lastCheckAtMillis = clock(),
+            )
+        }
         val state = try {
             platform.checkLive(streamer.roomId)
         } catch (e: CancellationException) {
@@ -191,9 +235,98 @@ class MonitorEngine(
                     }
                     return
                 }
-                onLive(latest, state.liveStartAtMillis)
+                val now = clock()
+                val skipped = store.skippedSession(latest.id)
+                if (skipped != null) {
+                    when {
+                        latest.liveMode == LiveTriggerMode.WATCH_ONLY -> {
+                            store.clearSkippedLive(latest.id)
+                        }
+                        isNewLiveSession(skipped, state.liveStartAtMillis, state.liveSessionId, now) -> {
+                            store.clearSkippedLive(latest.id)
+                            AppLog.i(TAG, "${latest.label} 检测到新场次开播，自动解除「跳过本场」")
+                        }
+                        else -> {
+                            val nextSkippedAt = if (now < skipped.skippedAtMillis) now else skipped.skippedAtMillis
+                            val nextStart = if (skipped.liveStartAtMillis <= 0L && state.liveStartAtMillis > 0L) {
+                                state.liveStartAtMillis
+                            } else {
+                                skipped.liveStartAtMillis
+                            }
+                            val nextSessionId = if (skipped.liveSessionId.isNullOrBlank() && !state.liveSessionId.isNullOrBlank()) {
+                                state.liveSessionId
+                            } else {
+                                skipped.liveSessionId
+                            }
+                            if (nextSkippedAt != skipped.skippedAtMillis ||
+                                nextStart != skipped.liveStartAtMillis ||
+                                nextSessionId != skipped.liveSessionId ||
+                                skipped.offlineSinceMillis > 0L
+                            ) {
+                                store.updateSkippedLive(latest.id) {
+                                    it.copy(
+                                        skippedAtMillis = nextSkippedAt,
+                                        liveStartAtMillis = nextStart,
+                                        liveSessionId = nextSessionId,
+                                        offlineSinceMillis = 0L,
+                                    )
+                                }
+                            }
+                            store.markLive(latest.id, now, state.liveStartAtMillis)
+                            update(latest.id) {
+                                it.copy(
+                                    phase = MonitorPhase.SKIPPED,
+                                    note = NOTE_SKIPPED,
+                                    consecutiveFailures = 0,
+                                    lastError = null,
+                                    liveSessionId = state.liveSessionId ?: it.liveSessionId,
+                                    liveStartAtMillis = if (state.liveStartAtMillis > 0L) state.liveStartAtMillis else it.liveStartAtMillis,
+                                )
+                            }
+                            scheduleInterval(latest.id)
+                            return
+                        }
+                    }
+                }
+                onLive(latest, state.liveStartAtMillis, state.liveSessionId)
             }
-            LiveState.Offline -> onOffline(streamer)
+            LiveState.Offline -> {
+                val skipped = store.skippedSession(streamer.id)
+                if (skipped != null) {
+                    val now = clock()
+                    val pollMillis = jittered(streamer.id, store.config.value.pollIntervalSeconds * 1000L)
+                    if (skipped.offlineSinceMillis <= 0L || now < skipped.offlineSinceMillis) {
+                        store.updateSkippedLive(streamer.id) { it.copy(offlineSinceMillis = now) }
+                        update(streamer.id) {
+                            it.copy(
+                                phase = MonitorPhase.SKIPPED,
+                                note = NOTE_SKIPPED,
+                                consecutiveFailures = 0,
+                                lastError = null,
+                            )
+                        }
+                        schedule(streamer.id, minOf(pollMillis, OFFLINE_CONFIRM_CHECK_MILLIS))
+                        return
+                    } else if (now - skipped.offlineSinceMillis < OFFLINE_CONFIRM_MILLIS) {
+                        val remaining = (OFFLINE_CONFIRM_MILLIS - (now - skipped.offlineSinceMillis)).coerceAtLeast(1_000L)
+                        val recheckDelay = minOf(pollMillis, maxOf(remaining, minOf(pollMillis, 30_000L)))
+                        update(streamer.id) {
+                            it.copy(
+                                phase = MonitorPhase.SKIPPED,
+                                note = NOTE_SKIPPED,
+                                consecutiveFailures = 0,
+                                lastError = null,
+                            )
+                        }
+                        schedule(streamer.id, recheckDelay)
+                        return
+                    } else {
+                        store.clearSkippedLive(streamer.id)
+                        AppLog.i(TAG, "${streamer.label} 已确认下播，自动解除「跳过本场」，下次开播恢复自动处理")
+                    }
+                }
+                onOffline(streamer)
+            }
             is LiveState.Unavailable -> onUnavailable(streamer, state.reason)
             is LiveState.RateLimited -> onRateLimited(streamer, state.retryAfterMillis)
             is LiveState.Failure -> onFailure(streamer, state.reason)
@@ -202,8 +335,14 @@ class MonitorEngine(
 
     // ------------------------------------------------------------------ 各分支
 
-    private fun onLive(streamer: Streamer, liveStartAtMillis: Long) {
+    private fun onLive(streamer: Streamer, liveStartAtMillis: Long, liveSessionId: String? = null) {
         store.markLive(streamer.id, clock(), liveStartAtMillis)
+        update(streamer.id) {
+            it.copy(
+                liveSessionId = liveSessionId ?: it.liveSessionId,
+                liveStartAtMillis = if (liveStartAtMillis > 0L) liveStartAtMillis else it.liveStartAtMillis,
+            )
+        }
 
         if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY) {
             update(streamer.id) {
@@ -266,6 +405,10 @@ class MonitorEngine(
         scope.launch {
             try {
                 // 派发后协程可能尚未执行，先确认房间仍需要这一类会话。
+                if (store.isSkippedLive(streamer.id)) {
+                    markSkipped(streamer.id)
+                    return@launch
+                }
                 if (!session.matches(store.find(streamer.id))) {
                     resetAfterConfigChange(streamer.id)
                     return@launch
@@ -295,7 +438,14 @@ class MonitorEngine(
                 }
                 AppLog.i(TAG, "${streamer.label} ${action}结束，持续 ${lasted / 1000} 秒")
 
-                if (!session.matches(latest)) {
+                if (store.isSkippedLive(streamer.id)) {
+                    resetFailures(streamer.id)
+                    markSkipped(streamer.id)
+                } else if (session.stoppedBySkip) {
+                    // 用户在收尾完成前点「恢复本场」时，旧会话是被跳过中断的，绝不能计为失败退避
+                    resetFailures(streamer.id)
+                    resetAfterConfigChange(streamer.id)
+                } else if (!session.matches(latest)) {
                     resetAfterConfigChange(streamer.id)
                 } else if (lasted < MIN_SESSION_MILLIS) {
                     val failures = bumpFailure(streamer.id, "${action}只持续了 ${lasted / 1000} 秒就结束")
@@ -322,7 +472,15 @@ class MonitorEngine(
     private fun onOffline(streamer: Streamer) {
         val wasOffline = status(streamer.id).note == NOTE_OFFLINE
         resetFailures(streamer.id)
-        update(streamer.id) { it.copy(phase = MonitorPhase.WAITING, note = NOTE_OFFLINE, lastError = null) }
+        update(streamer.id) {
+            it.copy(
+                phase = MonitorPhase.WAITING,
+                note = NOTE_OFFLINE,
+                lastError = null,
+                liveSessionId = null,
+                liveStartAtMillis = 0L,
+            )
+        }
         if (!wasOffline) AppLog.i(TAG, "${streamer.label} 未开播")
         scheduleInterval(streamer.id)
     }
@@ -393,7 +551,24 @@ class MonitorEngine(
     private fun syncStatuses() {
         val ids = store.streamers.value.map { it.id }.toSet()
         _statuses.update { current ->
-            if (current.keys == ids) current else ids.associateWith { current[it] ?: RoomStatus(it) }
+            var changed = current.keys != ids
+            val next = ids.associateWith { id ->
+                val existing = current[id]
+                val skipped = store.isSkippedLive(id)
+                when {
+                    existing == null && skipped -> {
+                        changed = true
+                        RoomStatus(id, phase = MonitorPhase.SKIPPED, note = NOTE_SKIPPED)
+                    }
+                    existing == null -> RoomStatus(id)
+                    existing.phase == MonitorPhase.SKIPPED && !skipped -> {
+                        changed = true
+                        existing.copy(phase = MonitorPhase.WAITING, note = null, nextCheckAtMillis = 0L)
+                    }
+                    else -> existing
+                }
+            }
+            if (changed) next else current
         }
     }
 
@@ -407,7 +582,10 @@ class MonitorEngine(
             if (owned != null) {
                 val streamer = streamersById[owned.key]
                 val session = owned.value
-                if (!session.matches(streamer)) stopSession(key, session.mode, streamer?.label ?: key)
+                if (!session.matches(streamer) || store.isSkippedLive(owned.key)) {
+                    if (store.isSkippedLive(owned.key)) session.stoppedBySkip = true
+                    stopSession(key, session.mode, streamer?.label ?: key)
+                }
                 continue
             }
 
@@ -456,6 +634,32 @@ class MonitorEngine(
         const val RATE_LIMIT_BACKOFF_MILLIS = 30 * 60 * 1000L
         private const val UNAVAILABLE_BACKOFF_MILLIS = 30 * 60 * 1000L
         private const val NOTE_OFFLINE = "未开播"
+        const val NOTE_SKIPPED = "已跳过本场，下次开播自动恢复"
+        const val OFFLINE_CONFIRM_MILLIS = 75_000L
+        const val OFFLINE_CONFIRM_CHECK_MILLIS = 40_000L
+        const val MAX_UNIDENTIFIED_SKIP_MILLIS = 24L * 60 * 60 * 1000L
+        const val LIVE_START_DIFF_MILLIS = 5_000L
+
+        internal fun isNewLiveSession(
+            skipped: SkippedLiveSession,
+            liveStartAtMillis: Long,
+            liveSessionId: String?,
+            nowMillis: Long,
+        ): Boolean {
+            if (!skipped.liveSessionId.isNullOrBlank() && !liveSessionId.isNullOrBlank()) {
+                return skipped.liveSessionId != liveSessionId
+            }
+            if (skipped.liveStartAtMillis > 0L && liveStartAtMillis > 0L) {
+                return kotlin.math.abs(liveStartAtMillis - skipped.liveStartAtMillis) >= LIVE_START_DIFF_MILLIS
+            }
+            if (skipped.liveSessionId.isNullOrBlank() &&
+                skipped.liveStartAtMillis <= 0L &&
+                nowMillis - skipped.skippedAtMillis >= MAX_UNIDENTIFIED_SKIP_MILLIS
+            ) {
+                return true
+            }
+            return false
+        }
 
         fun backoffMillis(intervalMillis: Long, failures: Int): Long {
             val cap = maxOf(intervalMillis, MAX_BACKOFF_MILLIS)

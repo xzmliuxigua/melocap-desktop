@@ -1469,6 +1469,7 @@ private fun countLiveStreamers(
         MonitorPhase.REPLAY_BUFFERING,
         MonitorPhase.WATCH_ONLY,
         MonitorPhase.QUEUED,
+        MonitorPhase.SKIPPED,
         -> true
         else -> false
     }

@@ -8,6 +8,7 @@ import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorPhase
@@ -29,6 +30,7 @@ enum class MonitorUiStatus(val label: String) {
     ReplayBuffering("回放缓冲中"),
     Queued("排队待录制"),
     WatchOnly("仅监听"),
+    Skipped("已跳过本场"),
     Backoff("连接重试"),
     Dead("暂不可用"),
 }
@@ -41,6 +43,7 @@ fun MonitorUiStatus.localizedLabel(ms: MonitorStrings): String = when (this) {
     MonitorUiStatus.ReplayBuffering -> ms.statusReplayBuffering
     MonitorUiStatus.Queued -> ms.statusQueued
     MonitorUiStatus.WatchOnly -> ms.statusWatchOnly
+    MonitorUiStatus.Skipped -> ms.statusSkipped
     MonitorUiStatus.Backoff -> ms.statusBackoff
     MonitorUiStatus.Dead -> ms.statusDead
 }
@@ -59,6 +62,7 @@ internal fun localizeMonitorNote(rawNote: String?, ms: MonitorStrings): String? 
         "已开播（设了只监控，不会自动录）" -> ms.noteWatchOnlyLive
         "已开播，但当前条件不允许录制" -> ms.noteCannotRecord
         "确认是否已下播…" -> ms.noteCheckingOffline
+        "已跳过本场，下次开播自动恢复" -> ms.noteSkippedLive
         "平台报告该房间不可用" -> ms.noteRoomUnavailable
         else -> {
             QUEUE_FULL_NOTE_REGEX.matchEntire(note)?.let { match ->
@@ -119,6 +123,7 @@ fun monitorUiStatus(
         MonitorPhase.REPLAY_BUFFERING -> MonitorUiStatus.ReplayBuffering
         MonitorPhase.QUEUED -> MonitorUiStatus.Queued
         MonitorPhase.WATCH_ONLY -> MonitorUiStatus.WatchOnly
+        MonitorPhase.SKIPPED -> MonitorUiStatus.Skipped
         MonitorPhase.BACKOFF -> MonitorUiStatus.Backoff
         MonitorPhase.DEAD -> MonitorUiStatus.Dead
     }
@@ -142,6 +147,7 @@ fun monitorStatusModel(
         MonitorUiStatus.ReplayBuffering -> DesktopStatusTone.Info to Icons.Default.History
         MonitorUiStatus.Queued -> DesktopStatusTone.Warning to Icons.Default.Schedule
         MonitorUiStatus.WatchOnly -> DesktopStatusTone.Info to Icons.Default.NotificationsNone
+        MonitorUiStatus.Skipped -> DesktopStatusTone.Neutral to Icons.Default.SkipNext
         MonitorUiStatus.Backoff -> DesktopStatusTone.Warning to Icons.Default.Warning
         MonitorUiStatus.Dead -> DesktopStatusTone.Critical to Icons.Default.Error
     }

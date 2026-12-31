@@ -1212,7 +1212,8 @@ object MultiViewController {
         return status.phase == MonitorPhase.RECORDING ||
             status.phase == MonitorPhase.REPLAY_BUFFERING ||
             status.phase == MonitorPhase.WATCH_ONLY ||
-            status.phase == MonitorPhase.QUEUED
+            status.phase == MonitorPhase.QUEUED ||
+            status.phase == MonitorPhase.SKIPPED
     }
 
     private fun effectiveScaleModeLocked(streamerId: String?): MultiViewScaleMode =

@@ -63,6 +63,10 @@ class MonitorStore(val file: File = defaultFile()) {
     private val _lastNotifiedUpdateCode = MutableStateFlow(0)
     val lastNotifiedUpdateCode: StateFlow<Int> = _lastNotifiedUpdateCode.asStateFlow()
 
+    /** 本地运行时「跳过本场直播」记账：不放入 Streamer，也不随 ConfigTransfer 导出。 */
+    private val _skippedSessions = MutableStateFlow<Map<String, SkippedLiveSession>>(emptyMap())
+    val skippedSessions: StateFlow<Map<String, SkippedLiveSession>> = _skippedSessions.asStateFlow()
+
     init {
         readFromDisk()
     }
@@ -76,6 +80,10 @@ class MonitorStore(val file: File = defaultFile()) {
 
     fun contains(platform: PlatformId, roomId: String): Boolean = find(platform, roomId) != null
 
+    fun skippedSession(streamerId: String): SkippedLiveSession? = _skippedSessions.value[streamerId]
+
+    fun isSkippedLive(streamerId: String): Boolean = _skippedSessions.value.containsKey(streamerId)
+
     // ------------------------------------------------------------------ 写
 
     fun upsert(streamer: Streamer) {
@@ -84,7 +92,20 @@ class MonitorStore(val file: File = defaultFile()) {
             val current = _streamers.value
             val index = current.indexOfFirst { it.id == clean.id }
             if (index >= 0 && current[index] == clean) return@synchronized false
+            val previous = if (index >= 0) current[index] else null
             _streamers.value = if (index < 0) current + clean else current.toMutableList().apply { this[index] = clean }
+            if (previous != null && (
+                    previous.liveMode != clean.liveMode ||
+                        (previous.enabled && !clean.enabled) ||
+                        previous.roomId != clean.roomId ||
+                        previous.platform != clean.platform
+                    )
+            ) {
+                val skipped = _skippedSessions.value
+                if (skipped.containsKey(clean.id)) {
+                    _skippedSessions.value = skipped - clean.id
+                }
+            }
             dirtyGeneration.incrementAndGet()
             true
         }
@@ -95,8 +116,10 @@ class MonitorStore(val file: File = defaultFile()) {
         val changed = synchronized(stateLock) {
             val current = _streamers.value
             val next = current.filterNot { it.id == id }
-            if (next.size == current.size) return@synchronized false
+            val removedSkip = _skippedSessions.value.containsKey(id)
+            if (next.size == current.size && !removedSkip) return@synchronized false
             _streamers.value = next
+            if (removedSkip) _skippedSessions.value = _skippedSessions.value - id
             dirtyGeneration.incrementAndGet()
             true
         }
@@ -104,7 +127,19 @@ class MonitorStore(val file: File = defaultFile()) {
     }
 
     fun setEnabled(id: String, enabled: Boolean) {
-        updateStreamer(id) { it.copy(enabled = enabled) }
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            val nextItem = current[index].copy(enabled = enabled)
+            val clearSkip = !enabled && _skippedSessions.value.containsKey(id)
+            if (nextItem == current[index] && !clearSkip) return@synchronized false
+            _streamers.value = current.toMutableList().apply { this[index] = nextItem }
+            if (clearSkip) _skippedSessions.value = _skippedSessions.value - id
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
     }
 
     fun rename(id: String, displayName: String) {
@@ -128,7 +163,55 @@ class MonitorStore(val file: File = defaultFile()) {
     }
 
     fun setLiveMode(id: String, mode: LiveTriggerMode) {
-        updateStreamer(id) { it.withLiveMode(mode) }
+        val changed = synchronized(stateLock) {
+            val current = _streamers.value
+            val index = current.indexOfFirst { it.id == id }
+            if (index < 0) return@synchronized false
+            val nextItem = current[index].withLiveMode(mode)
+            val clearSkip = _skippedSessions.value.containsKey(id)
+            if (nextItem == current[index] && !clearSkip) return@synchronized false
+            _streamers.value = current.toMutableList().apply { this[index] = nextItem }
+            if (clearSkip) _skippedSessions.value = _skippedSessions.value - id
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
+    }
+
+    fun skipCurrentLive(streamerId: String, session: SkippedLiveSession) {
+        val changed = synchronized(stateLock) {
+            if (_streamers.value.none { it.id == streamerId }) return@synchronized false
+            val current = _skippedSessions.value
+            if (current[streamerId] == session) return@synchronized false
+            _skippedSessions.value = current + (streamerId to session)
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
+    }
+
+    fun updateSkippedLive(streamerId: String, transform: (SkippedLiveSession) -> SkippedLiveSession) {
+        val changed = synchronized(stateLock) {
+            val current = _skippedSessions.value
+            val existing = current[streamerId] ?: return@synchronized false
+            val next = transform(existing)
+            if (next == existing) return@synchronized false
+            _skippedSessions.value = current + (streamerId to next)
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
+    }
+
+    fun clearSkippedLive(streamerId: String) {
+        val changed = synchronized(stateLock) {
+            val current = _skippedSessions.value
+            if (!current.containsKey(streamerId)) return@synchronized false
+            _skippedSessions.value = current - streamerId
+            dirtyGeneration.incrementAndGet()
+            true
+        }
+        if (changed) persistSoon()
     }
 
     fun markLive(id: String, atMillis: Long, startAtMillis: Long = 0L) {
@@ -388,6 +471,31 @@ class MonitorStore(val file: File = defaultFile()) {
             _streamers.value = ConfigCodec.decodeStreamers(array)
             _onboardingSeenAtMillis.value = root.optLong("onboardingSeenAtMillis", 0L)
             _lastNotifiedUpdateCode.value = root.optInt("lastNotifiedUpdateCode", 0)
+            val validIds = _streamers.value.mapTo(mutableSetOf()) { it.id }
+            val skippedObj = root.optJSONObject("skippedSessions")
+            _skippedSessions.value = if (skippedObj == null) {
+                emptyMap()
+            } else {
+                buildMap {
+                    val keys = skippedObj.keys()
+                    while (keys.hasNext()) {
+                        val id = keys.next()
+                        if (id !in validIds) continue
+                        val item = skippedObj.optJSONObject(id) ?: continue
+                        val skippedAt = item.optLong("skippedAtMillis", 0L)
+                        if (skippedAt <= 0L) continue
+                        put(
+                            id,
+                            SkippedLiveSession(
+                                skippedAtMillis = skippedAt,
+                                liveStartAtMillis = item.optLong("liveStartAtMillis", 0L).coerceAtLeast(0L),
+                                liveSessionId = item.optString("liveSessionId", "").takeIf { it.isNotBlank() },
+                                offlineSinceMillis = item.optLong("offlineSinceMillis", 0L).coerceAtLeast(0L),
+                            ),
+                        )
+                    }
+                }
+            }
 
             AppLog.i(TAG, "载入 ${_streamers.value.size} 个监控房间")
         } catch (e: Exception) {
@@ -397,6 +505,7 @@ class MonitorStore(val file: File = defaultFile()) {
             _config.value = MonitorConfig()
             _onboardingSeenAtMillis.value = 0L
             _lastNotifiedUpdateCode.value = 0
+            _skippedSessions.value = emptyMap()
             RecordingStorage.setRootDirectory(File(_config.value.recordingRootPath))
         }
     }
@@ -407,6 +516,24 @@ class MonitorStore(val file: File = defaultFile()) {
         put("lastNotifiedUpdateCode", _lastNotifiedUpdateCode.value)
         put("config", ConfigCodec.encodeConfig(_config.value))
         put("streamers", ConfigCodec.encodeStreamers(_streamers.value))
+        if (_skippedSessions.value.isNotEmpty()) {
+            put(
+                "skippedSessions",
+                JSONObject().apply {
+                    _skippedSessions.value.forEach { (id, session) ->
+                        put(
+                            id,
+                            JSONObject().apply {
+                                put("skippedAtMillis", session.skippedAtMillis)
+                                if (session.liveStartAtMillis > 0L) put("liveStartAtMillis", session.liveStartAtMillis)
+                                session.liveSessionId?.takeIf { it.isNotBlank() }?.let { put("liveSessionId", it) }
+                                if (session.offlineSinceMillis > 0L) put("offlineSinceMillis", session.offlineSinceMillis)
+                            },
+                        )
+                    }
+                },
+            )
+        }
     }
 
     companion object {

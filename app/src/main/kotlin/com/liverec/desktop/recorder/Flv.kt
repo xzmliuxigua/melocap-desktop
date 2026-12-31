@@ -46,8 +46,9 @@ class FlvTag(
                 val frameType = (b0 ushr 4) and 0x07
                 frameType != 5 && (b0 and 0x0F) == 0 && data.size >= 5
             } else {
+                val frameType = (b0 ushr 4) and 0x0F
                 val codecId = b0 and 0x0F
-                (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 0
+                frameType != 5 && (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 0
             }
         }
 
@@ -60,10 +61,27 @@ class FlvTag(
                 val frameType = (b0 ushr 4) and 0x07
                 frameType != 5 && (b0 and 0x0F) == 2
             } else {
+                val frameType = (b0 ushr 4) and 0x0F
                 val codecId = b0 and 0x0F
-                (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 2
+                frameType != 5 && (codecId == 7 || codecId == 12) && data.size >= 2 && data[1].toInt() == 2
             }
         }
+
+    /** 视频信息/命令帧（FrameType == 5），不含实际图像负载，不应把纯音频流判定为有视频流。 */
+    val isVideoCommandFrame: Boolean
+        get() {
+            if (!isVideo || data.isEmpty()) return false
+            val b0 = data[0].toInt() and 0xFF
+            return if ((b0 and 0x80) != 0) {
+                ((b0 ushr 4) and 0x07) == 5
+            } else {
+                ((b0 ushr 4) and 0x0F) == 5
+            }
+        }
+
+    /** 真实视频媒体帧（排除序列头、序列结束标记与命令帧）。 */
+    val isVideoMediaFrame: Boolean
+        get() = isVideo && !isVideoConfig && !isVideoSequenceEnd && !isVideoCommandFrame && data.isNotEmpty()
 
     /** AAC / Enhanced Audio 序列头：含音频解码配置。 */
     val isAudioConfig: Boolean
@@ -291,6 +309,10 @@ object Flv {
                         val remainingBody = dataSize - prefixLen
                         val probeTag = FlvTag(type, ts, probePrefix.copyOf(prefixLen))
                         if (type == TAG_VIDEO) {
+                            if (probeTag.isVideoCommandFrame) {
+                                if (!skipExact(input, remainingBody + 4L)) break
+                                continue
+                            }
                             if (!hasVideo) streamOrder.append('V')
                             hasVideo = true
                             if (probeTag.isVideoConfig) {
@@ -409,7 +431,7 @@ object Flv {
                         val pLen = minOf(dataSize, prefix.size)
                         raf.readFully(prefix, 0, pLen)
                         val probe = FlvTag(type, ts, prefix.copyOf(pLen))
-                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd) {
+                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd && !probe.isVideoCommandFrame) {
                             firstTs = ts
                             break
                         }
@@ -446,7 +468,7 @@ object Flv {
                         val pLen = minOf(dataSize, prefix.size)
                         raf.readFully(prefix, 0, pLen)
                         val probe = FlvTag(type, ts, prefix.copyOf(pLen))
-                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd) {
+                        if (!probe.isVideoConfig && !probe.isAudioConfig && !probe.isVideoSequenceEnd && !probe.isVideoCommandFrame) {
                             if (ts > lastTs) lastTs = ts
                             if (scannedTail >= 4) break
                         }

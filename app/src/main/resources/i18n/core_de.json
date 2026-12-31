@@ -448,5 +448,7 @@
   "在浏览器中打开直播间": "Stream im Browser öffnen",
   "重连中": "Verbinde neu",
   "抓拍 {0}/{1}s": "Aufnahme {0}/{1}s",
-  "抓拍 +{0}s": "Auto +{0}s"
+  "抓拍 +{0}s": "Auto +{0}s",
+  "已停止并跳过本场：{0}（下次开播自动录）": "Gestoppt & übersprungen: {0} (nächstes Live automatisch)",
+  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Replay gestoppt & übersprungen: {0} (nächstes Live automatisch)"
 }

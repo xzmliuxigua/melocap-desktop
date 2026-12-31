@@ -136,7 +136,10 @@ class Pocket48Platform(
             val lives = fetchActiveLiveList(forceRefresh = false)
             val hit = lives.firstOrNull { it.userId == cleanId && !it.review }
             if (hit != null) {
-                LiveState.Living(liveStartAtMillis = hit.ctimeMillis)
+                LiveState.Living(
+                    liveStartAtMillis = hit.ctimeMillis,
+                    liveSessionId = hit.liveId.takeIf { it.isNotBlank() },
+                )
             } else {
                 LiveState.Offline
             }

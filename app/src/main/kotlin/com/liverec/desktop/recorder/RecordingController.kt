@@ -25,6 +25,7 @@ import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.data.effectiveRecordDanmaku
 import com.liverec.desktop.data.effectiveSegmentMinutes
 import com.liverec.desktop.data.effectiveSwitch
+import com.liverec.desktop.data.formatSegmentMinutesLabel
 import com.liverec.desktop.data.resolveMaxSegmentBytes
 import com.liverec.desktop.data.resolveSegmentMillis
 import com.liverec.desktop.monitor.RoomDirectory
@@ -128,13 +129,20 @@ object RecordingController {
     private val _sessions = MutableStateFlow<List<RecordingSession>>(emptyList())
     val sessions: StateFlow<List<RecordingSession>> = _sessions.asStateFlow()
 
+    private data class ActiveSegmentBinding(
+        val streamerId: String?,
+        val initialPerRoomSegmentMinutes: Int,
+    )
+
     private val jobs = mutableMapOf<String, Job>()
     private val recorders = mutableMapOf<String, FlvRecorder>()
+    private val segmentBindings = mutableMapOf<String, ActiveSegmentBinding>()
 
     @Volatile
     private var shuttingDown = false
 
     private var segmentMinutesProvider: () -> Int = { MonitorConfig.DEFAULT_SEGMENT_MINUTES }
+    private var latestPerRoomSegmentMinutesProvider: ((streamerId: String?, key: String) -> Int?)? = null
     private var recordDanmakuProvider: () -> Boolean = { true }
     private var recordDanmakuGiftProvider: () -> Boolean = { false }
     private var minGiftPriceRmbProvider: () -> Int = { 1 }
@@ -175,8 +183,10 @@ object RecordingController {
         ffmpegPath: () -> String = {
             com.liverec.desktop.postprocess.FFmpegEngine.resolveFfmpegPath()
         },
+        latestPerRoomSegmentMinutes: ((streamerId: String?, key: String) -> Int?)? = null,
     ) {
         segmentMinutesProvider = segmentMinutes
+        latestPerRoomSegmentMinutesProvider = latestPerRoomSegmentMinutes
         recordDanmakuProvider = recordDanmaku
         this.onLostContent = onLostContent
         recordDanmakuGiftProvider = recordDanmakuGift
@@ -401,12 +411,45 @@ object RecordingController {
         _sessions.update { current -> current.filterNot { it.key == session.key } + session }
     }
 
+    /** 将全局与单主播最新分段时长实时推送到正在运行的录制会话。 */
+    fun applySegmentConfigUpdate(
+        globalSegmentMinutes: Int,
+        perRoomSegmentMinutesByKey: Map<String, Int>,
+        perRoomSegmentMinutesById: Map<String, Int> = emptyMap(),
+    ) {
+        val targets = synchronized(lock) {
+            recorders.map { (key, recorder) -> Triple(key, recorder, segmentBindings[key]) }
+        }
+        for ((key, recorder, binding) in targets) {
+            val perRoom = binding?.streamerId?.let { perRoomSegmentMinutesById[it] }
+                ?: perRoomSegmentMinutesByKey[key]
+                ?: binding?.initialPerRoomSegmentMinutes
+                ?: SEGMENT_INHERIT
+            val effectiveMin = effectiveSegmentMinutes(perRoom, globalSegmentMinutes)
+            recorder.updateSegmentMillis(resolveSegmentMillis(effectiveMin))
+        }
+    }
+
     internal fun attachRecorderForTest(key: String, recorder: FlvRecorder) = synchronized(lock) {
         recorders[key] = recorder
+        segmentBindings[key] = ActiveSegmentBinding(streamerId = session(key)?.streamerId, initialPerRoomSegmentMinutes = SEGMENT_INHERIT)
+    }
+
+    internal fun attachRecorderForTest(
+        key: String,
+        recorder: FlvRecorder,
+        streamerId: String?,
+        initialPerRoomSegmentMinutes: Int,
+    ) = synchronized(lock) {
+        recorders[key] = recorder
+        segmentBindings[key] = ActiveSegmentBinding(streamerId, initialPerRoomSegmentMinutes)
     }
 
     internal fun removeSessionForTest(key: String) {
-        synchronized(lock) { recorders.remove(key) }
+        synchronized(lock) {
+            recorders.remove(key)
+            segmentBindings.remove(key)
+        }
         _sessions.update { current -> current.filterNot { it.key == key } }
     }
 
@@ -577,7 +620,13 @@ object RecordingController {
 
             SessionMetaStore.write(dir, meta)
 
-            val effectiveSegMin = effectiveSegmentMinutes(perRoomSegmentMinutes, segmentMinutesProvider())
+            val globalSegMin = segmentMinutesProvider()
+            val effectiveSegMin = effectiveSegmentMinutes(perRoomSegmentMinutes, globalSegMin)
+            AppLog.i(
+                TAG,
+                "分段策略：${formatSegmentMinutesLabel(effectiveSegMin)}" +
+                    "（主播=${formatSegmentMinutesLabel(perRoomSegmentMinutes)}，全局=${formatSegmentMinutesLabel(globalSegMin)}）",
+            )
             val relayChannel = LiveFlvRelayHub.openChannel(key, qualityLabelForDir)
             relayChannelRef = relayChannel
             val recorder = FlvRecorder(
@@ -623,6 +672,11 @@ object RecordingController {
                 val current = session(key) ?: return
                 if (current.recordingId != recordingId || current.phase != Phase.PREPARING) return
                 recorders[key] = recorder
+                segmentBindings[key] = ActiveSegmentBinding(streamerId, perRoomSegmentMinutes)
+                // 补齐 PREPARING → RECORDING 窗口内发生的全局或单主播分段时长变更，防止 distinctUntilChanged 漏推送
+                val latestPerRoom = latestPerRoomSegmentMinutesProvider?.invoke(streamerId, key) ?: perRoomSegmentMinutes
+                val latestGlobal = segmentMinutesProvider()
+                recorder.updateSegmentMillis(resolveSegmentMillis(effectiveSegmentMinutes(latestPerRoom, latestGlobal)))
                 mutate(key, recordingId) { it.copy(phase = Phase.RECORDING, sessionDir = dir, message = null) }
             }
 
@@ -764,7 +818,10 @@ object RecordingController {
                         kotlinx.coroutines.withTimeoutOrNull(3_000L) { danmaku.join() }
                     }
                     synchronized(lock) {
-                        if (recorders[key] === recorderRef) recorders.remove(key)
+                        if (recorders[key] === recorderRef) {
+                            recorders.remove(key)
+                            segmentBindings.remove(key)
+                        }
                     }
                     sessionDir?.let { dir ->
                         val segments = RecordingStorage.segments(dir)

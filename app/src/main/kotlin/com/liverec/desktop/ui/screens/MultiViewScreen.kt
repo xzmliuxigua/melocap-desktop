@@ -360,19 +360,17 @@ fun MultiViewScreen(
         val label = displayNameOf(s)
         val activeRec = findRecSession(s)
         if (activeRec != null && activeRec.phase != Phase.IDLE) {
-            if (activeRec.phase == Phase.PREPARING) {
+            if (s.liveMode == LiveTriggerMode.FULL_RECORD) {
+                MonitorHost.skipCurrentLive(s.id)
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Info,
+                    I18nCatalog.format(language, "已停止并跳过本场：{0}（下次开播自动录）", label),
+                )
+            } else {
                 RecordingController.stop(s.sessionKey)
                 RecordingController.stop(s.legacyMonitorSessionKey)
                 feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", label))
-                return
             }
-            if (s.liveMode == LiveTriggerMode.FULL_RECORD) {
-                MonitorHost.pauseAutoRecord(s.id)
-            } else {
-                RecordingController.stop(s.sessionKey)
-            }
-            RecordingController.stop(s.legacyMonitorSessionKey)
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止录制：{0}", label))
             return
         }
         val activeReplay = findReplaySession(s)
@@ -395,6 +393,7 @@ fun MultiViewScreen(
             overrides = RoomOverrides.of(s),
         )
         if (started) {
+            MonitorHost.cancelSkipCurrentLive(s.id, triggerCheck = false)
             feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已启动录制：{0}", label))
         }
     }
@@ -545,8 +544,16 @@ fun MultiViewScreen(
         val label = displayNameOf(s)
         val activeReplay = findReplaySession(s)
         if (activeReplay != null) {
-            ReplayController.stop(activeReplay.key)
-            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止即时回放：{0}", label))
+            if (s.liveMode == LiveTriggerMode.INSTANT_REPLAY && activeReplay.automatic) {
+                MonitorHost.skipCurrentLive(s.id)
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Info,
+                    I18nCatalog.format(language, "已停止并跳过本场回放：{0}（下次开播自动开启）", label),
+                )
+            } else {
+                ReplayController.stop(activeReplay.key)
+                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已停止即时回放：{0}", label))
+            }
             return
         }
         val activeRec = findRecSession(s)
@@ -569,6 +576,9 @@ fun MultiViewScreen(
             overrides = RoomOverrides.of(s),
         )
         if (started) {
+            if (s.liveMode == LiveTriggerMode.INSTANT_REPLAY) {
+                MonitorHost.cancelSkipCurrentLive(s.id, triggerCheck = false)
+            }
             ReplayController.setSelectedTarget(s.sessionKey)
             feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已开启即时回放：{0}", label))
         }
@@ -3345,4 +3355,5 @@ private fun isMonitorLivePhase(phase: MonitorPhase?): Boolean =
     phase == MonitorPhase.RECORDING ||
         phase == MonitorPhase.REPLAY_BUFFERING ||
         phase == MonitorPhase.WATCH_ONLY ||
-        phase == MonitorPhase.QUEUED
+        phase == MonitorPhase.QUEUED ||
+        phase == MonitorPhase.SKIPPED

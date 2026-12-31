@@ -102,7 +102,10 @@ class RoomUnavailableException(message: String) : Exception(message)
 class HttpStatusException(val code: Int, url: String) : IOException("HTTP $code @ $url")
 
 sealed interface LiveState {
-    data class Living(val liveStartAtMillis: Long = 0L) : LiveState
+    data class Living(
+        val liveStartAtMillis: Long = 0L,
+        val liveSessionId: String? = null,
+    ) : LiveState
     data object Offline : LiveState
     data class RateLimited(val retryAfterMillis: Long = 30 * 60 * 1000L) : LiveState
     data class Unavailable(val reason: String) : LiveState

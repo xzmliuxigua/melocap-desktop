@@ -12,6 +12,7 @@ import com.liverec.desktop.data.PlaybackHistoryStore
 import com.liverec.desktop.data.ReplayBufferStorageMode
 import com.liverec.desktop.data.ReplayHotkeyAction
 import com.liverec.desktop.data.ReplaySurgeSensitivity
+import com.liverec.desktop.data.SkippedLiveSession
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.platform.LiveState
 import com.liverec.desktop.platform.Platforms
@@ -90,6 +91,12 @@ object MonitorHost {
         val manualForwardPostSeconds: Int,
         val manualIncrementalOverlapSeconds: Int,
         val surgeBitrateLagMaxSeconds: Int,
+    )
+
+    private data class RecordingSegmentPolicySnapshot(
+        val globalSegmentMinutes: Int,
+        val perRoomByKey: Map<String, Int>,
+        val perRoomById: Map<String, Int>,
     )
 
     private const val TAG = "MonitorHost"
@@ -182,6 +189,11 @@ object MonitorHost {
             recordDanmakuSuperChat = { storeInstance.config.value.recordDanmakuSuperChat },
             filterDuplicateDanmaku = { storeInstance.config.value.filterDuplicateDanmaku },
             ffmpegPath = ffmpegPath,
+            latestPerRoomSegmentMinutes = { streamerId, key ->
+                val list = storeInstance.streamers.value
+                (streamerId?.let { id -> list.firstOrNull { it.id == id } }
+                    ?: list.firstOrNull { it.sessionKey == key })?.segmentMinutes
+            },
         )
         ReplayController.configure(
             replayDurationSeconds = { storeInstance.config.value.replayDurationSeconds },
@@ -282,6 +294,23 @@ object MonitorHost {
                     surgeBitrateLagMaxSeconds = policy.surgeBitrateLagMaxSeconds,
                     storageMode = policy.bufferStorageMode,
                     perRoomSurgeByKey = policy.perRoomSurgeByKey,
+                )
+            }
+        }
+
+        // 实时推送分段时长变更到活跃录制，避免开录后再改全局或单主播分段时长不生效。
+        scope.launch(Dispatchers.IO) {
+            combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
+                RecordingSegmentPolicySnapshot(
+                    globalSegmentMinutes = cfg.segmentMinutes,
+                    perRoomByKey = streamers.associate { it.sessionKey to it.segmentMinutes },
+                    perRoomById = streamers.associate { it.id to it.segmentMinutes },
+                )
+            }.distinctUntilChanged().collect { policy ->
+                RecordingController.applySegmentConfigUpdate(
+                    globalSegmentMinutes = policy.globalSegmentMinutes,
+                    perRoomSegmentMinutesByKey = policy.perRoomByKey,
+                    perRoomSegmentMinutesById = policy.perRoomById,
                 )
             }
         }
@@ -488,6 +517,53 @@ object MonitorHost {
                     val state = platform.checkLive(streamer.roomId)
                     val status = when (state) {
                         is LiveState.Living -> {
+                            val now = System.currentTimeMillis()
+                            val skipped = store.skippedSession(streamerId)
+                            if (skipped != null) {
+                                if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY ||
+                                    MonitorEngine.isNewLiveSession(skipped, state.liveStartAtMillis, state.liveSessionId, now)
+                                ) {
+                                    store.clearSkippedLive(streamerId)
+                                } else {
+                                    val nextSkippedAt = if (now < skipped.skippedAtMillis) now else skipped.skippedAtMillis
+                                    val nextStart = if (skipped.liveStartAtMillis <= 0L && state.liveStartAtMillis > 0L) {
+                                        state.liveStartAtMillis
+                                    } else {
+                                        skipped.liveStartAtMillis
+                                    }
+                                    val nextSessionId = if (skipped.liveSessionId.isNullOrBlank() && !state.liveSessionId.isNullOrBlank()) {
+                                        state.liveSessionId
+                                    } else {
+                                        skipped.liveSessionId
+                                    }
+                                    if (nextSkippedAt != skipped.skippedAtMillis ||
+                                        nextStart != skipped.liveStartAtMillis ||
+                                        nextSessionId != skipped.liveSessionId ||
+                                        skipped.offlineSinceMillis > 0L
+                                    ) {
+                                        store.updateSkippedLive(streamerId) {
+                                            it.copy(
+                                                skippedAtMillis = nextSkippedAt,
+                                                liveStartAtMillis = nextStart,
+                                                liveSessionId = nextSessionId,
+                                                offlineSinceMillis = 0L,
+                                            )
+                                        }
+                                    }
+                                    RoomStatus(
+                                        streamerId = streamerId,
+                                        phase = MonitorPhase.SKIPPED,
+                                        note = MonitorEngine.NOTE_SKIPPED,
+                                        lastCheckAtMillis = now,
+                                        liveSessionId = state.liveSessionId ?: skipped.liveSessionId,
+                                        liveStartAtMillis = if (state.liveStartAtMillis > 0L) state.liveStartAtMillis else skipped.liveStartAtMillis,
+                                    ).also {
+                                        _statuses.update { map -> map + (streamerId to it) }
+                                        RoomDirectory.fetchMissing(listOf(streamer))
+                                        return@launch
+                                    }
+                                }
+                            }
                             RoomStatus(
                                 streamerId = streamerId,
                                 phase = if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY) {
@@ -496,15 +572,49 @@ object MonitorHost {
                                     MonitorPhase.QUEUED
                                 },
                                 note = "正在直播中",
-                                lastCheckAtMillis = System.currentTimeMillis(),
+                                lastCheckAtMillis = now,
+                                liveSessionId = state.liveSessionId,
+                                liveStartAtMillis = state.liveStartAtMillis,
                             )
                         }
                         LiveState.Offline -> {
+                            val now = System.currentTimeMillis()
+                            val skipped = store.skippedSession(streamerId)
+                            if (skipped != null) {
+                                if (skipped.offlineSinceMillis <= 0L || now < skipped.offlineSinceMillis) {
+                                    store.updateSkippedLive(streamerId) { it.copy(offlineSinceMillis = now) }
+                                    _statuses.update { map ->
+                                        map + (
+                                            streamerId to RoomStatus(
+                                                streamerId = streamerId,
+                                                phase = MonitorPhase.SKIPPED,
+                                                note = MonitorEngine.NOTE_SKIPPED,
+                                                lastCheckAtMillis = now,
+                                            )
+                                        )
+                                    }
+                                    return@launch
+                                } else if (now - skipped.offlineSinceMillis < MonitorEngine.OFFLINE_CONFIRM_MILLIS) {
+                                    _statuses.update { map ->
+                                        map + (
+                                            streamerId to RoomStatus(
+                                                streamerId = streamerId,
+                                                phase = MonitorPhase.SKIPPED,
+                                                note = MonitorEngine.NOTE_SKIPPED,
+                                                lastCheckAtMillis = now,
+                                            )
+                                        )
+                                    }
+                                    return@launch
+                                } else {
+                                    store.clearSkippedLive(streamerId)
+                                }
+                            }
                             RoomStatus(
                                 streamerId = streamerId,
                                 phase = MonitorPhase.WAITING,
                                 note = "未开播",
-                                lastCheckAtMillis = System.currentTimeMillis(),
+                                lastCheckAtMillis = now,
                             )
                         }
                         is LiveState.Unavailable -> RoomStatus(streamerId = streamerId, phase = MonitorPhase.DEAD, lastError = state.reason)
@@ -548,6 +658,76 @@ object MonitorHost {
     }
 
     fun pauseAutoRecord(id: String) = setLiveMode(id, LiveTriggerMode.WATCH_ONLY)
+
+    /** 跳过本场直播：干净收尾当前录制/回放并保留原本自动处理模式，下场开播或确认下播后自动恢复。 */
+    fun skipCurrentLive(id: String): Boolean {
+        val streamer = store.find(id) ?: return false
+        if (streamer.liveMode == LiveTriggerMode.WATCH_ONLY) return false
+        val currentStatus = _statuses.value[id]
+        val now = System.currentTimeMillis()
+        // 仅使用当前在线状态确认过的开播时间，避免把上一场残留的 lastLiveStartAtMillis 写进跳过记录导致误解除
+        val liveStart = currentStatus?.liveStartAtMillis ?: 0L
+        store.skipCurrentLive(
+            id,
+            SkippedLiveSession(
+                skippedAtMillis = now,
+                liveStartAtMillis = liveStart,
+                liveSessionId = currentStatus?.liveSessionId,
+                offlineSinceMillis = 0L,
+            ),
+        )
+        val engine = currentEngine
+        if (engine != null) {
+            engine.markSkipped(id)
+        } else {
+            _statuses.update { current ->
+                current + (
+                    id to RoomStatus(
+                        streamerId = id,
+                        phase = MonitorPhase.SKIPPED,
+                        lastCheckAtMillis = currentStatus?.lastCheckAtMillis ?: now,
+                        note = MonitorEngine.NOTE_SKIPPED,
+                        liveSessionId = currentStatus?.liveSessionId,
+                        liveStartAtMillis = liveStart,
+                    )
+                )
+            }
+        }
+        RecordingController.stop(streamer.sessionKey)
+        val legacyKey = "${streamer.platform.name}:${streamer.roomId}"
+        if (legacyKey != streamer.sessionKey) {
+            RecordingController.stop(legacyKey)
+        }
+        ReplayController.stop(streamer.sessionKey)
+        AppLog.i(TAG, "跳过本场直播：${streamer.label}（保留 ${streamer.liveMode.displayName}，下次开播自动恢复）")
+        return true
+    }
+
+    /** 取消「跳过本场直播」；可选立即触发复查以恢复当前场次录制或回放。 */
+    fun cancelSkipCurrentLive(id: String, triggerCheck: Boolean = true): Boolean {
+        if (!store.isSkippedLive(id)) return false
+        store.clearSkippedLive(id)
+        val engine = currentEngine
+        if (triggerCheck) {
+            if (engine != null) {
+                engine.clearSkippedAndCheckNow(id)
+            } else {
+                _statuses.update { it - id }
+                checkNow(id)
+            }
+        } else if (engine == null) {
+            _statuses.update { current ->
+                val existing = current[id]
+                if (existing?.phase == MonitorPhase.SKIPPED) {
+                    current + (id to existing.copy(phase = MonitorPhase.WAITING, note = null))
+                } else {
+                    current
+                }
+            }
+        }
+        AppLog.i(TAG, "取消跳过本场：${store.find(id)?.label ?: id}")
+        return true
+    }
 
     /** 恢复自动录制，并立刻补一次开播检测，免得等下一个轮询周期。 */
     fun resumeAutoRecord(id: String) = setLiveMode(id, LiveTriggerMode.FULL_RECORD)

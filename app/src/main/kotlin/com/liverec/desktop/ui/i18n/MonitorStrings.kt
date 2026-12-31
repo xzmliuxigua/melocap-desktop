@@ -109,6 +109,18 @@ data class MonitorExtraStrings(
     val splitSegmentCancelled: String,
     val statusReconnecting: String,
     val telemetryReconnecting: (Int) -> String,
+    // 跳过本场直播
+    val statusSkipped: String,
+    val noteSkippedLive: String,
+    val roomActionSkipLive: String,
+    val roomActionCancelSkip: String,
+    val actionCardResumeLive: String,
+    val recordStopAutoTooltip: String,
+    val recordStopManualTooltip: String,
+    val recordStoppedAndSkipped: (String) -> String,
+    val replayStoppedAndSkipped: (String) -> String,
+    val skippedCurrentLiveToast: (String) -> String,
+    val resumedCurrentLiveToast: (String) -> String,
 )
 
 @Immutable
@@ -403,6 +415,17 @@ data class MonitorStrings(
     val splitSegmentCancelled: String get() = extras.splitSegmentCancelled
     val statusReconnecting: String get() = extras.statusReconnecting
     val telemetryReconnecting: (Int) -> String get() = extras.telemetryReconnecting
+    val statusSkipped: String get() = extras.statusSkipped
+    val noteSkippedLive: String get() = extras.noteSkippedLive
+    val roomActionSkipLive: String get() = extras.roomActionSkipLive
+    val roomActionCancelSkip: String get() = extras.roomActionCancelSkip
+    val actionCardResumeLive: String get() = extras.actionCardResumeLive
+    val recordStopAutoTooltip: String get() = extras.recordStopAutoTooltip
+    val recordStopManualTooltip: String get() = extras.recordStopManualTooltip
+    val recordStoppedAndSkipped: (String) -> String get() = extras.recordStoppedAndSkipped
+    val replayStoppedAndSkipped: (String) -> String get() = extras.replayStoppedAndSkipped
+    val skippedCurrentLiveToast: (String) -> String get() = extras.skippedCurrentLiveToast
+    val resumedCurrentLiveToast: (String) -> String get() = extras.resumedCurrentLiveToast
 }
 
 private val ZhCnPlatformNames = mapOf(
@@ -576,6 +599,17 @@ private val ZhCnMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "录制在关键帧到来前已收尾，未额外切段",
     statusReconnecting = "重连中",
     telemetryReconnecting = { n -> "拉流中断，正在第 $n 次重连…" },
+    statusSkipped = "已跳过本场",
+    noteSkippedLive = "已跳过本场，下次开播自动恢复",
+    roomActionSkipLive = "跳过本场直播",
+    roomActionCancelSkip = "取消跳过（恢复本场）",
+    actionCardResumeLive = "恢复本场",
+    recordStopAutoTooltip = "停止并跳过本场直播（下次开播继续自动录制）",
+    recordStopManualTooltip = "停止当前手动录制",
+    recordStoppedAndSkipped = { name -> "已停止并跳过本场：$name（下次开播继续自动录制）" },
+    replayStoppedAndSkipped = { name -> "已停止并跳过本场回放：$name（下次开播自动开启）" },
+    skippedCurrentLiveToast = { name -> "已跳过本场直播：$name（下次开播自动恢复）" },
+    resumedCurrentLiveToast = { name -> "已取消跳过：$name，正在恢复检测" },
 )
 
 private val ZhCnMonitorStrings = MonitorStrings(
@@ -677,7 +711,7 @@ private val ZhCnMonitorStrings = MonitorStrings(
     replaySaveTooltip = { dur, hotkey -> "最多保存最近 $dur 的回放，不中断缓冲" + (hotkey?.let { "\n全局热键：$it" } ?: "") },
     replayHotkeyPrefix = { "全局热键：$it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "前瞻续录 +${elapsed}/${target}s" else "前瞻续录 +${elapsed}s" },
-    replayStopAutoTooltip = "停止缓冲，并将开播策略改为仅检测提醒",
+    replayStopAutoTooltip = "停止并跳过本场回放（下次开播自动开启）",
     replayStopManualTooltip = "停止本次缓冲，不改变开播策略",
     roomActionOpen = "在浏览器中打开直播间",
     roomActionCopy = "复制直播间链接",
@@ -867,6 +901,17 @@ private val ZhTwMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "錄製在關鍵影格到來前已收尾，未額外切段",
     statusReconnecting = "重新連線中",
     telemetryReconnecting = { n -> "串流中斷，正在第 $n 次重新連線…" },
+    statusSkipped = "已略過本場",
+    noteSkippedLive = "已略過本場，下次開播自動恢復",
+    roomActionSkipLive = "略過本場直播",
+    roomActionCancelSkip = "取消略過（恢復本場）",
+    actionCardResumeLive = "恢復本場",
+    recordStopAutoTooltip = "停止並略過本場直播（下次開播繼續自動錄製）",
+    recordStopManualTooltip = "停止目前手動錄製",
+    recordStoppedAndSkipped = { name -> "已停止並略過本場：$name（下次開播繼續自動錄製）" },
+    replayStoppedAndSkipped = { name -> "已停止並略過本場重播：$name（下次開播自動開啟）" },
+    skippedCurrentLiveToast = { name -> "已略過本場直播：$name（下次開播自動恢復）" },
+    resumedCurrentLiveToast = { name -> "已取消略過：$name，正在恢復偵測" },
 )
 
 private val ZhTwMonitorStrings = ZhCnMonitorStrings.copy(
@@ -968,7 +1013,7 @@ private val ZhTwMonitorStrings = ZhCnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "最多儲存最近 $dur 的回放，不中斷緩衝" + (hotkey?.let { "\n全域熱鍵：$it" } ?: "") },
     replayHotkeyPrefix = { "全域熱鍵：$it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "前瞻續錄 +${elapsed}/${target}s" else "前瞻續錄 +${elapsed}s" },
-    replayStopAutoTooltip = "停止緩衝，並將開播策略改為僅偵測提醒",
+    replayStopAutoTooltip = "停止並略過本場重播（下次開播自動開啟）",
     replayStopManualTooltip = "停止本次緩衝，不改變開播策略",
     roomActionOpen = "在瀏覽器中開啟直播間",
     roomActionCopy = "複製直播間連結",
@@ -1158,6 +1203,17 @@ private val EnMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "Recording finished before the next keyframe; no extra split created",
     statusReconnecting = "Reconnecting",
     telemetryReconnecting = { n -> "Stream interrupted, reconnecting (attempt $n)…" },
+    statusSkipped = "Skipped",
+    noteSkippedLive = "Skipped this stream; auto-resumes next live",
+    roomActionSkipLive = "Skip This Stream",
+    roomActionCancelSkip = "Resume This Stream",
+    actionCardResumeLive = "Resume",
+    recordStopAutoTooltip = "Stop & skip this stream (auto-record resumes next live)",
+    recordStopManualTooltip = "Stop current manual recording",
+    recordStoppedAndSkipped = { name -> "Stopped & skipped: $name (auto-record resumes next live)" },
+    replayStoppedAndSkipped = { name -> "Stopped & skipped replay: $name (auto-replay resumes next live)" },
+    skippedCurrentLiveToast = { name -> "Skipped current stream: $name (resumes next live)" },
+    resumedCurrentLiveToast = { name -> "Skip cleared: $name, resuming check" },
 )
 
 private val EnMonitorStrings = MonitorStrings(
@@ -1259,7 +1315,7 @@ private val EnMonitorStrings = MonitorStrings(
     replaySaveTooltip = { dur, hotkey -> "Save up to the last $dur without stopping buffer" + (hotkey?.let { "\nHotkey: $it" } ?: "") },
     replayHotkeyPrefix = { "Hotkey: $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "Forward +${elapsed}/${target}s" else "Forward +${elapsed}s" },
-    replayStopAutoTooltip = "Stop buffer & switch mode to Alert Only",
+    replayStopAutoTooltip = "Stop & skip this stream (auto-replay resumes next live)",
     replayStopManualTooltip = "Stop this replay buffer",
     roomActionOpen = "Open stream in browser",
     roomActionCopy = "Copy stream URL",
@@ -1449,6 +1505,17 @@ private val JaMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "次のキーフレーム前に録画が終了したため、追加分割はありません",
     statusReconnecting = "再接続中",
     telemetryReconnecting = { n -> "配信が中断されました。再接続中（$n 回目）…" },
+    statusSkipped = "今回スキップ",
+    noteSkippedLive = "今回の配信をスキップ中（次回配信で自動復帰）",
+    roomActionSkipLive = "この配信をスキップ",
+    roomActionCancelSkip = "スキップ解除",
+    actionCardResumeLive = "復帰",
+    recordStopAutoTooltip = "停止して今回の配信をスキップ（次回は自動録画）",
+    recordStopManualTooltip = "手動録画を停止",
+    recordStoppedAndSkipped = { name -> "停止し今回をスキップしました：$name（次回は自動録画）" },
+    replayStoppedAndSkipped = { name -> "リプレイを停止し今回をスキップ：$name（次回自動再開）" },
+    skippedCurrentLiveToast = { name -> "今回の配信をスキップしました：$name（次回自動復帰）" },
+    resumedCurrentLiveToast = { name -> "スキップを解除しました：$name" },
 )
 
 private val JaMonitorStrings = EnMonitorStrings.copy(
@@ -1550,7 +1617,7 @@ private val JaMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "待機を止めず直近 $dur を保存" + (hotkey?.let { "\nキー：$it" } ?: "") },
     replayHotkeyPrefix = { "ホットキー：$it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "延長 +${elapsed}/${target}s" else "延長 +${elapsed}s" },
-    replayStopAutoTooltip = "待機を停止し通知のみへ切替",
+    replayStopAutoTooltip = "停止して今回のリプレイをスキップ（次回自動再開）",
     replayStopManualTooltip = "今回の待機を停止",
     roomActionOpen = "ブラウザで開く",
     roomActionCopy = "URLをコピー",
@@ -1740,6 +1807,17 @@ private val KoMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "다음 키프레임 전에 녹화가 종료되어 추가 분할되지 않았습니다",
     statusReconnecting = "재연결 중",
     telemetryReconnecting = { n -> "스트림이 중단되어 재연결 중입니다 (${n}회차)…" },
+    statusSkipped = "건너뜀",
+    noteSkippedLive = "이번 방송 건너뜀 (다음 방송 시 자동 복귀)",
+    roomActionSkipLive = "이번 방송 건너뛰기",
+    roomActionCancelSkip = "건너뛰기 취소",
+    actionCardResumeLive = "복귀",
+    recordStopAutoTooltip = "중지하고 이번 방송 건너뛰기 (다음 방송 자동 녹화)",
+    recordStopManualTooltip = "수동 녹화 중지",
+    recordStoppedAndSkipped = { name -> "중지 및 이번 방송 건너뜀: $name (다음 방송 자동 녹화)" },
+    replayStoppedAndSkipped = { name -> "리플레이 중지 및 건너뜀: $name (다음 방송 자동 시작)" },
+    skippedCurrentLiveToast = { name -> "이번 방송을 건너뜁니다: $name (다음 방송 자동 복귀)" },
+    resumedCurrentLiveToast = { name -> "건너뛰기 해제: $name, 다시 확인 중" },
 )
 
 private val KoMonitorStrings = EnMonitorStrings.copy(
@@ -1841,7 +1919,7 @@ private val KoMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "버퍼를 멈추지 않고 최근 $dur 저장" + (hotkey?.let { "\n단축키: $it" } ?: "") },
     replayHotkeyPrefix = { "전역 단축키: $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "후속 +${elapsed}/${target}s" else "후속 +${elapsed}s" },
-    replayStopAutoTooltip = "버퍼 중지 후 알림 전용으로 전환",
+    replayStopAutoTooltip = "중지하고 이번 리플레이 건너뛰기 (다음 방송 자동 시작)",
     replayStopManualTooltip = "현재 리플레이 버퍼 중지",
     roomActionOpen = "브라우저에서 열기",
     roomActionCopy = "링크 복사",
@@ -2031,6 +2109,17 @@ private val EsMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "La grabación terminó antes del siguiente fotograma clave; no hubo corte adicional",
     statusReconnecting = "Reconectando",
     telemetryReconnecting = { n -> "Flujo interrumpido, reconectando (intento $n)…" },
+    statusSkipped = "Omitido",
+    noteSkippedLive = "Emisión omitida; se reanuda en la próxima",
+    roomActionSkipLive = "Omitir esta emisión",
+    roomActionCancelSkip = "Reanudar emisión",
+    actionCardResumeLive = "Reanudar",
+    recordStopAutoTooltip = "Detener y omitir esta emisión (la próxima se grabará sola)",
+    recordStopManualTooltip = "Detener grabación manual",
+    recordStoppedAndSkipped = { name -> "Detenido y omitido: $name (se reanuda en el próximo directo)" },
+    replayStoppedAndSkipped = { name -> "Repetición omitida: $name (se reanuda en el próximo directo)" },
+    skippedCurrentLiveToast = { name -> "Emisión actual omitida: $name" },
+    resumedCurrentLiveToast = { name -> "Omisión cancelada: $name" },
 )
 
 private val EsMonitorStrings = EnMonitorStrings.copy(
@@ -2132,7 +2221,7 @@ private val EsMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "Guardar últimos $dur sin detener el búfer" + (hotkey?.let { "\nAtajo: $it" } ?: "") },
     replayHotkeyPrefix = { "Atajo: $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "Seguir +${elapsed}/${target}s" else "Seguir +${elapsed}s" },
-    replayStopAutoTooltip = "Detener búfer y cambiar a Solo aviso",
+    replayStopAutoTooltip = "Detener y omitir esta emisión (se reanuda en el próximo directo)",
     replayStopManualTooltip = "Detener este búfer de repetición",
     roomActionOpen = "Abrir en el navegador",
     roomActionCopy = "Copiar enlace del directo",
@@ -2320,6 +2409,17 @@ private val FrMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "L'enregistrement s'est terminé avant la prochaine image clé ; aucune découpe supplémentaire",
     statusReconnecting = "Reconnexion",
     telemetryReconnecting = { n -> "Flux interrompu, reconnexion en cours (tentative $n)…" },
+    statusSkipped = "Ignoré",
+    noteSkippedLive = "Direct ignoré ; reprise au prochain live",
+    roomActionSkipLive = "Ignorer ce direct",
+    roomActionCancelSkip = "Reprendre ce direct",
+    actionCardResumeLive = "Reprendre",
+    recordStopAutoTooltip = "Arrêter et ignorer ce direct (reprise auto au prochain)",
+    recordStopManualTooltip = "Arrêter l'enregistrement manuel",
+    recordStoppedAndSkipped = { name -> "Arrêté et ignoré : $name (reprise auto au prochain live)" },
+    replayStoppedAndSkipped = { name -> "Replay arrêté et ignoré : $name (reprise auto au prochain live)" },
+    skippedCurrentLiveToast = { name -> "Direct actuel ignoré : $name" },
+    resumedCurrentLiveToast = { name -> "Direct repris : $name" },
 )
 
 private val FrMonitorStrings = EnMonitorStrings.copy(
@@ -2421,7 +2521,7 @@ private val FrMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "Sauver les dernières $dur sans couper le tampon" + (hotkey?.let { "\nRaccourci : $it" } ?: "") },
     replayHotkeyPrefix = { "Raccourci : $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "Suite +${elapsed}/${target}s" else "Suite +${elapsed}s" },
-    replayStopAutoTooltip = "Couper le tampon et passer en Alerte seule",
+    replayStopAutoTooltip = "Couper et ignorer ce direct (reprise auto au prochain)",
     replayStopManualTooltip = "Arrêter ce tampon",
     roomActionOpen = "Ouvrir dans le navigateur",
     roomActionCopy = "Copier l'URL du flux",
@@ -2609,6 +2709,17 @@ private val DeMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "Aufnahme endete vor dem nächsten Keyframe; keine zusätzliche Teilung",
     statusReconnecting = "Verbinde neu",
     telemetryReconnecting = { n -> "Stream unterbrochen, verbinde neu (Versuch $n)…" },
+    statusSkipped = "Übersprungen",
+    noteSkippedLive = "Stream übersprungen; beim nächsten Live wieder aktiv",
+    roomActionSkipLive = "Stream überspringen",
+    roomActionCancelSkip = "Fortsetzen",
+    actionCardResumeLive = "Fortsetzen",
+    recordStopAutoTooltip = "Stoppen & diesen Stream überspringen (nächstes Live wird aufgenommen)",
+    recordStopManualTooltip = "Manuelle Aufnahme stoppen",
+    recordStoppedAndSkipped = { name -> "Gestoppt & übersprungen: $name (nächstes Live automatisch)" },
+    replayStoppedAndSkipped = { name -> "Replay übersprungen: $name (nächstes Live automatisch)" },
+    skippedCurrentLiveToast = { name -> "Aktueller Stream übersprungen: $name" },
+    resumedCurrentLiveToast = { name -> "Überspringen aufgehoben: $name" },
 )
 
 private val DeMonitorStrings = EnMonitorStrings.copy(
@@ -2710,7 +2821,7 @@ private val DeMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "Letzte $dur ohne Unterbrechung sichern" + (hotkey?.let { "\nHotkey: $it" } ?: "") },
     replayHotkeyPrefix = { "Hotkey: $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "Weiter +${elapsed}/${target}s" else "Weiter +${elapsed}s" },
-    replayStopAutoTooltip = "Puffer stoppen & auf Nur Hinweis setzen",
+    replayStopAutoTooltip = "Stoppen & diesen Stream überspringen (nächstes Live automatisch)",
     replayStopManualTooltip = "Diesen Puffer stoppen",
     roomActionOpen = "Im Browser öffnen",
     roomActionCopy = "Stream-URL kopieren",
@@ -2898,6 +3009,17 @@ private val RuMonitorExtraStrings = MonitorExtraStrings(
     splitSegmentCancelled = "Запись завершилась до ключевого кадра, дополнительный сегмент не создан",
     statusReconnecting = "Переподключение",
     telemetryReconnecting = { n -> "Поток прерван, переподключение (попытка $n)…" },
+    statusSkipped = "Пропущен",
+    noteSkippedLive = "Эфир пропущен; автозапись вернётся в следующем",
+    roomActionSkipLive = "Пропустить эфир",
+    roomActionCancelSkip = "Возобновить эфир",
+    actionCardResumeLive = "Возобновить",
+    recordStopAutoTooltip = "Остановить и пропустить этот эфир (следующий запишется автоматически)",
+    recordStopManualTooltip = "Остановить ручную запись",
+    recordStoppedAndSkipped = { name -> "Остановлено и пропущено: $name (следующий эфир автоматически)" },
+    replayStoppedAndSkipped = { name -> "Буфер пропущен: $name (следующий эфир автоматически)" },
+    skippedCurrentLiveToast = { name -> "Текущий эфир пропущен: $name" },
+    resumedCurrentLiveToast = { name -> "Пропуск отменён: $name" },
 )
 
 private val RuMonitorStrings = EnMonitorStrings.copy(
@@ -2999,7 +3121,7 @@ private val RuMonitorStrings = EnMonitorStrings.copy(
     replaySaveTooltip = { dur, hotkey -> "Сохранить последние $dur без остановки буфера" + (hotkey?.let { "\nКлавиша: $it" } ?: "") },
     replayHotkeyPrefix = { "Клавиша: $it" },
     replayForwardShort = { elapsed, target -> if (target > 0) "Дозапись +${elapsed}/${target}с" else "Дозапись +${elapsed}с" },
-    replayStopAutoTooltip = "Остановить буфер и переключить на Уведомл.",
+    replayStopAutoTooltip = "Остановить и пропустить этот эфир (следующий автоматически)",
     replayStopManualTooltip = "Остановить текущий буфер",
     roomActionOpen = "Открыть в браузере",
     roomActionCopy = "Копировать ссылку",

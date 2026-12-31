@@ -105,7 +105,9 @@ import java.awt.datatransfer.StringSelection
 
 internal enum class MonitorRoomAction(val label: String) {
     Open("在浏览器中打开直播间"), Copy("复制直播间链接"), Check("立即检测开播"),
-    Start("立即录制"), Stop("停止录制"), SplitSegment("立即切段"), Mark("打点记标签"), Pause("设为「仅检测提醒（不自动录）」"),
+    Start("立即录制"), Stop("停止录制"), SplitSegment("立即切段"), Mark("打点记标签"),
+    SkipLive("跳过本场直播"), CancelSkip("恢复本场录制"),
+    Pause("设为「仅检测提醒（不自动录）」"),
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
     SaveReplay("保存即时回放"), ForwardCaptureReplay("前瞻抓拍（续录）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
@@ -119,6 +121,8 @@ internal enum class MonitorRoomAction(val label: String) {
         Stop -> ms.roomActionStop
         SplitSegment -> ms.roomActionSplitSegment
         Mark -> ms.roomActionMark
+        SkipLive -> ms.roomActionSkipLive
+        CancelSkip -> ms.roomActionCancelSkip
         Pause -> ms.roomActionSetWatchOnly
         Resume -> ms.roomActionSetAutoRecord
         Edit -> ms.roomActionEdit
@@ -315,7 +319,7 @@ fun MonitorScreen(
                             }
                             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, text)
                         } else {
-                            RecordingController.start(
+                            val started = RecordingController.start(
                                 platform = streamer.platform,
                                 roomInput = streamer.roomId,
                                 key = streamer.sessionKey,
@@ -326,17 +330,38 @@ fun MonitorScreen(
                                 perRoomRecordDanmaku = streamer.recordDanmaku,
                                 overrides = RoomOverrides.of(streamer),
                             )
+                            if (started) {
+                                MonitorHost.cancelSkipCurrentLive(streamer.id, triggerCheck = false)
+                            }
                         }
                     }
                     MonitorRoomAction.Stop -> {
                         if (streamer.liveMode == LiveTriggerMode.FULL_RECORD) {
-                            MonitorHost.pauseAutoRecord(streamer.id)
+                            MonitorHost.skipCurrentLive(streamer.id)
+                            feedback = FeedbackMessage(
+                                DesktopFeedbackTone.Info,
+                                ms.recordStoppedAndSkipped(streamer.label),
+                            )
                         } else {
                             RecordingController.stop(streamer.sessionKey)
+                            if (streamer.legacyMonitorSessionKey != streamer.sessionKey) {
+                                RecordingController.stop(streamer.legacyMonitorSessionKey)
+                            }
                         }
-                        if (streamer.legacyMonitorSessionKey != streamer.sessionKey) {
-                            RecordingController.stop(streamer.legacyMonitorSessionKey)
-                        }
+                    }
+                    MonitorRoomAction.SkipLive -> {
+                        MonitorHost.skipCurrentLive(streamer.id)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            ms.skippedCurrentLiveToast(streamer.label),
+                        )
+                    }
+                    MonitorRoomAction.CancelSkip -> {
+                        MonitorHost.cancelSkipCurrentLive(streamer.id, triggerCheck = true)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Success,
+                            ms.resumedCurrentLiveToast(streamer.label),
+                        )
                     }
                     // 打点与切段由卡片或检视器绑定当前 RecordingSession 提交，不按房间回查另一场录制。
                     MonitorRoomAction.Mark,
@@ -373,7 +398,12 @@ fun MonitorScreen(
                                 perRoomReplayDurationSeconds = streamer.replayDurationSeconds,
                                 perRoomRecordDanmaku = streamer.recordDanmaku,
                                 overrides = RoomOverrides.of(streamer),
-                            ) -> FeedbackMessage(DesktopFeedbackTone.Info, ms.replayStarting(streamer.label))
+                            ) -> {
+                                if (streamer.liveMode == LiveTriggerMode.INSTANT_REPLAY) {
+                                    MonitorHost.cancelSkipCurrentLive(streamer.id, triggerCheck = false)
+                                }
+                                FeedbackMessage(DesktopFeedbackTone.Info, ms.replayStarting(streamer.label))
+                            }
                             else -> FeedbackMessage(DesktopFeedbackTone.Warning, ms.replayStartFailed)
                         }
                     }
@@ -384,8 +414,11 @@ fun MonitorScreen(
                         when {
                             replay?.phase == ReplayPhase.STOPPING -> Unit
                             liveMode == LiveTriggerMode.INSTANT_REPLAY && (replay?.automatic ?: scheduled) -> {
-                                MonitorHost.setLiveMode(streamer.id, LiveTriggerMode.WATCH_ONLY)
-                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, ms.replaySwitchedToWatchOnly)
+                                MonitorHost.skipCurrentLive(streamer.id)
+                                feedback = FeedbackMessage(
+                                    DesktopFeedbackTone.Info,
+                                    ms.replayStoppedAndSkipped(streamer.label),
+                                )
                             }
                             replay != null -> {
                                 ReplayController.stop(streamer.sessionKey)
@@ -525,7 +558,7 @@ private enum class MonitorFilterKind { ALL, LIVE, RECORDING, REPLAY }
 
 private val MonitorPhase.isLive: Boolean
     get() = this == MonitorPhase.RECORDING || this == MonitorPhase.REPLAY_BUFFERING ||
-        this == MonitorPhase.WATCH_ONLY || this == MonitorPhase.QUEUED
+        this == MonitorPhase.WATCH_ONLY || this == MonitorPhase.QUEUED || this == MonitorPhase.SKIPPED
 
 private val MonitorRowModel.isLive: Boolean
     get() = activeRecording || activeReplay || roomStatus.phase.isLive
@@ -1622,10 +1655,24 @@ internal fun monitorActions(
             add(MonitorRoomAction.Stop)
         }
         row.uiStatus == MonitorUiStatus.ReplayBuffering -> add(MonitorRoomAction.StopReplay)
+        row.uiStatus == MonitorUiStatus.Skipped -> {
+            add(MonitorRoomAction.CancelSkip)
+            add(MonitorRoomAction.Start)
+            if (row.canStartReplay(replaySession)) add(MonitorRoomAction.StartReplay)
+        }
         else -> {
             add(MonitorRoomAction.Start)
             if (row.canStartReplay(replaySession)) add(MonitorRoomAction.StartReplay)
         }
+    }
+    if (row.streamer.liveMode != LiveTriggerMode.WATCH_ONLY &&
+        row.uiStatus != MonitorUiStatus.Skipped &&
+        (row.activeRecording || row.activeReplay ||
+            row.uiStatus == MonitorUiStatus.Recording ||
+            row.uiStatus == MonitorUiStatus.ReplayBuffering ||
+            row.uiStatus == MonitorUiStatus.Queued)
+    ) {
+        add(MonitorRoomAction.SkipLive)
     }
     if (replaySession?.phase == ReplayPhase.BUFFERING || isReplayPinned) add(MonitorRoomAction.ToggleReplayPin)
     addAll(monitorLiveModeActions(row.streamer))

@@ -43,7 +43,9 @@ class KuaishouPlatform(
     override suspend fun checkLive(roomId: String): LiveState = withContext(Dispatchers.IO) {
         try {
             when (val room = roomOf(roomId)) {
-                is KuaishouRoom.Living -> LiveState.Living()
+                is KuaishouRoom.Living -> LiveState.Living(
+                    liveSessionId = room.liveStreamId?.takeIf { it.isNotBlank() },
+                )
                 is KuaishouRoom.Offline -> LiveState.Offline
                 is KuaishouRoom.RateLimited -> {
                     AppLog.w(TAG, "房间 $roomId 被限流：${room.title ?: "无标题"}")
