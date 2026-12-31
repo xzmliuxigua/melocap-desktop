@@ -1,4 +1,5 @@
 package com.liverec.desktop.ui.components
+import com.liverec.desktop.platform.localizedName
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize

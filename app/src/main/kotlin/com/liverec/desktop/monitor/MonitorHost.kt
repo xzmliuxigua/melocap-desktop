@@ -157,18 +157,87 @@ object MonitorHost {
     /** 上一帧开播提醒的记账，见 [liveAlerts]。只活在内存里。 */
     private var liveAlertState = LiveAlerts.NONE
 
-    fun init(startPaused: Boolean = false) {
+    fun init(startPaused: Boolean = false, skipLegacyMigration: Boolean = false) {
         if (_store != null) return
         val storeInstance = synchronized(initLock) {
             if (_store != null) return
             startupPaused.value = startPaused
             MonitorStore().also { _store = it }
         }
+        com.liverec.desktop.core.SleepGuard.registerBackend(com.liverec.desktop.core.Win32SleepGuardBackend)
+        com.liverec.desktop.core.BundledToolPaths.ffmpegPathOverride = { FFmpegEngine.resolveFfmpegPath(it) }
+        com.liverec.desktop.recorder.RecordingStorage.onRoomDirMigrated = { rootDir, folderRenames, sessionRenames ->
+            val store = com.liverec.desktop.editing.EditingStorage.projects(rootDir)
+            for (entry in store.list()) {
+                var changed = false
+                val updatedSegments = entry.project.segments.map { segment ->
+                    if (segment is com.liverec.desktop.editing.ClipSegment.Video &&
+                        segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.SESSION
+                    ) {
+                        val ref = segment.source.ref
+                        val newRef = com.liverec.desktop.recorder.RecordingStorage.remapSessionRef(
+                            ref, folderRenames, sessionRenames,
+                        )
+                        if (newRef != ref) {
+                            changed = true
+                            segment.copy(source = com.liverec.desktop.editing.ClipSource.session(newRef))
+                        } else {
+                            segment
+                        }
+                    } else {
+                        segment
+                    }
+                }
+                if (changed) {
+                    store.write(entry.id, entry.project.copy(segments = updatedSegments))
+                    AppLog.i(TAG, "已随目录迁移同步更新剪辑草稿引用：${entry.project.name} (${entry.id})")
+                }
+            }
+        }
         val activeRecordingPaths = RecordingController::activeSessionPaths
         RecordingCleaner.registerActivePathsProvider {
             activeRecordingPaths() + synchronized(replayCleanupQueueLock) {
                 pendingReplayExcludePaths.keys.map { it.toString() }
             }
+        }
+        RecordingCleaner.registerSubtitleActivePathsProvider {
+            com.liverec.desktop.translate.SubtitleService.activePaths()
+        }
+        RecordingCleaner.registerEditingDraftScanner { rootDir ->
+            val protectedPaths = LinkedHashSet<java.nio.file.Path>()
+            var uncertain = false
+            runCatching {
+                val projectsRoot = com.liverec.desktop.editing.EditingStorage.projectsRoot(rootDir)
+                if (java.nio.file.Files.notExists(projectsRoot.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    return@runCatching
+                }
+                val dirs = projectsRoot.listFiles() ?: error("无法列出剪辑草稿目录：${projectsRoot.absolutePath}")
+                val store = com.liverec.desktop.editing.EditingStorage.projects(rootDir)
+                for (dir in dirs) {
+                    if (java.nio.file.Files.isRegularFile(dir.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+                    val projectFile = File(dir, com.liverec.desktop.editing.ClipProjectStore.FILE_NAME)
+                    if (java.nio.file.Files.notExists(projectFile.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+                    val project = store.read(dir.name)
+                    if (project == null) {
+                        uncertain = true
+                        AppLog.w(TAG, "无法读取剪辑草稿：${projectFile.absolutePath}")
+                        continue
+                    }
+                    for (segment in project.segments) {
+                        if (segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.SESSION) {
+                            val resolved = com.liverec.desktop.recorder.RecordingStorage.resolveRelative(rootDir, segment.source.ref)
+                            if (resolved != null) {
+                                val canon = runCatching { resolved.canonicalPath }.getOrElse { resolved.absolutePath }
+                                protectedPaths.add(File(canon).toPath().normalize())
+                            }
+                        }
+                    }
+                }
+            }.onFailure { e ->
+                uncertain = true
+                AppLog.w(TAG, "扫描剪辑草稿引用路径失败：${e.message}", e)
+            }
+            RecordingCleaner.DraftScanResult(protectedPaths, uncertain)
         }
         scope.launch(Dispatchers.IO) {
             AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
@@ -328,7 +397,11 @@ object MonitorHost {
         // Windows 下只要目录里有一个文件句柄开着（`sessions()` 正在读
         // session.json），整个目录就改不了名 —— 这个竞态一度让 55 场录播没被迁移。
         // 放在 `scope.launch` 里也不行：两个协程在 IO 池里的执行顺序不可预测。
-        RecordingStorage.migrateLegacyRoomDirs()
+        if (skipLegacyMigration) {
+            AppLog.i(TAG, "检测到活跃后台会话或查询异常，跳过本次启动旧目录迁移以避免文件竞争")
+        } else {
+            RecordingStorage.migrateLegacyRoomDirs()
+        }
 
         // 恢复房间目录缓存并从现有录制目录回填资料（仅按需在展示时解码历史房头像，避免把数百个历史头像常驻内存）
         scope.launch(Dispatchers.IO) {

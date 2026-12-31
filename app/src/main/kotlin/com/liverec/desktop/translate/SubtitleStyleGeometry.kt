@@ -29,8 +29,9 @@ internal fun formatStyleSummary(style: SubtitleStyleConfig): String =
 
 internal fun formatStyleSummary(style: SubtitleStyleConfig, language: AppLanguage): String {
     val clean = style.sanitized()
+    val customPosX = clean.posXPercent
     val alignText = when {
-        clean.posXPercent != null -> I18nCatalog.format(language, "自定义 {0}%", clean.posXPercent.roundToInt())
+        customPosX != null -> I18nCatalog.format(language, "自定义 {0}%", customPosX.roundToInt())
         clean.alignMode == SubtitleAlign.CENTER -> I18nCatalog.tr(language, "居中")
         clean.alignMode == SubtitleAlign.LEFT -> I18nCatalog.tr(language, "靠左")
         else -> I18nCatalog.tr(language, "靠右")
@@ -125,8 +126,9 @@ internal fun formatStyledSubtitleAss(
         clean.alignMode == SubtitleAlign.RIGHT -> 6
         else -> 5
     }
+    val customPosX = clean.posXPercent
     val xRatio = when {
-        clean.posXPercent != null -> clean.posXPercent / 100f
+        customPosX != null -> customPosX / 100f
         clean.alignMode == SubtitleAlign.LEFT -> 0.05f
         clean.alignMode == SubtitleAlign.RIGHT -> 0.95f
         else -> 0.5f

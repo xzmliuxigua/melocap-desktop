@@ -1,4 +1,5 @@
 package com.liverec.desktop.ui.components
+import com.liverec.desktop.danmaku.tierColorsFor
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea

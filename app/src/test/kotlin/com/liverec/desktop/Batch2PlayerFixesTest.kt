@@ -1,4 +1,10 @@
 package com.liverec.desktop
+import com.liverec.desktop.danmaku.tierColorsFor
+import com.liverec.desktop.danmaku.BLUE_TIER
+import com.liverec.desktop.danmaku.TEAL_TIER
+import com.liverec.desktop.danmaku.GOLD_TIER
+import com.liverec.desktop.danmaku.ORANGE_TIER
+import com.liverec.desktop.danmaku.RED_TIER
 
 import com.liverec.desktop.danmaku.DanmakuExport
 import com.liverec.desktop.danmaku.DanmakuItem

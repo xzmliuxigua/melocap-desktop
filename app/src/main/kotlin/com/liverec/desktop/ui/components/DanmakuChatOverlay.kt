@@ -77,7 +77,7 @@ private fun localizedSampleChatItems(language: AppLanguage): List<DanmakuItem> =
             text = I18nCatalog.tr(language, item.text),
             user = I18nCatalog.tr(language, item.user),
             medalName = item.medalName?.let { I18nCatalog.tr(language, it) },
-            gift = item.gift?.copy(giftName = I18nCatalog.tr(language, item.gift.giftName)),
+            gift = item.gift?.let { g -> g.copy(giftName = I18nCatalog.tr(language, g.giftName)) },
         )
     }
 

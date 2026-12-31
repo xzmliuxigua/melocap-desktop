@@ -1,4 +1,5 @@
 package com.liverec.desktop.ui.player
+import com.liverec.desktop.danmaku.tierColorsFor
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background

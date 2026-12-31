@@ -1004,6 +1004,38 @@ private fun RecordingSettingsTab(
                 modifier = Modifier.width(144.dp),
             )
         }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tr("录制引擎模式"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Text(
+                    tr("轻后台模式可在退出界面后低内存挂机盯开播/录制/弹幕；若遇兼容问题可切回进程内录制"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+            val backendChoices = remember {
+                listOf(MonitorConfig.RECORDING_BACKEND_AUTO, MonitorConfig.RECORDING_BACKEND_IN_PROCESS)
+            }
+            DesktopDropdown(
+                options = backendChoices,
+                selected = config.recordingBackendMode,
+                labelFor = { mode ->
+                    if (mode == MonitorConfig.RECORDING_BACKEND_IN_PROCESS) I18nCatalog.tr(language, "进程内录制（回退）")
+                    else I18nCatalog.tr(language, "轻后台挂机（推荐）")
+                },
+                onSelect = { mode ->
+                    MonitorHost.store.updateConfig { it.copy(recordingBackendMode = mode) }
+                },
+                modifier = Modifier.width(184.dp),
+            )
+        }
     }
 }
 

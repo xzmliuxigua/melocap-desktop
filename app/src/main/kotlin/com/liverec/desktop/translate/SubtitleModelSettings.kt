@@ -170,17 +170,6 @@ private fun parseModelCatalog(array: JSONArray, translation: Boolean): List<Subt
     return result
 }
 
-internal fun isSafeSubtitleBaseUrl(value: String): Boolean {
-    if (value.isEmpty()) return true
-    if (value.length > 2048 || value.any { it <= ' ' }) return false
-    return runCatching {
-        val uri = URI(value)
-        (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank() &&
-            uri.rawUserInfo == null && uri.rawQuery == null && uri.rawFragment == null &&
-            uri.rawPath.orEmpty().trimEnd('/') in setOf("", "/v1", "/v2", "/v3", "/api", "/api/v1", "/api/v2", "/openai/v1", "/compatible-mode/v1")
-    }.getOrDefault(false)
-}
-
 fun com.liverec.desktop.data.MonitorConfig.followTranslatorModels() = copy(
     subtitleModelMode="follow", subtitleAsrModelOverride="", subtitleTranslationBackendOverride="",
     subtitleTranslationModelOverride="", subtitleTranslationBaseUrlOverride="", subtitleSourceLanguageOverride="",

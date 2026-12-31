@@ -273,9 +273,30 @@ class Batch1AuditFixesTest {
                 ),
             ),
         )
-        assertEquals(1, RecordingStorage.migrateLegacyRoomDirs(migRoot))
-        val updated = projects.read(pid)!!
-        assertEquals("老主播/20261001_090000", updated.segments.single().source.ref)
+        val previousMigrator = RecordingStorage.onRoomDirMigrated
+        RecordingStorage.onRoomDirMigrated = { rDir, folderRenames, sessionRenames ->
+            val st = EditingStorage.projects(rDir)
+            for (entry in st.list()) {
+                var changed = false
+                val updatedSegments = entry.project.segments.map { segment ->
+                    if (segment is ClipSegment.Video && segment.source.kind == com.liverec.desktop.editing.ClipSourceKind.SESSION) {
+                        val newRef = RecordingStorage.remapSessionRef(segment.source.ref, folderRenames, sessionRenames)
+                        if (newRef != segment.source.ref) {
+                            changed = true
+                            segment.copy(source = ClipSource.session(newRef))
+                        } else segment
+                    } else segment
+                }
+                if (changed) st.write(entry.id, entry.project.copy(segments = updatedSegments))
+            }
+        }
+        try {
+            assertEquals(1, RecordingStorage.migrateLegacyRoomDirs(migRoot))
+            val updated = projects.read(pid)!!
+            assertEquals("老主播/20261001_090000", updated.segments.single().source.ref)
+        } finally {
+            RecordingStorage.onRoomDirMigrated = previousMigrator
+        }
     }
 
     @Test
