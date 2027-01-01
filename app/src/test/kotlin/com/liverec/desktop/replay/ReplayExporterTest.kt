@@ -1,10 +1,12 @@
 package com.liverec.desktop.replay
 
+import com.liverec.desktop.core.FileNamingTemplate
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteSpec
 import com.liverec.desktop.danmaku.GiftMeta
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.postprocess.FFmpegEngine
@@ -157,6 +159,8 @@ class ReplayExporterTest {
             recordingsRoot = recordingsRoot,
             workRoot = workRoot,
             zone = TimeZone.getTimeZone("UTC"),
+            danmakuStyle = DanmakuStyleConfig(),
+            sessionDirTemplate = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
         ).getOrThrow()
 
         assertEquals(File(recordingsRoot, "测试主播/20231114_221320"), first.sessionDir)
@@ -212,6 +216,8 @@ class ReplayExporterTest {
             recordingsRoot = recordingsRoot,
             workRoot = workRoot,
             zone = TimeZone.getTimeZone("UTC"),
+            danmakuStyle = DanmakuStyleConfig(),
+            sessionDirTemplate = FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
         ).getOrThrow()
 
         assertEquals(File(recordingsRoot, "测试主播/20231114_221320_2"), second.sessionDir)

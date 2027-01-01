@@ -207,6 +207,35 @@ class WebPageSnifferTest {
         assertTrue(WebPageHtmlFallback.extractMediaUrlsFromHtml("https://site.example.com/", html).isEmpty())
     }
 
+    @Test(timeout = 2_000L)
+    fun `WebPageHtmlFallback linear scanner matches escaped and multi-dot URLs and resists adversarial inputs`() {
+        val exact512Path = "x".repeat(512 - "cdn.example.com/".length)
+        val over512Path = "x".repeat(513 - "cdn.example.com/".length)
+        val sampleHtml = """
+            {"a":"https:\/\/cdn.example.com\/v1\/clip.mp4?token=1\u0026exp=2"}
+            {"b":"https:\u002f\u002fcdn.example.com\u002flive.m3u8?k=v"}
+            {"c":"https://cdn.example.com/a.jpg/b.mp4?next=1"}
+            {"d":"http://cdn.example.com\U002Fplain.mp4?"}
+            {"e":"https://cdn.example.com/$exact512Path.mp4"}
+            {"tooLong":"https://cdn.example.com/$over512Path.mp4"}
+            {"emoji":"https://cdn.example.com/a😀b.mp4?q=😀"}
+        """.trimIndent()
+        val extracted = WebPageHtmlFallback.extractMediaUrlsFromHtml("https://site.example.com/", sampleHtml)
+        assertEquals(
+            listOf(
+                "https://cdn.example.com/v1/clip.mp4?token=1&exp=2",
+                "https://cdn.example.com/live.m3u8?k=v",
+                "https://cdn.example.com/a.jpg/b.mp4?next=1",
+                "http://cdn.example.com/plain.mp4?",
+                "https://cdn.example.com/$exact512Path.mp4",
+                "https://cdn.example.com/a😀b.mp4?q=😀",
+            ),
+            extracted,
+        )
+        assertTrue(WebPageHtmlFallback.extractMediaUrlsFromHtml("https://site.example.com/", "https:\\/\\/".repeat(40_000)).isEmpty())
+        assertTrue(WebPageHtmlFallback.extractMediaUrlsFromHtml("https://site.example.com/", ".mp4".repeat(70_000)).isEmpty())
+    }
+
     @Test
     fun `WebPageHtmlFallback short-circuits direct media url and fetches static HTML page cleanly`() {
         val pngBytes = makeValidPngBytes(256, 256)

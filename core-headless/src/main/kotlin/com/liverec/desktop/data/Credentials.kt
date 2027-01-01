@@ -49,6 +49,23 @@ object Credentials {
         }
     }
 
+    fun initForTest(configFile: File) {
+        synchronized(initLock) {
+            val next = CredentialStore(configFile)
+            next.load()
+            store = next
+            _revision.value += 1
+        }
+    }
+
+    fun resetForTest() {
+        synchronized(initLock) {
+            store = null
+            inMemoryOverrideProvider = null
+            _revision.value += 1
+        }
+    }
+
     fun cookieFor(platform: PlatformId): String? =
         inMemoryOverrideProvider?.invoke(platform) ?: store?.cookieFor(platform)
 

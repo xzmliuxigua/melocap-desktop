@@ -450,5 +450,9 @@
   "抓拍 {0}/{1}s": "Capture {0}/{1}s",
   "抓拍 +{0}s": "Auto +{0}s",
   "已停止并跳过本场：{0}（下次开播自动录）": "Arrêté et ignoré : {0} (reprise auto au prochain live)",
-  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Replay arrêté et ignoré : {0} (reprise auto au prochain live)"
+  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Replay arrêté et ignoré : {0} (reprise auto au prochain live)",
+  "保活 {0} · 盯 {1}": "Actifs {0} · Surv. {1}",
+  "保活 {0} 路": "Actifs {0}",
+  "盯 {0} 人": "Surveillés {0}",
+  "退出界面（后台挂机）": "Fermer l'interface (laisser en arrière-plan)"
 }

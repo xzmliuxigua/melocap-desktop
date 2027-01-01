@@ -107,7 +107,16 @@ object MonitorHost {
     private val cleanupMutex = Mutex()
     private val replayCleanupQueueLock = Any()
     private val pendingReplayExcludePaths = mutableMapOf<Path, Any>()
-    private val directoryStore = RoomDirectoryStore()
+    private val defaultDirectoryStore = RoomDirectoryStore()
+
+    @Volatile
+    private var directoryStoreOverrideForTest: RoomDirectoryStore? = null
+
+    @Volatile
+    private var skipNetworkSideEffectsForTest: Boolean = false
+
+    private val directoryStore: RoomDirectoryStore
+        get() = directoryStoreOverrideForTest ?: defaultDirectoryStore
 
     @Volatile
     private var _store: MonitorStore? = null
@@ -130,6 +139,8 @@ object MonitorHost {
     private val startupPaused = MutableStateFlow(false)
 
     private val shutdownRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val initEpoch = java.util.concurrent.atomic.AtomicLong(0L)
+    private val initJobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
     private var replayStartupCleanupJob: Job? = null
     private var wantedCollectorJob: Job? = null
     private var runnerJob: Job? = null
@@ -158,12 +169,103 @@ object MonitorHost {
     private var liveAlertState = LiveAlerts.NONE
 
     fun init(startPaused: Boolean = false, skipLegacyMigration: Boolean = false) {
-        if (_store != null) return
-        val storeInstance = synchronized(initLock) {
-            if (_store != null) return
-            startupPaused.value = startPaused
-            MonitorStore().also { _store = it }
+        initInternal(
+            storeFactory = { MonitorStore() },
+            startPaused = startPaused,
+            skipLegacyMigration = skipLegacyMigration,
+            skipBackgroundDiskTasks = false,
+            testDirectoryStore = null,
+            skipNetworkSideEffects = false,
+        )
+    }
+
+    internal fun initWithStoreForTest(
+        store: MonitorStore,
+        directoryStoreFile: File? = null,
+        startPaused: Boolean = false,
+        skipLegacyMigration: Boolean = true,
+    ) {
+        synchronized(initLock) {
+            resetForTestLocked()
+            initInternalLocked(
+                storeFactory = { store },
+                startPaused = startPaused,
+                skipLegacyMigration = skipLegacyMigration,
+                skipBackgroundDiskTasks = true,
+                testDirectoryStore = directoryStoreFile?.let(::RoomDirectoryStore),
+                skipNetworkSideEffects = true,
+            )
         }
+    }
+
+    internal fun resetForTest() {
+        synchronized(initLock) {
+            resetForTestLocked()
+        }
+    }
+
+    private fun resetForTestLocked() {
+        initEpoch.incrementAndGet()
+        shutdown()
+        val jobs = initJobs.toList()
+        initJobs.clear()
+        jobs.forEach { it.cancel() }
+        replayStartupCleanupJob?.cancel()
+        replayStartupCleanupJob = null
+        wantedCollectorJob?.cancel()
+        wantedCollectorJob = null
+        _store = null
+        directoryStoreOverrideForTest = null
+        skipNetworkSideEffectsForTest = false
+        com.liverec.desktop.recorder.RecordingStorage.onRoomDirMigrated = null
+        com.liverec.desktop.core.BundledToolPaths.ffmpegPathOverride = null
+        _statuses.value = emptyMap()
+        _running.value = false
+        _wanted.value = false
+        startupPaused.value = false
+        shutdownRequested.set(false)
+        liveAlertState = LiveAlerts.NONE
+        onLiveDetected = null
+        onWatchOnlyLive = null
+        onAlertsSettled = null
+    }
+
+    private fun initInternal(
+        storeFactory: () -> MonitorStore,
+        startPaused: Boolean,
+        skipLegacyMigration: Boolean,
+        skipBackgroundDiskTasks: Boolean,
+        testDirectoryStore: RoomDirectoryStore?,
+        skipNetworkSideEffects: Boolean,
+    ) {
+        if (_store != null) return
+        synchronized(initLock) {
+            initInternalLocked(
+                storeFactory = storeFactory,
+                startPaused = startPaused,
+                skipLegacyMigration = skipLegacyMigration,
+                skipBackgroundDiskTasks = skipBackgroundDiskTasks,
+                testDirectoryStore = testDirectoryStore,
+                skipNetworkSideEffects = skipNetworkSideEffects,
+            )
+        }
+    }
+
+    private fun initInternalLocked(
+        storeFactory: () -> MonitorStore,
+        startPaused: Boolean,
+        skipLegacyMigration: Boolean,
+        skipBackgroundDiskTasks: Boolean,
+        testDirectoryStore: RoomDirectoryStore?,
+        skipNetworkSideEffects: Boolean,
+    ) {
+        if (_store != null) return
+        val epoch = initEpoch.incrementAndGet()
+        startupPaused.value = startPaused
+        directoryStoreOverrideForTest = testDirectoryStore
+        skipNetworkSideEffectsForTest = skipNetworkSideEffects
+        val storeInstance = storeFactory().also { _store = it }
+        if (initEpoch.get() != epoch) return
         com.liverec.desktop.core.SleepGuard.registerBackend(com.liverec.desktop.core.Win32SleepGuardBackend)
         com.liverec.desktop.core.BundledToolPaths.ffmpegPathOverride = { FFmpegEngine.resolveFfmpegPath(it) }
         com.liverec.desktop.recorder.RecordingStorage.onRoomDirMigrated = { rootDir, folderRenames, sessionRenames ->
@@ -239,8 +341,10 @@ object MonitorHost {
             }
             RecordingCleaner.DraftScanResult(protectedPaths, uncertain)
         }
-        scope.launch(Dispatchers.IO) {
-            AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
+        if (!skipBackgroundDiskTasks) {
+            initJobs += scope.launch(Dispatchers.IO) {
+                AvatarCache.preloadFromDisk(storeInstance.streamers.value.map { it.sessionKey })
+            }
         }
         ConversionController.ensureRegistered()
         com.liverec.desktop.upload.BilibiliUploadController.ensureRegistered()
@@ -299,14 +403,18 @@ object MonitorHost {
             onReplayExported = { dir -> scheduleReplayCleanupAfterExport(dir) },
         )
 
-        replayStartupCleanupJob = scope.launch(Dispatchers.IO) {
-            runCatching { ReplayStorage.cleanupStaleBuffers(activeDirs = ReplayController.activeBufferDirs()) }
-                .onSuccess { if (it > 0) AppLog.i(TAG, "已清理 $it 个残留的即时回放临时目录") }
-                .onFailure { AppLog.w(TAG, "清理残留即时回放目录失败：${it.message}", it) }
+        replayStartupCleanupJob = if (skipBackgroundDiskTasks) {
+            null
+        } else {
+            scope.launch(Dispatchers.IO) {
+                runCatching { ReplayStorage.cleanupStaleBuffers(activeDirs = ReplayController.activeBufferDirs()) }
+                    .onSuccess { if (it > 0) AppLog.i(TAG, "已清理 $it 个残留的即时回放临时目录") }
+                    .onFailure { AppLog.w(TAG, "清理残留即时回放目录失败：${it.message}", it) }
+            }.also { initJobs += it }
         }
 
         // 覆盖项按会话键索引；房间资料或其他设置的变化不必重新裁剪缓冲区。
-        scope.launch(Dispatchers.IO) {
+        initJobs += scope.launch(Dispatchers.IO) {
             combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
                 ReplayPolicySnapshot(
                     durationSeconds = cfg.replayDurationSeconds,
@@ -368,7 +476,7 @@ object MonitorHost {
         }
 
         // 实时推送分段时长变更到活跃录制，避免开录后再改全局或单主播分段时长不生效。
-        scope.launch(Dispatchers.IO) {
+        initJobs += scope.launch(Dispatchers.IO) {
             combine(storeInstance.config, storeInstance.streamers) { cfg, streamers ->
                 RecordingSegmentPolicySnapshot(
                     globalSegmentMinutes = cfg.segmentMinutes,
@@ -404,13 +512,15 @@ object MonitorHost {
         }
 
         // 恢复房间目录缓存并从现有录制目录回填资料（仅按需在展示时解码历史房头像，避免把数百个历史头像常驻内存）
-        scope.launch(Dispatchers.IO) {
-            RoomDirectory.restore(directoryStore.load())
-            RoomDirectory.seedFrom(RecordingStorage.sessions())
+        if (!skipBackgroundDiskTasks) {
+            initJobs += scope.launch(Dispatchers.IO) {
+                RoomDirectory.restore(directoryStore.load())
+                RoomDirectory.seedFrom(RecordingStorage.sessions())
+            }
         }
 
         // 录制或回放缓冲活跃时按配置阻止睡眠；仅派生关键开关与活跃相位状态并去重，避免高频重复调用系统 API。
-        scope.launch {
+        initJobs += scope.launch {
             combine(
                 storeInstance.config.map { it.preventSleepWhileRecording }.distinctUntilChanged(),
                 RecordingController.sessions.map(::hasActiveRecordingSession).distinctUntilChanged(),
@@ -436,11 +546,11 @@ object MonitorHost {
                     stopInternal()
                 }
             }
-        }
+        }.also { initJobs += it }
 
         // 「只监控」房间的开播提醒记账。仅在状态相位、只监控列表或活跃会话键集合变化时重算，
         // 不随录制字节数/时长跳动高频分配集合。重复弹窗与漏报由 [liveAlerts] 负责。
-        scope.launch {
+        initJobs += scope.launch {
             val statusPhases = _statuses.distinctUntilChanged(::sameRoomStatusPhases)
             val watchOnlyStreamers = storeInstance.streamers
                 .map { list -> list.filter { it.liveMode == LiveTriggerMode.WATCH_ONLY } }
@@ -532,6 +642,7 @@ object MonitorHost {
                 store = store,
                 driver = Driver,
                 onDirectoryUpdated = {
+                    if (skipNetworkSideEffectsForTest) return@MonitorEngine
                     scope.launch(Dispatchers.IO) {
                         directoryStore.save(RoomDirectory.entries.value)
                     }
@@ -711,7 +822,11 @@ object MonitorHost {
         AppLog.i(TAG, "添加监控：${streamer.platform.displayName} ${streamer.label}")
 
         // 加完立刻发起一次房间资料补全并立即发起检测
-        scope.launch {
+        if (skipNetworkSideEffectsForTest) {
+            currentEngine?.checkNow(streamer.id)
+            return
+        }
+        initJobs += scope.launch {
             val fetched = RoomDirectory.fetchMissing(listOf(streamer))
             if (fetched > 0) {
                 withContext(Dispatchers.IO) { directoryStore.save(RoomDirectory.entries.value) }

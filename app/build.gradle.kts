@@ -1,3 +1,6 @@
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.testing.Test
+import org.gradle.process.CommandLineArgumentProvider
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
 plugins {
@@ -80,4 +83,17 @@ compose.desktop {
             }
         }
     }
+}
+
+tasks.named<Test>("test") {
+    dependsOn(":daemon-headless:daemonFatJar")
+    val daemonJar = project(":daemon-headless").layout.buildDirectory.file("dist/melocap-daemon.jar")
+    inputs.file(daemonJar)
+        .withPropertyName("daemonFatJar")
+        .withPathSensitivity(PathSensitivity.NONE)
+    jvmArgumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("-Dmelocap.daemonJar=${daemonJar.get().asFile.absolutePath}")
+        },
+    )
 }

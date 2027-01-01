@@ -147,17 +147,21 @@ class ReplayDanmakuBuffer(
     }
 
     /** 没有可显示的弹幕时不写文件并返回 false；写盘失败交给调用方处理。 */
-    fun exportAss(sliceStartOutTs: Long, sliceEndOutTs: Long, targetAss: File): Boolean {
+    fun exportAss(
+        sliceStartOutTs: Long,
+        sliceEndOutTs: Long,
+        targetAss: File,
+        style: com.liverec.desktop.data.DanmakuStyleConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+            ?: com.liverec.desktop.data.DanmakuStyleConfig(),
+    ): Boolean {
         val items = snapshotSlice(sliceStartOutTs, sliceEndOutTs)
         if (items.isEmpty()) return false
         // ASS 按 PlayRes 缩放；独立回放缓冲没有视频尺寸，使用固定的参考画布。
-        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
-            ?: com.liverec.desktop.data.DanmakuStyleConfig()
         val ass = DanmakuExport.toCombinedAss(
             items = items,
             width = 1920,
             height = 1080,
-            style = assStyle,
+            style = style,
             includeGiftBanners = includeGiftBanners,
             sessionPlatform = sessionPlatform,
         )

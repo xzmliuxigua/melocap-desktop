@@ -247,9 +247,12 @@ object MultiViewController {
         inFlightCleanups.add(f)
     }
 
+    @Volatile
+    private var hostSyncDisabledForTest: Boolean = false
+
     fun ensureStarted() {
         synchronized(lock) {
-            if (initialized) return
+            if (initialized || hostSyncDisabledForTest) return
             val cfg = MonitorHost.currentConfigOrNull() ?: return
             initialized = true
             loadPrefsLocked(cfg.multiViewPrefs)
@@ -1789,7 +1792,7 @@ object MultiViewController {
             popoutWidthDp = popoutWidthDp,
             popoutHeightDp = popoutHeightDp,
         ).sanitized()
-        if (MonitorHost.currentConfigOrNull() != null) {
+        if (!hostSyncDisabledForTest && MonitorHost.currentConfigOrNull() != null) {
             runCatching {
                 MonitorHost.store.updateConfig { cfg ->
                     if (cfg.multiViewPrefs == snapshot) cfg else cfg.copy(multiViewPrefs = snapshot)
@@ -1798,8 +1801,9 @@ object MultiViewController {
         }
     }
 
-    internal fun resetForTest() {
+    internal fun resetForTest(disableHostSync: Boolean = false) {
         synchronized(lock) {
+            hostSyncDisabledForTest = disableHostSync
             pendingVolumePersistJob?.cancel()
             pendingVolumePersistJob = null
             offlineSweepJob?.cancel()

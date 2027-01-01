@@ -60,12 +60,12 @@ class MultiViewTest {
 
     @Before
     fun setUp() {
-        MultiViewController.resetForTest()
+        MultiViewController.resetForTest(disableHostSync = true)
     }
 
     @After
     fun tearDown() {
-        MultiViewController.resetForTest()
+        MultiViewController.resetForTest(disableHostSync = false)
     }
 
     @Test

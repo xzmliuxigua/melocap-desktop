@@ -1353,5 +1353,9 @@
   "开源免费 · 6~8G 显存可跑 · 网盘直导或 Ollama 拉取": "Open source & free · Runs on 6-8GB VRAM · Netdisk import or Ollama",
   "强术语约束字幕、中英日韩长句润色、家用 3060/4060 显卡批量翻录播": "Strict glossary subtitles, CJK/EN long-sentence polishing, batch VOD translation on 3060/4060 GPUs",
   "阿里通义千问 3 代 8B 开源模型，中英日韩理解、上下文润色与严格遵循术语表能力显著强于 Qwen2.5-7B；支持网盘一键导入或 Ollama 直接拉取。": "Alibaba's Qwen3 8B open model with much stronger CJK/EN comprehension, contextual polish, and glossary adherence than Qwen2.5-7B. Supports one-click netdisk import or Ollama.",
-  "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run qwen3:8b": "Extract the desktop netdisk pack and double-click the Ollama import .bat, or run ollama run qwen3:8b in terminal"
+  "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run qwen3:8b": "Extract the desktop netdisk pack and double-click the Ollama import .bat, or run ollama run qwen3:8b in terminal",
+  "录制引擎模式": "Recording Engine Mode",
+  "轻后台模式可在退出界面后低内存挂机盯开播/录制/弹幕；若遇兼容问题可切回进程内录制": "Lightweight daemon mode keeps low-memory live monitoring, recording, and danmaku running after closing the UI; switch back to in-process recording if compatibility issues occur",
+  "进程内录制（回退）": "In-Process Recording (Fallback)",
+  "轻后台挂机（推荐）": "Lightweight Daemon (Recommended)"
 }

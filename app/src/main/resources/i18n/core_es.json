@@ -450,5 +450,9 @@
   "抓拍 {0}/{1}s": "Capturando {0}/{1}s",
   "抓拍 +{0}s": "Auto +{0}s",
   "已停止并跳过本场：{0}（下次开播自动录）": "Detenido y omitido: {0} (se reanuda en el próximo directo)",
-  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Repetición detenida y omitida: {0} (se reanuda en el próximo directo)"
+  "已停止并跳过本场回放：{0}（下次开播自动开启）": "Repetición detenida y omitida: {0} (se reanuda en el próximo directo)",
+  "保活 {0} · 盯 {1}": "Activas {0} · Vig. {1}",
+  "保活 {0} 路": "Activas {0}",
+  "盯 {0} 人": "Vigilando {0}",
+  "退出界面（后台挂机）": "Cerrar interfaz (seguir en segundo plano)"
 }
