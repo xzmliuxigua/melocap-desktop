@@ -11,8 +11,6 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.thread
@@ -23,6 +21,13 @@ import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Data as SkiaData
 import org.jetbrains.skia.Image as SkiaImage
 import org.jetbrains.skia.ImageInfo
+
+/** `libmpv` 单次分段加载结果：区分正常完成、外部主动打断（不应回退 FFmpeg）与真正失败。 */
+internal enum class MpvLoadOutcome {
+    LOADED,
+    CANCELLED,
+    FAILED,
+}
 
 /**
  * 计算主播放器进程内 `libmpv`（SW 离屏渲染 `rgb0`）的目标渲染尺寸：
@@ -68,11 +73,13 @@ internal class LibMpvPlaybackEngine(
     val videoEnabled: Boolean,
     private val onFrame: (loadToken: Long, ManagedSkiaFrame) -> Unit,
     private val onTimePos: (loadToken: Long, localMillis: Long) -> Unit,
-    private val onEof: (loadToken: Long) -> Unit,
+    private val onEof: (loadToken: Long) -> Boolean,
     private val onError: (loadToken: Long, message: String) -> Unit,
 ) : AutoCloseable {
 
     private val handleRwLock = ReentrantReadWriteLock()
+    // 轻量状态锁：统一保护加载状态机、EOF 延后派发、时间/时长观测与视口缩放标志；绝不跨 JNA 阻塞或 latch.await 持锁。
+    private val stateLock = Any()
     @Volatile private var mpvHandle: Pointer? = null
     private val closed = AtomicBoolean(false)
     private val stopRequested = AtomicBoolean(false)
@@ -82,29 +89,45 @@ internal class LibMpvPlaybackEngine(
     @Volatile private var renderThread: Thread? = null
     @Volatile private var eventThread: Thread? = null
 
-    @Volatile private var viewportWidthPx: Int = 0
-    @Volatile private var viewportHeightPx: Int = 0
-    @Volatile private var sourceWidth: Int = 1280
-    @Volatile private var sourceHeight: Int = 720
-    @Volatile private var sourceFps: Double = 30.0
-    @Volatile private var targetRenderSize: Pair<Int, Int> = 1280 to 720
+    private var viewportWidthPx: Int = 0
+    private var viewportHeightPx: Int = 0
+    private var sourceWidth: Int = 1280
+    private var sourceHeight: Int = 720
+    private var sourceFps: Double = 30.0
+    private var targetRenderSize: Pair<Int, Int> = 1280 to 720
 
-    @Volatile private var activeLoadToken: Long = 0L
-    @Volatile private var awaitingCommandReply: Boolean = false
-    @Volatile private var sawStartFile: Boolean = false
-    @Volatile private var awaitingFileLoaded: Boolean = false
-    @Volatile private var fileLoaded: Boolean = false
-    @Volatile private var eofDispatchedForToken: Long = -1L
+    private var activeLoadToken: Long = 0L
+    private var minValidLoadToken: Long = 0L
+    private var awaitingCommandReply: Boolean = false
+    private var sawStartFile: Boolean = false
+    private var awaitingFileLoaded: Boolean = false
+    private var fileLoaded: Boolean = false
+    private var eofReachedForToken: Long = -1L
+    private var eofDispatchedForToken: Long = -1L
+    private var hasRenderedFrameForToken: Long = -1L
+    private var forceRedrawForResize: Boolean = false
 
-    @Volatile private var lastObservedLocalMillis: Long = 0L
-    @Volatile private var pendingSeekTargetMillis: Long = -1L
-    @Volatile private var seekGuardUntilNanos: Long = 0L
-    @Volatile private var pausedHint: Boolean = true
+    private var lastObservedLocalMillis: Long = 0L
+    private var observedFileDurationMillis: Long = 0L
+    private var pendingSeekTargetMillis: Long = -1L
+    private var seekGuardUntilNanos: Long = 0L
+    private var seekSeq: Long = 0L
+    private var ackedSeekSeq: Long = 0L
+    private var eofProbePending: Boolean = false
+    private var pausedHint: Boolean = true
 
-    private val loadResultRef = AtomicReference<CountDownLatch?>(null)
-    @Volatile private var loadSucceeded: Boolean = false
-    @Volatile private var loadErrorMessage: String? = null
-    @Volatile private var firstFrameLatch: CountDownLatch? = null
+    private var loadLatch: CountDownLatch? = null
+    private var loadOutcome: MpvLoadOutcome = MpvLoadOutcome.FAILED
+    private var loadErrorMessage: String? = null
+    private var firstFrameLatch: CountDownLatch? = null
+
+    private data class RenderPreSnapshot(
+        val awaitingFileLoaded: Boolean,
+        val fileLoaded: Boolean,
+        val activeLoadToken: Long,
+        val needResizeRedraw: Boolean,
+        val targetSize: Pair<Int, Int>,
+    )
 
     fun initialize(): Boolean {
         if (closed.get() || initialized.get()) return initialized.get() && !closed.get()
@@ -123,6 +146,7 @@ internal class LibMpvPlaybackEngine(
 
             api.mpv_observe_property(handle, OBS_TIME_POS, "time-pos", LibMpvConst.MPV_FORMAT_DOUBLE)
             api.mpv_observe_property(handle, OBS_EOF_REACHED, "eof-reached", LibMpvConst.MPV_FORMAT_FLAG)
+            api.mpv_observe_property(handle, OBS_DURATION, "duration", LibMpvConst.MPV_FORMAT_DOUBLE)
 
             if (videoEnabled) {
                 val renderReady = Semaphore(0)
@@ -188,17 +212,66 @@ internal class LibMpvPlaybackEngine(
 
     fun updateViewportSize(widthPx: Int, heightPx: Int) {
         if (widthPx <= 0 || heightPx <= 0) return
-        viewportWidthPx = widthPx
-        viewportHeightPx = heightPx
-        if (!videoEnabled) return
-        targetRenderSize = computeMpvPlaybackRenderSize(sourceWidth, sourceHeight, widthPx, heightPx, sourceFps)
-        if (renderWake.availablePermits() == 0) {
+        val shouldWake = synchronized(stateLock) {
+            viewportWidthPx = widthPx
+            viewportHeightPx = heightPx
+            if (!videoEnabled) return@synchronized false
+            val nextSize = computeMpvPlaybackRenderSize(sourceWidth, sourceHeight, widthPx, heightPx, sourceFps)
+            val changed = nextSize != targetRenderSize
+            targetRenderSize = nextSize
+            if (changed && fileLoaded && !awaitingFileLoaded && hasRenderedFrameForToken == activeLoadToken) {
+                forceRedrawForResize = true
+            }
+            changed || forceRedrawForResize
+        }
+        if (shouldWake && renderWake.availablePermits() == 0) {
             renderWake.release()
         }
     }
 
     /**
-     * 加载指定本地媒体分段；失败或超时时返回 `false`，由调用方回退 FFmpeg 管线。
+     * 主动打断在途的 [loadFile] 等待（用于切段、并发 seek 或关闭时立即让出控制互斥锁），
+     * 并提高 [minValidLoadToken] 封堵进入 `loadFile` 前的并发漏窗，绝不把正常打断误判为解码错误触发 FFmpeg 回退。
+     */
+    fun cancelPendingLoad(minValidToken: Long = 0L) {
+        val latches = synchronized(stateLock) {
+            if (minValidToken > minValidLoadToken) {
+                minValidLoadToken = minValidToken
+            }
+            val l1 = loadLatch
+            val l2 = firstFrameLatch
+            loadLatch = null
+            firstFrameLatch = null
+            if (awaitingFileLoaded || l1 != null || l2 != null) {
+                loadOutcome = MpvLoadOutcome.CANCELLED
+            }
+            awaitingCommandReply = false
+            sawStartFile = false
+            awaitingFileLoaded = false
+            fileLoaded = false
+            eofReachedForToken = -1L
+            eofDispatchedForToken = -1L
+            hasRenderedFrameForToken = -1L
+            forceRedrawForResize = false
+            ackedSeekSeq = seekSeq
+            eofProbePending = false
+            pausedHint = true
+            l1 to l2
+        }
+        latches.first?.countDown()
+        latches.second?.countDown()
+    }
+
+    /** 唤醒事件线程复核待处理 EOF（用于控制层完成加载交接后补发提前到达的段末事件）。 */
+    fun wakeEventLoop() {
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            api.mpv_wakeup(h)
+        }
+    }
+
+    /**
+     * 加载指定本地媒体分段；区分成功、被外部打断与失败。
      */
     fun loadFile(
         file: File,
@@ -211,37 +284,55 @@ internal class LibMpvPlaybackEngine(
         videoHeight: Int,
         fps: Double,
         loadToken: Long,
-    ): Boolean {
-        if (closed.get() || stopRequested.get() || !initialized.get()) return false
-        sourceWidth = videoWidth.coerceAtLeast(2)
-        sourceHeight = videoHeight.coerceAtLeast(2)
-        sourceFps = if (fps > 1.0) fps else 30.0
-        targetRenderSize = computeMpvPlaybackRenderSize(
-            nativeW = sourceWidth,
-            nativeH = sourceHeight,
-            viewportW = viewportWidthPx,
-            viewportH = viewportHeightPx,
-            fps = sourceFps,
-        )
+    ): MpvLoadOutcome {
+        if (!initialized.get()) return MpvLoadOutcome.FAILED
+        if (closed.get() || stopRequested.get()) return MpvLoadOutcome.CANCELLED
 
         val safeStart = startMillis.coerceAtLeast(0L)
         val latch = CountDownLatch(1)
         val firstFrame = if (videoEnabled && startPaused) CountDownLatch(1) else null
 
-        activeLoadToken = loadToken
-        awaitingCommandReply = true
-        sawStartFile = false
-        awaitingFileLoaded = true
-        fileLoaded = false
-        eofDispatchedForToken = -1L
-        loadSucceeded = false
-        loadErrorMessage = null
-        lastObservedLocalMillis = safeStart
-        pendingSeekTargetMillis = -1L
-        seekGuardUntilNanos = 0L
-        pausedHint = startPaused
-        firstFrameLatch = firstFrame
-        loadResultRef.set(latch)
+        val previousLatches = synchronized(stateLock) {
+            if (closed.get() || stopRequested.get() || loadToken < minValidLoadToken) {
+                return MpvLoadOutcome.CANCELLED
+            }
+            val prevL1 = loadLatch
+            val prevL2 = firstFrameLatch
+            sourceWidth = videoWidth.coerceAtLeast(2)
+            sourceHeight = videoHeight.coerceAtLeast(2)
+            sourceFps = if (fps > 1.0) fps else 30.0
+            targetRenderSize = computeMpvPlaybackRenderSize(
+                nativeW = sourceWidth,
+                nativeH = sourceHeight,
+                viewportW = viewportWidthPx,
+                viewportH = viewportHeightPx,
+                fps = sourceFps,
+            )
+
+            activeLoadToken = loadToken
+            awaitingCommandReply = true
+            sawStartFile = false
+            awaitingFileLoaded = true
+            fileLoaded = false
+            eofReachedForToken = -1L
+            eofDispatchedForToken = -1L
+            hasRenderedFrameForToken = -1L
+            forceRedrawForResize = false
+            loadOutcome = MpvLoadOutcome.FAILED
+            loadErrorMessage = null
+            lastObservedLocalMillis = safeStart
+            observedFileDurationMillis = 0L
+            pendingSeekTargetMillis = -1L
+            seekGuardUntilNanos = 0L
+            ackedSeekSeq = seekSeq
+            eofProbePending = false
+            pausedHint = startPaused
+            firstFrameLatch = firstFrame
+            loadLatch = latch
+            prevL1 to prevL2
+        }
+        previousLatches.first?.countDown()
+        previousLatches.second?.countDown()
 
         val startArg = String.format(Locale.ROOT, "%.3f", safeStart / 1000.0)
         val dispatched = handleRwLock.read {
@@ -260,37 +351,64 @@ internal class LibMpvPlaybackEngine(
             rc >= 0
         }
         if (!dispatched) {
-            awaitingCommandReply = false
-            awaitingFileLoaded = false
-            sawStartFile = false
-            loadResultRef.compareAndSet(latch, null)
-            firstFrameLatch = null
-            return false
+            synchronized(stateLock) {
+                if (activeLoadToken == loadToken) {
+                    awaitingCommandReply = false
+                    awaitingFileLoaded = false
+                    sawStartFile = false
+                    if (loadLatch === latch) loadLatch = null
+                    if (firstFrameLatch === firstFrame) firstFrameLatch = null
+                }
+            }
+            return MpvLoadOutcome.FAILED
         }
 
         val completed = try {
             latch.await(LOAD_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         } catch (_: InterruptedException) {
-            awaitingCommandReply = false
-            awaitingFileLoaded = false
-            sawStartFile = false
-            loadResultRef.compareAndSet(latch, null)
-            firstFrameLatch = null
-            Thread.currentThread().interrupt()
-            return false
-        }
-        loadResultRef.compareAndSet(latch, null)
-        if (!completed || !loadSucceeded || closed.get() || activeLoadToken != loadToken) {
-            if (!completed) {
-                awaitingCommandReply = false
-                awaitingFileLoaded = false
-                sawStartFile = false
-                AppLog.w(TAG, "libmpv 加载超时（${LOAD_TIMEOUT_MS}ms）：${file.name}")
-            } else if (!loadSucceeded) {
-                AppLog.w(TAG, "libmpv 加载失败（${loadErrorMessage ?: "未知错误"}）：${file.name}")
+            synchronized(stateLock) {
+                if (activeLoadToken == loadToken) {
+                    awaitingCommandReply = false
+                    awaitingFileLoaded = false
+                    sawStartFile = false
+                    if (loadLatch === latch) loadLatch = null
+                    if (firstFrameLatch === firstFrame) firstFrameLatch = null
+                }
             }
-            firstFrameLatch = null
-            return false
+            Thread.currentThread().interrupt()
+            return MpvLoadOutcome.CANCELLED
+        }
+
+        val (outcome, errMsg, stillActive) = synchronized(stateLock) {
+            if (loadLatch === latch) loadLatch = null
+            val active = !closed.get() && !stopRequested.get() && activeLoadToken == loadToken
+            val resolvedOutcome = when {
+                !active -> MpvLoadOutcome.CANCELLED
+                loadOutcome == MpvLoadOutcome.CANCELLED -> MpvLoadOutcome.CANCELLED
+                !completed -> {
+                    awaitingCommandReply = false
+                    awaitingFileLoaded = false
+                    sawStartFile = false
+                    if (firstFrameLatch === firstFrame) firstFrameLatch = null
+                    MpvLoadOutcome.FAILED
+                }
+                else -> loadOutcome
+            }
+            if (resolvedOutcome != MpvLoadOutcome.LOADED && firstFrameLatch === firstFrame) {
+                firstFrameLatch = null
+            }
+            Triple(resolvedOutcome, loadErrorMessage, active)
+        }
+
+        if (outcome != MpvLoadOutcome.LOADED) {
+            if (outcome == MpvLoadOutcome.FAILED && stillActive) {
+                if (!completed) {
+                    AppLog.w(TAG, "libmpv 加载超时（${LOAD_TIMEOUT_MS}ms）：${file.name}")
+                } else {
+                    AppLog.w(TAG, "libmpv 加载失败（${errMsg ?: "未知错误"}）：${file.name}")
+                }
+            }
+            return outcome
         }
 
         if (renderWake.availablePermits() == 0) {
@@ -302,37 +420,92 @@ internal class LibMpvPlaybackEngine(
                 firstFrame.await(FIRST_FRAME_WAIT_MS, TimeUnit.MILLISECONDS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
+                synchronized(stateLock) {
+                    if (firstFrameLatch === firstFrame) firstFrameLatch = null
+                }
+                return MpvLoadOutcome.CANCELLED
             }
-            if (firstFrameLatch === firstFrame) firstFrameLatch = null
+            val cancelledDuringFirstFrame = synchronized(stateLock) {
+                if (firstFrameLatch === firstFrame) firstFrameLatch = null
+                closed.get() || stopRequested.get() || activeLoadToken != loadToken || loadOutcome == MpvLoadOutcome.CANCELLED
+            }
+            if (cancelledDuringFirstFrame) return MpvLoadOutcome.CANCELLED
         }
-        return true
+        return MpvLoadOutcome.LOADED
     }
 
     fun setPaused(paused: Boolean) {
-        pausedHint = paused
+        synchronized(stateLock) {
+            pausedHint = paused
+            if (!paused) {
+                // 暂停态 seek 到尾帧时 mpv 可能因 playback_active 未跳变而静默置位 eof-reached，不推送事件；
+                // 恢复播放时触发事件线程主动对账一次 eof-reached。
+                eofProbePending = true
+            }
+        }
         handleRwLock.read {
             val h = mpvHandle ?: return
             setFlagAsync(h, "pause", paused)
+            // 唤醒事件循环：若暂停态早已在段末收到或静默进入 eof-reached=true，恢复播放后可立即补发 onEof 切段/结束
             api.mpv_wakeup(h)
         }
     }
 
     fun seekLocal(localMillis: Long, exact: Boolean = true) {
         val safe = localMillis.coerceAtLeast(0L)
-        pendingSeekTargetMillis = safe
-        lastObservedLocalMillis = safe
-        seekGuardUntilNanos = System.nanoTime() + SEEK_GUARD_NANOS
-        eofDispatchedForToken = -1L
+        val mySeekSeq = synchronized(stateLock) {
+            pendingSeekTargetMillis = safe
+            lastObservedLocalMillis = safe
+            seekGuardUntilNanos = System.nanoTime() + SEEK_GUARD_NANOS
+            eofReachedForToken = -1L
+            eofDispatchedForToken = -1L
+            ++seekSeq
+        }
         val mode = if (exact) "absolute+exact" else "absolute+keyframes"
         val sec = String.format(Locale.ROOT, "%.3f", safe / 1000.0)
-        handleRwLock.read {
-            val h = mpvHandle ?: return
-            api.mpv_command_async(h, 0L, arrayOf("seek", sec, mode, null))
+        val dispatched = handleRwLock.read {
+            val h = mpvHandle ?: return@read false
+            val rc = api.mpv_command_async(h, SEEK_REPLY_FLAG or mySeekSeq, arrayOf("seek", sec, mode, null))
             api.mpv_wakeup(h)
+            rc >= 0
+        }
+        if (!dispatched) {
+            synchronized(stateLock) {
+                if (mySeekSeq > ackedSeekSeq) ackedSeekSeq = mySeekSeq
+            }
         }
         if (renderWake.availablePermits() == 0) {
             renderWake.release()
         }
+    }
+
+    /** 原生逐帧步进（调用 mpv `frame-step` / `frame-back-step`，自动进入暂停态并由事件循环回传精确帧时间戳）。 */
+    fun stepFrame(forward: Boolean): Boolean {
+        val ready = synchronized(stateLock) {
+            if (closed.get() || stopRequested.get() || !videoEnabled || awaitingFileLoaded || !fileLoaded) {
+                return@synchronized false
+            }
+            pausedHint = true
+            pendingSeekTargetMillis = -1L
+            seekGuardUntilNanos = 0L
+            if (!forward) {
+                eofReachedForToken = -1L
+                eofDispatchedForToken = -1L
+            }
+            true
+        }
+        if (!ready) return false
+        val cmd = if (forward) "frame-step" else "frame-back-step"
+        val dispatched = handleRwLock.read {
+            val h = mpvHandle ?: return@read false
+            val rc = api.mpv_command_async(h, 0L, arrayOf(cmd, null))
+            api.mpv_wakeup(h)
+            rc >= 0
+        }
+        if (dispatched && renderWake.availablePermits() == 0) {
+            renderWake.release()
+        }
+        return dispatched
     }
 
     fun setSpeed(rate: Float) {
@@ -361,20 +534,26 @@ internal class LibMpvPlaybackEngine(
         }
     }
 
-    fun currentLocalMillis(): Long {
+    fun currentLocalMillis(): Long = synchronized(stateLock) {
         val pending = pendingSeekTargetMillis
-        return if (pending >= 0L && System.nanoTime() < seekGuardUntilNanos) pending else lastObservedLocalMillis
+        if (pending >= 0L && System.nanoTime() < seekGuardUntilNanos) pending else lastObservedLocalMillis
+    }
+
+    /** 当前分段已观测到的最大本地时长（结合 `duration` 属性与最新 `time-pos`，用于段末修正偏短的 FLV 容器时长）。 */
+    fun observedDurationMillis(): Long = synchronized(stateLock) {
+        maxOf(lastObservedLocalMillis, observedFileDurationMillis)
+    }
+
+    /** 当前加载段是否已收到 `eof-reached=true`（供跨段逐帧向前步进判断）。 */
+    fun isEofReachedForActiveToken(): Boolean = synchronized(stateLock) {
+        fileLoaded && !awaitingFileLoaded && eofReachedForToken == activeLoadToken
     }
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         val wasInterrupted = Thread.interrupted()
         stopRequested.set(true)
-        awaitingFileLoaded = false
-        fileLoaded = false
-        loadResultRef.getAndSet(null)?.countDown()
-        firstFrameLatch?.countDown()
-        firstFrameLatch = null
+        cancelPendingLoad(Long.MAX_VALUE)
 
         handleRwLock.read {
             val h = mpvHandle
@@ -481,7 +660,7 @@ internal class LibMpvPlaybackEngine(
         renderInitOk.set(true)
         renderReady.release()
 
-        var (curWidth, curHeight) = targetRenderSize
+        var (curWidth, curHeight) = synchronized(stateLock) { targetRenderSize }
         curWidth = (curWidth / 2 * 2).coerceAtLeast(2)
         curHeight = (curHeight / 2 * 2).coerceAtLeast(2)
         var curStride = align64(curWidth * 4)
@@ -494,7 +673,8 @@ internal class LibMpvPlaybackEngine(
         }
         val fmtMem = Memory(8).apply { setString(0, "rgb0") }
         val strideMem = Memory(8).apply { setLong(0, curStride.toLong()) }
-        val blockMem = Memory(4).apply { setInt(0, 1) }
+        val blockOnMem = Memory(4).apply { setInt(0, 1) }
+        val blockOffMem = Memory(4).apply { setInt(0, 0) }
         val skipOffMem = Memory(4).apply { setInt(0, 0) }
         val skipOnMem = Memory(4).apply { setInt(0, 1) }
 
@@ -505,7 +685,7 @@ internal class LibMpvPlaybackEngine(
         rArr[1].type = LibMpvConst.MPV_RENDER_PARAM_SW_FORMAT; rArr[1].data = fmtMem
         rArr[2].type = LibMpvConst.MPV_RENDER_PARAM_SW_STRIDE; rArr[2].data = strideMem
         rArr[3].type = LibMpvConst.MPV_RENDER_PARAM_SW_POINTER; rArr[3].data = null
-        rArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; rArr[4].data = blockMem
+        rArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; rArr[4].data = blockOnMem
         rArr[5].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; rArr[5].data = skipOffMem
         rArr[6].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; rArr[6].data = null
 
@@ -513,7 +693,7 @@ internal class LibMpvPlaybackEngine(
         @Suppress("UNCHECKED_CAST")
         val sArr = skipParams.toArray(3) as Array<LibMpvApi.MpvRenderParam>
         sArr[0].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; sArr[0].data = skipOnMem
-        sArr[1].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; sArr[1].data = blockMem
+        sArr[1].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; sArr[1].data = blockOnMem
         sArr[2].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; sArr[2].data = null
 
         try {
@@ -521,20 +701,33 @@ internal class LibMpvPlaybackEngine(
                 if (!renderWake.tryAcquire(120L, TimeUnit.MILLISECONDS)) continue
                 if (stopRequested.get() || closed.get()) break
 
+                val snap = synchronized(stateLock) {
+                    RenderPreSnapshot(
+                        awaitingFileLoaded = awaitingFileLoaded,
+                        fileLoaded = fileLoaded,
+                        activeLoadToken = activeLoadToken,
+                        needResizeRedraw = forceRedrawForResize && hasRenderedFrameForToken == activeLoadToken,
+                        targetSize = targetRenderSize,
+                    )
+                }
+
                 // 加载完成前不调用 mpv_render_context_update 消费首帧标志，避免初始暂停态丢失首帧
-                if (awaitingFileLoaded) continue
+                if (snap.awaitingFileLoaded) continue
 
                 val flags = api.mpv_render_context_update(rctx)
-                if ((flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) == 0L) continue
+                val hasNewFrame = (flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) != 0L
+                if (!hasNewFrame && !(snap.fileLoaded && snap.needResizeRedraw)) continue
 
-                if (!fileLoaded) {
-                    api.mpv_render_context_render(rctx, skipParams)
-                    api.mpv_render_context_report_swap(rctx)
+                if (!snap.fileLoaded) {
+                    if (hasNewFrame) {
+                        api.mpv_render_context_render(rctx, skipParams)
+                        api.mpv_render_context_report_swap(rctx)
+                    }
                     continue
                 }
-                val frameToken = activeLoadToken
+                val frameToken = snap.activeLoadToken
 
-                val (wantW0, wantH0) = targetRenderSize
+                val (wantW0, wantH0) = snap.targetSize
                 val wantW = (wantW0 / 2 * 2).coerceAtLeast(2)
                 val wantH = (wantH0 / 2 * 2).coerceAtLeast(2)
                 if (wantW != curWidth || wantH != curHeight) {
@@ -559,9 +752,14 @@ internal class LibMpvPlaybackEngine(
                     val alignedOffset = (alignedAddr - baseAddr).toInt()
                     rArr[3].data = Pointer(alignedAddr)
                     rArr[3].writeField("data")
+                    // 暂停态因视口缩放主动重绘时禁用 target_time 阻塞，确保瞬间出高清帧
+                    rArr[4].data = if (hasNewFrame) blockOnMem else blockOffMem
+                    rArr[4].writeField("data")
                     try {
                         rc = api.mpv_render_context_render(rctx, renderParams)
-                        api.mpv_render_context_report_swap(rctx)
+                        if (hasNewFrame) {
+                            api.mpv_render_context_report_swap(rctx)
+                        }
                     } finally {
                         rArr[3].data = null
                         rArr[3].writeField("data")
@@ -587,8 +785,22 @@ internal class LibMpvPlaybackEngine(
                     continue
                 }
                 val readyFrame = frame ?: continue
+                var needAnotherRedraw = false
+                val latchToRelease = synchronized(stateLock) {
+                    if (activeLoadToken == frameToken && fileLoaded) {
+                        hasRenderedFrameForToken = frameToken
+                        needAnotherRedraw = targetRenderSize != snap.targetSize
+                        forceRedrawForResize = needAnotherRedraw
+                        firstFrameLatch
+                    } else {
+                        null
+                    }
+                }
                 onFrame(frameToken, readyFrame)
-                firstFrameLatch?.countDown()
+                latchToRelease?.countDown()
+                if (needAnotherRedraw && renderWake.availablePermits() == 0) {
+                    renderWake.release()
+                }
             }
         } catch (t: Throwable) {
             if (!stopRequested.get()) {
@@ -601,7 +813,8 @@ internal class LibMpvPlaybackEngine(
             Reference.reachabilityFence(sizeMem)
             Reference.reachabilityFence(fmtMem)
             Reference.reachabilityFence(strideMem)
-            Reference.reachabilityFence(blockMem)
+            Reference.reachabilityFence(blockOnMem)
+            Reference.reachabilityFence(blockOffMem)
             Reference.reachabilityFence(skipOffMem)
             Reference.reachabilityFence(skipOnMem)
             Reference.reachabilityFence(apiTypeMem)
@@ -609,103 +822,297 @@ internal class LibMpvPlaybackEngine(
     }
 
     private fun runEventLoop(handle: Pointer) {
+        val doublePropMem = Memory(8)
+        val flagPropMem = Memory(4)
         try {
             while (!stopRequested.get() && !closed.get()) {
-                val ev = api.mpv_wait_event(handle, 0.2) ?: continue
-                when (ev.event_id) {
-                    LibMpvConst.MPV_EVENT_NONE -> continue
-                    LibMpvConst.MPV_EVENT_SHUTDOWN -> return
-                    LibMpvConst.MPV_EVENT_COMMAND_REPLY -> {
-                        if (awaitingFileLoaded && awaitingCommandReply && ev.reply_userdata == activeLoadToken) {
-                            awaitingCommandReply = false
-                            if (ev.error < 0) {
-                                awaitingFileLoaded = false
-                                sawStartFile = false
-                                loadSucceeded = false
-                                loadErrorMessage = errorText(ev.error)
-                                loadResultRef.getAndSet(null)?.countDown()
-                            }
-                        }
-                    }
-                    LibMpvConst.MPV_EVENT_START_FILE -> {
-                        if (awaitingFileLoaded && !awaitingCommandReply) {
-                            sawStartFile = true
-                        }
-                    }
-                    LibMpvConst.MPV_EVENT_FILE_LOADED -> {
-                        if (awaitingFileLoaded && sawStartFile) {
-                            awaitingFileLoaded = false
-                            sawStartFile = false
-                            fileLoaded = true
-                            loadSucceeded = true
-                            loadResultRef.getAndSet(null)?.countDown()
-                            if (renderWake.availablePermits() == 0) {
-                                renderWake.release()
-                            }
-                        }
-                    }
-                    LibMpvConst.MPV_EVENT_PLAYBACK_RESTART -> {
-                        if (!awaitingFileLoaded) {
-                            // seek 完成后解除保护窗口
-                            pendingSeekTargetMillis = -1L
-                            seekGuardUntilNanos = 0L
-                        }
-                    }
-                    LibMpvConst.MPV_EVENT_END_FILE -> {
-                        val endData = ev.data
-                        val reason = endData?.getInt(0) ?: LibMpvConst.MPV_END_FILE_REASON_EOF
-                        if (reason == LibMpvConst.MPV_END_FILE_REASON_REDIRECT) continue
-                        if (awaitingFileLoaded) {
-                            // 忽略新文件 START_FILE 之前由旧段触发的结束事件，防止误判新段失败或串台回退 FFmpeg
-                            if (!sawStartFile) continue
-                            if (reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
-                                val errCode = endData?.getInt(4) ?: 0
-                                awaitingFileLoaded = false
-                                sawStartFile = false
-                                loadSucceeded = false
-                                loadErrorMessage = errorText(errCode)
-                                loadResultRef.getAndSet(null)?.countDown()
-                            } else if (reason == LibMpvConst.MPV_END_FILE_REASON_EOF) {
-                                awaitingFileLoaded = false
-                                sawStartFile = false
-                                loadSucceeded = false
-                                loadErrorMessage = "文件为空或提前结束"
-                                loadResultRef.getAndSet(null)?.countDown()
-                            }
-                        } else if (fileLoaded && reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
-                            val errCode = endData?.getInt(4) ?: 0
-                            onError(activeLoadToken, errorText(errCode))
-                        }
-                    }
-                    LibMpvConst.MPV_EVENT_PROPERTY_CHANGE -> {
-                        if (awaitingFileLoaded || !fileLoaded || stopRequested.get() || closed.get()) continue
-                        val propPtr = ev.data ?: continue
-                        val prop = LibMpvApi.MpvEventProperty(propPtr)
-                        val token = activeLoadToken
-                        when (ev.reply_userdata) {
-                            OBS_TIME_POS -> {
-                                if (prop.format == LibMpvConst.MPV_FORMAT_DOUBLE) {
-                                    val secs = prop.data?.getDouble(0) ?: continue
-                                    if (!secs.isFinite() || secs < 0.0) continue
-                                    if (System.nanoTime() < seekGuardUntilNanos) continue
-                                    val ms = (secs * 1000.0).toLong()
-                                    lastObservedLocalMillis = ms
-                                    onTimePos(token, ms)
-                                }
-                            }
-                            OBS_EOF_REACHED -> {
-                                if (prop.format == LibMpvConst.MPV_FORMAT_FLAG) {
-                                    val reached = (prop.data?.getInt(0) ?: 0) != 0
-                                    if (!reached) {
-                                        if (eofDispatchedForToken == token) eofDispatchedForToken = -1L
-                                        continue
-                                    }
-                                    if (System.nanoTime() < seekGuardUntilNanos) continue
-                                    if (!pausedHint && eofDispatchedForToken != token) {
-                                        eofDispatchedForToken = token
-                                        onEof(token)
+                val ev = api.mpv_wait_event(handle, 0.2)
+                if (ev != null) {
+                    when (ev.event_id) {
+                        LibMpvConst.MPV_EVENT_NONE -> Unit
+                        LibMpvConst.MPV_EVENT_SHUTDOWN -> return
+                        LibMpvConst.MPV_EVENT_COMMAND_REPLY -> {
+                            if ((ev.reply_userdata and SEEK_REPLY_FLAG) != 0L) {
+                                val replySeq = ev.reply_userdata and SEEK_SEQ_MASK
+                                synchronized(stateLock) {
+                                    if (replySeq > ackedSeekSeq) {
+                                        ackedSeekSeq = replySeq
                                     }
                                 }
+                            } else {
+                                val failLatch = synchronized(stateLock) {
+                                    if (awaitingFileLoaded && awaitingCommandReply && ev.reply_userdata == activeLoadToken) {
+                                        awaitingCommandReply = false
+                                        if (ev.error < 0) {
+                                            awaitingFileLoaded = false
+                                            sawStartFile = false
+                                            loadOutcome = MpvLoadOutcome.FAILED
+                                            loadErrorMessage = errorText(ev.error)
+                                            loadLatch.also { loadLatch = null }
+                                        } else {
+                                            null
+                                        }
+                                    } else {
+                                        null
+                                    }
+                                }
+                                failLatch?.countDown()
+                            }
+                        }
+                        LibMpvConst.MPV_EVENT_START_FILE -> {
+                            synchronized(stateLock) {
+                                if (awaitingFileLoaded && !awaitingCommandReply) {
+                                    sawStartFile = true
+                                }
+                            }
+                        }
+                        LibMpvConst.MPV_EVENT_FILE_LOADED -> {
+                            val loadedToken = synchronized(stateLock) {
+                                if (awaitingFileLoaded && sawStartFile) activeLoadToken else null
+                            }
+                            if (loadedToken != null) {
+                                val queriedDurationMs = queryDoublePropertyMillis(handle, "duration", doublePropMem)
+                                val readyLatch = synchronized(stateLock) {
+                                    if (awaitingFileLoaded && sawStartFile && activeLoadToken == loadedToken) {
+                                        awaitingFileLoaded = false
+                                        sawStartFile = false
+                                        fileLoaded = true
+                                        loadOutcome = MpvLoadOutcome.LOADED
+                                        if (queriedDurationMs != null && queriedDurationMs > 0L) {
+                                            observedFileDurationMillis = maxOf(observedFileDurationMillis, queriedDurationMs)
+                                        }
+                                        loadLatch.also { loadLatch = null }
+                                    } else {
+                                        null
+                                    }
+                                }
+                                readyLatch?.countDown()
+                                if (readyLatch != null && renderWake.availablePermits() == 0) {
+                                    renderWake.release()
+                                }
+                            }
+                        }
+                        LibMpvConst.MPV_EVENT_PLAYBACK_RESTART -> {
+                            val restartToken = synchronized(stateLock) {
+                                if (!awaitingFileLoaded && fileLoaded && !stopRequested.get() && !closed.get()) {
+                                    // 仅当最新一次 seek 已获 mpv 受理时才解除保护窗，避免旧 seek 的 restart 冲掉新 seek 保护期
+                                    if (ackedSeekSeq >= seekSeq) {
+                                        pendingSeekTargetMillis = -1L
+                                        seekGuardUntilNanos = 0L
+                                    }
+                                    activeLoadToken
+                                } else {
+                                    null
+                                }
+                            }
+                            if (restartToken != null) {
+                                // seek / frame-back-step 落定后主动读取权威 time-pos，避免暂停态下被保护窗过滤导致 UI 进度失步
+                                val landedMs = queryDoublePropertyMillis(handle, "time-pos", doublePropMem)
+                                if (landedMs != null) {
+                                    val shouldEmit = synchronized(stateLock) {
+                                        if (!awaitingFileLoaded && fileLoaded && activeLoadToken == restartToken && System.nanoTime() >= seekGuardUntilNanos) {
+                                            lastObservedLocalMillis = landedMs
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    if (shouldEmit) {
+                                        onTimePos(restartToken, landedMs)
+                                    }
+                                }
+                            }
+                        }
+                        LibMpvConst.MPV_EVENT_END_FILE -> {
+                            val endData = ev.data
+                            val reason = endData?.getInt(0) ?: LibMpvConst.MPV_END_FILE_REASON_EOF
+                            if (reason != LibMpvConst.MPV_END_FILE_REASON_REDIRECT) {
+                                var latchToRelease: CountDownLatch? = null
+                                var runtimeError: Pair<Long, String>? = null
+                                synchronized(stateLock) {
+                                    if (awaitingFileLoaded) {
+                                        // 忽略新文件 START_FILE 之前由旧段触发的结束事件，防止误判新段失败或串台回退 FFmpeg
+                                        if (sawStartFile) {
+                                            if (reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
+                                                val errCode = endData?.getInt(4) ?: 0
+                                                awaitingFileLoaded = false
+                                                sawStartFile = false
+                                                loadOutcome = MpvLoadOutcome.FAILED
+                                                loadErrorMessage = errorText(errCode)
+                                                latchToRelease = loadLatch.also { loadLatch = null }
+                                            } else if (reason == LibMpvConst.MPV_END_FILE_REASON_EOF) {
+                                                awaitingFileLoaded = false
+                                                sawStartFile = false
+                                                loadOutcome = MpvLoadOutcome.FAILED
+                                                loadErrorMessage = "文件为空或提前结束"
+                                                latchToRelease = loadLatch.also { loadLatch = null }
+                                            }
+                                        }
+                                    } else if (fileLoaded && reason == LibMpvConst.MPV_END_FILE_REASON_ERROR && !stopRequested.get()) {
+                                        val errCode = endData?.getInt(4) ?: 0
+                                        runtimeError = activeLoadToken to errorText(errCode)
+                                    }
+                                }
+                                latchToRelease?.countDown()
+                                runtimeError?.let { (tok, msg) -> onError(tok, msg) }
+                            }
+                        }
+                        LibMpvConst.MPV_EVENT_PROPERTY_CHANGE -> {
+                            val propPtr = ev.data
+                            if (propPtr != null && !stopRequested.get() && !closed.get()) {
+                                val prop = LibMpvApi.MpvEventProperty(propPtr)
+                                when (ev.reply_userdata) {
+                                    OBS_TIME_POS -> {
+                                        if (prop.format == LibMpvConst.MPV_FORMAT_DOUBLE) {
+                                            val secs = prop.data?.getDouble(0)
+                                            if (secs != null && secs.isFinite() && secs >= 0.0) {
+                                                val ms = (secs * 1000.0).toLong()
+                                                val emitToken = synchronized(stateLock) {
+                                                    if (awaitingFileLoaded || !fileLoaded || System.nanoTime() < seekGuardUntilNanos) {
+                                                        null
+                                                    } else {
+                                                        lastObservedLocalMillis = ms
+                                                        activeLoadToken
+                                                    }
+                                                }
+                                                if (emitToken != null) {
+                                                    onTimePos(emitToken, ms)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OBS_DURATION -> {
+                                        if (prop.format == LibMpvConst.MPV_FORMAT_DOUBLE) {
+                                            val secs = prop.data?.getDouble(0)
+                                            if (secs != null && secs.isFinite() && secs > 0.0) {
+                                                val ms = (secs * 1000.0).toLong()
+                                                synchronized(stateLock) {
+                                                    if (!awaitingFileLoaded && fileLoaded) {
+                                                        observedFileDurationMillis = maxOf(observedFileDurationMillis, ms)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    OBS_EOF_REACHED -> {
+                                        if (prop.format == LibMpvConst.MPV_FORMAT_FLAG) {
+                                            val reached = (prop.data?.getInt(0) ?: 0) != 0
+                                            if (reached) {
+                                                // 忽略新 seek 尚未被 mpv 受理前从队列中出队的陈旧 EOF 通知，防段尾回跳误触发旧 EOF
+                                                val eofSnap = synchronized(stateLock) {
+                                                    if (!awaitingFileLoaded && fileLoaded && ackedSeekSeq >= seekSeq) {
+                                                        activeLoadToken to seekSeq
+                                                    } else {
+                                                        null
+                                                    }
+                                                }
+                                                if (eofSnap != null) {
+                                                    val (eofToken, eofSeekSeq) = eofSnap
+                                                    val eofPosMs = queryDoublePropertyMillis(handle, "time-pos", doublePropMem)
+                                                    val eofDurMs = queryDoublePropertyMillis(handle, "duration", doublePropMem)
+                                                    synchronized(stateLock) {
+                                                        if (!awaitingFileLoaded &&
+                                                            fileLoaded &&
+                                                            activeLoadToken == eofToken &&
+                                                            seekSeq == eofSeekSeq &&
+                                                            ackedSeekSeq >= seekSeq
+                                                        ) {
+                                                            if (eofPosMs != null && eofPosMs > lastObservedLocalMillis) {
+                                                                lastObservedLocalMillis = eofPosMs
+                                                            }
+                                                            if (eofDurMs != null && eofDurMs > observedFileDurationMillis) {
+                                                                observedFileDurationMillis = eofDurMs
+                                                            }
+                                                            eofReachedForToken = eofToken
+                                                        }
+                                                    }
+                                                }
+                                            } else {
+                                                synchronized(stateLock) {
+                                                    if (eofReachedForToken == activeLoadToken) eofReachedForToken = -1L
+                                                    if (eofDispatchedForToken == activeLoadToken) eofDispatchedForToken = -1L
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 非热路径时机（空闲唤醒、restart 或刚恢复播放）按需主动对账 mpv 的 eof-reached，
+                // 彻底规避暂停态 seek 到段尾因 playback_active 未跳变导致 mpv 永不推送 OBS_EOF_REACHED 的问题
+                val idleOrRestartEvent = ev == null ||
+                    ev.event_id == LibMpvConst.MPV_EVENT_NONE ||
+                    ev.event_id == LibMpvConst.MPV_EVENT_PLAYBACK_RESTART
+                val probeSnap = synchronized(stateLock) {
+                    val now = System.nanoTime()
+                    val canProbe = !awaitingFileLoaded &&
+                        fileLoaded &&
+                        !stopRequested.get() &&
+                        !closed.get() &&
+                        eofReachedForToken != activeLoadToken &&
+                        eofDispatchedForToken != activeLoadToken &&
+                        ackedSeekSeq >= seekSeq &&
+                        now >= seekGuardUntilNanos &&
+                        (idleOrRestartEvent || eofProbePending)
+                    if (canProbe) {
+                        eofProbePending = false
+                        activeLoadToken to seekSeq
+                    } else {
+                        null
+                    }
+                }
+                if (probeSnap != null) {
+                    val (probeToken, probeSeekSeq) = probeSnap
+                    val isSeeking = queryFlagProperty(handle, "seeking", flagPropMem) == true
+                    if (!isSeeking && queryFlagProperty(handle, "eof-reached", flagPropMem) == true) {
+                        val eofPosMs = queryDoublePropertyMillis(handle, "time-pos", doublePropMem)
+                        val eofDurMs = queryDoublePropertyMillis(handle, "duration", doublePropMem)
+                        synchronized(stateLock) {
+                            // 二次校验 token 与 seekSeq，防止并发 seekLocal(0L) 与探查结果错位造成误报 EOF
+                            if (!awaitingFileLoaded &&
+                                fileLoaded &&
+                                activeLoadToken == probeToken &&
+                                seekSeq == probeSeekSeq &&
+                                System.nanoTime() >= seekGuardUntilNanos
+                            ) {
+                                if (eofPosMs != null && eofPosMs > lastObservedLocalMillis) {
+                                    lastObservedLocalMillis = eofPosMs
+                                }
+                                if (eofDurMs != null && eofDurMs > observedFileDurationMillis) {
+                                    observedFileDurationMillis = eofDurMs
+                                }
+                                eofReachedForToken = probeToken
+                            }
+                        }
+                    }
+                }
+
+                // 统一检查是否有延后的段末 EOF 需要补发（例如 seek 保护窗刚过期、或暂停态停在段末后点击了继续播放）
+                val pendingEofToken = synchronized(stateLock) {
+                    consumePendingEofIfReadyLocked(System.nanoTime())
+                }
+                if (pendingEofToken != null) {
+                    val eofPosMs = queryDoublePropertyMillis(handle, "time-pos", doublePropMem)
+                    val eofDurMs = queryDoublePropertyMillis(handle, "duration", doublePropMem)
+                    synchronized(stateLock) {
+                        if (activeLoadToken == pendingEofToken && fileLoaded) {
+                            if (eofPosMs != null && eofPosMs > lastObservedLocalMillis) {
+                                lastObservedLocalMillis = eofPosMs
+                            }
+                            if (eofDurMs != null && eofDurMs > observedFileDurationMillis) {
+                                observedFileDurationMillis = eofDurMs
+                            }
+                        }
+                    }
+                    val handled = onEof(pendingEofToken)
+                    if (!handled) {
+                        // 若控制器因加载交接窗口或并发 pause 暂未受理，回滚已派发标记以便后续恢复播放时正常补发
+                        synchronized(stateLock) {
+                            if (eofDispatchedForToken == pendingEofToken) {
+                                eofDispatchedForToken = -1L
                             }
                         }
                     }
@@ -715,7 +1122,35 @@ internal class LibMpvPlaybackEngine(
             if (!stopRequested.get()) {
                 AppLog.w(TAG, "libmpv 主播放器事件线程异常：${t.message}")
             }
+        } finally {
+            Reference.reachabilityFence(doublePropMem)
+            Reference.reachabilityFence(flagPropMem)
         }
+    }
+
+    /** 必须在 [stateLock] 内调用：检查当前段是否已满足派发 EOF 的全部条件并保证每段最多派发一次。 */
+    private fun consumePendingEofIfReadyLocked(nowNanos: Long): Long? {
+        if (awaitingFileLoaded || !fileLoaded || stopRequested.get() || closed.get()) return null
+        val token = activeLoadToken
+        if (eofReachedForToken != token) return null
+        if (pausedHint) return null
+        if (ackedSeekSeq < seekSeq || nowNanos < seekGuardUntilNanos) return null
+        if (eofDispatchedForToken == token) return null
+        eofDispatchedForToken = token
+        return token
+    }
+
+    private fun queryFlagProperty(handle: Pointer, name: String, mem: Memory): Boolean? {
+        val rc = runCatching { api.mpv_get_property(handle, name, LibMpvConst.MPV_FORMAT_FLAG, mem) }.getOrDefault(-1)
+        if (rc < 0) return null
+        return mem.getInt(0) != 0
+    }
+
+    private fun queryDoublePropertyMillis(handle: Pointer, name: String, mem: Memory): Long? {
+        val rc = runCatching { api.mpv_get_property(handle, name, LibMpvConst.MPV_FORMAT_DOUBLE, mem) }.getOrDefault(-1)
+        if (rc < 0) return null
+        val secs = mem.getDouble(0)
+        return if (secs.isFinite() && secs >= 0.0) (secs * 1000.0).toLong() else null
     }
 
     private fun setFlagAsync(handle: Pointer, name: String, value: Boolean) {
@@ -753,9 +1188,12 @@ internal class LibMpvPlaybackEngine(
         private const val TAG = "LibMpvPlayer"
         private const val OBS_TIME_POS = 1L
         private const val OBS_EOF_REACHED = 2L
+        private const val OBS_DURATION = 3L
         private const val LOAD_TIMEOUT_MS = 8_000L
         private const val FIRST_FRAME_WAIT_MS = 600L
         private const val THREAD_JOIN_TIMEOUT_MS = 4_000L
         private const val SEEK_GUARD_NANOS = 350_000_000L
+        private const val SEEK_REPLY_FLAG = 1L shl 62
+        private const val SEEK_SEQ_MASK = SEEK_REPLY_FLAG - 1L
     }
 }

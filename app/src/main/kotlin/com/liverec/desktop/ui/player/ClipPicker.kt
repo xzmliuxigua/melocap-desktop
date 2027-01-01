@@ -427,6 +427,7 @@ fun ClipMarkBar(
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
     livePositionProvider: () -> Long = { positionMillis },
+    onStepFrame: ((Boolean) -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
     val pending = picker.pendingStart
@@ -507,6 +508,22 @@ fun ClipMarkBar(
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             ) {
                 Text("⏮ -1s", fontSize = 12.sp, color = Color.White)
+            }
+
+            if (onStepFrame != null) {
+                OutlinedButton(
+                    onClick = { onStepFrame(false) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(tr("−1 帧"), fontSize = 12.sp, color = Color.White)
+                }
+
+                OutlinedButton(
+                    onClick = { onStepFrame(true) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text(tr("+1 帧"), fontSize = 12.sp, color = Color.White)
+                }
             }
 
             OutlinedButton(

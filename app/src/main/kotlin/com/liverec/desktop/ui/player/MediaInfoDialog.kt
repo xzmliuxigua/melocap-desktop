@@ -45,6 +45,7 @@ import com.liverec.desktop.player.DanmakuOpacity
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
 import com.liverec.desktop.player.PlaybackBoostSpeed
+import com.liverec.desktop.player.PlaybackEngineKind
 import com.liverec.desktop.player.PlaybackMirrorMode
 import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
@@ -110,6 +111,7 @@ internal data class PlaybackMediaInfo(
     val danmakuArea: DanmakuArea = DanmakuArea.FULL,
     val subtitleTotal: Int = 0,
     val subtitleEnabled: Boolean = false,
+    val playbackEngine: PlaybackEngineKind = PlaybackEngineKind.NONE,
 )
 
 internal fun formatResolutionAndRatio(width: Int, height: Int, language: AppLanguage = AppLanguage.ZH_CN): String {
@@ -158,6 +160,16 @@ internal fun formatDanmakuStats(
     } else {
         I18nCatalog.format(language, "关闭 ({0} 条)", total)
     }
+}
+
+internal fun formatPlaybackEngineStats(
+    engine: PlaybackEngineKind,
+    language: AppLanguage = AppLanguage.ZH_CN,
+): String = when (engine) {
+    PlaybackEngineKind.LIBMPV -> I18nCatalog.tr(language, "libmpv（进程内）")
+    PlaybackEngineKind.FFMPEG -> I18nCatalog.tr(language, "FFmpeg 管线")
+    PlaybackEngineKind.FFMPEG_FALLBACK -> I18nCatalog.tr(language, "FFmpeg（回退）")
+    PlaybackEngineKind.NONE -> I18nCatalog.tr(language, "未启动")
 }
 
 internal fun formatBitrateStats(bps: Int): String = when {
@@ -259,6 +271,9 @@ internal fun MediaInfoDialog(
                 Spacer(Modifier.height(2.dp))
 
                 InfoRow(tr("分辨率与比例"), formatResolutionAndRatio(info.width, info.height, language))
+                if (info.playbackEngine != PlaybackEngineKind.NONE) {
+                    InfoRow(tr("播放引擎"), formatPlaybackEngineStats(info.playbackEngine, language))
+                }
                 val videoTrack = buildString {
                     if (info.videoCodec.isNotBlank()) append(info.videoCodec.uppercase(Locale.ROOT))
                     if (info.fps > 0.0) {

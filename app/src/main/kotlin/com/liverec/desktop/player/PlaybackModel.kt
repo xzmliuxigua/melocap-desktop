@@ -43,6 +43,14 @@ enum class PlaybackPhase {
     FAILED,
 }
 
+/** 主播放器当前实际生效的解码引擎（供属性弹窗与诊断可见）。 */
+enum class PlaybackEngineKind {
+    NONE,
+    LIBMPV,
+    FFMPEG,
+    FFMPEG_FALLBACK,
+}
+
 /**
  * 常规倍速档位。与移动端 `PLAYBACK_SPEED_PRESETS` 完全一致。
  *

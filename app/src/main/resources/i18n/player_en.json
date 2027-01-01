@@ -459,5 +459,10 @@
   "拖拽画面调大小与位置": "Drag on Video to Move & Resize",
   "完成聊天流调整": "Done Adjusting Chat",
   "复位 SC": "Reset SC",
-  "{0}% · 跟随弹幕": "{0}% · Follows danmaku"
+  "{0}% · 跟随弹幕": "{0}% · Follows danmaku",
+  "播放引擎": "Playback Engine",
+  "libmpv（进程内）": "libmpv (In-Process)",
+  "FFmpeg 管线": "FFmpeg Pipeline",
+  "FFmpeg（回退）": "FFmpeg (Fallback)",
+  "未启动": "Not Started"
 }
