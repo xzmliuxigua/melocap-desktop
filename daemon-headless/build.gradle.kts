@@ -30,6 +30,9 @@ val daemonFatJar = tasks.register<Jar>("daemonFatJar") {
     }
 
     from(sourceSets.main.get().output)
+    from(rootProject.file("packaging/melocap.ico")) {
+        into("")
+    }
     dependsOn(configurations.runtimeClasspath)
     from({
         configurations.runtimeClasspath.get()

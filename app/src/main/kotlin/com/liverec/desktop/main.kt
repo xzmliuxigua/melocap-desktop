@@ -209,6 +209,13 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
             }
             if (detachMode) {
                 com.liverec.desktop.recorder.DaemonRuntime.requestDetachOnExit(true)
+                val langCode = runCatching { MonitorHost.currentConfigOrNull()?.appLanguage }.getOrNull()
+                val shown = runCatching {
+                    com.liverec.desktop.recorder.DaemonRuntime.showDaemonTray(language = langCode)
+                }.onFailure { AppLog.w(TAG, "切换轻后台常驻托盘失败：${it.message}") }.getOrDefault(false)
+                if (!shown) {
+                    AppLog.w(TAG, "切换轻后台常驻托盘未成功（可能是旧版后台或通信超时）")
+                }
                 RecordingController.stopNonDetachableAndJoin(4_500L)
                 RecordingController.joinActiveJobs(4_500L)
             } else {
@@ -633,6 +640,7 @@ fun main(args: Array<String>) {
 
         // 托盘状态在后台流里派生去重后直接更新，不在 application {} 顶层收集高频会话流。
         LaunchedEffect(awtTray, hotkeyManager) {
+            val daemonTrayHandedBack = java.util.concurrent.atomic.AtomicBoolean(false)
             val activeRecordingsFlow = RecordingController.sessions
                 .map { list ->
                     list.filter { it.phase == Phase.PREPARING || it.phase == Phase.RECORDING }
@@ -722,6 +730,11 @@ fun main(args: Array<String>) {
                 )
             }.distinctUntilChanged().collect { snapshot ->
                 if (isExiting || shutdownExecuted.get()) return@collect
+                if (daemonTrayHandedBack.compareAndSet(false, true)) {
+                    withContext(Dispatchers.IO) {
+                        com.liverec.desktop.recorder.DaemonRuntime.hideDaemonTray()
+                    }
+                }
                 val lang = snapshot.ui.language
                 val activeRecs = snapshot.activeRecordings
                 val recordingCount = activeRecs.size

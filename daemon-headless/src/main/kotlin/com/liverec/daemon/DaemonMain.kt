@@ -26,6 +26,7 @@ fun main(args: Array<String>) {
     var logFile = File(System.getProperty("user.home"), ".liverec/daemon.log")
     var recordingRoot: File? = null
     var ffmpegPath = ""
+    var disableTray = false
 
     var i = 0
     while (i < args.size) {
@@ -34,6 +35,7 @@ fun main(args: Array<String>) {
             "--log-file" -> if (i + 1 < args.size) { logFile = File(args[++i]) }
             "--recording-root" -> if (i + 1 < args.size) { recordingRoot = File(args[++i]) }
             "--ffmpeg-path" -> if (i + 1 < args.size) { ffmpegPath = args[++i] }
+            "--no-tray" -> disableTray = true
         }
         i++
     }
@@ -51,16 +53,29 @@ fun main(args: Array<String>) {
 
     val envToken = System.getenv("MELOCAP_DAEMON_TOKEN")?.trim()
     val token = if (!envToken.isNullOrEmpty() && envToken.length >= 16) envToken else DaemonStateFile.generateToken()
+    val uiLaunchSpec = DaemonUiLaunchSpec.fromJsonText(System.getenv(DaemonUiLaunchSpec.ENV_KEY))
     val startedAt = System.currentTimeMillis()
     val shutdownLatch = CountDownLatch(1)
     val shutdownOnce = AtomicBoolean(false)
+    val requestShutdown = {
+        if (shutdownOnce.compareAndSet(false, true)) {
+            shutdownLatch.countDown()
+        }
+    }
     val serverRef = AtomicReference<DaemonHttpServer?>()
+    val trayRef = AtomicReference<DaemonTrayController>(NoopDaemonTrayController)
 
     val sessionManager = DaemonSessionManager(
         defaultRecordingRoot = recordingRoot,
         recordingRootLocked = (recordingRoot != null),
         defaultFfmpegPath = ffmpegPath,
-        eventSink = { event -> serverRef.get()?.broadcastEvent(event) },
+        eventSink = { event ->
+            serverRef.get()?.broadcastEvent(event)
+            val eventType = event.optString("event", "")
+            if (eventType != "session_stats" && eventType != "danmaku_sample") {
+                trayRef.get().refreshStatus()
+            }
+        },
         hasClients = { serverRef.get()?.hasWsClients() == true },
     )
     val monitorStoreFile = File(stateFile.parentFile ?: File("."), "daemon-monitor-state.json")
@@ -70,20 +85,38 @@ fun main(args: Array<String>) {
             serverRef.get()?.broadcastEvent(
                 org.json.JSONObject().put("event", "monitor_status").put("data", status),
             )
+            trayRef.get().refreshStatus()
         },
         storeFile = monitorStoreFile,
     )
+
+    val trayController: DaemonTrayController = if (!disableTray && DaemonWin32Tray.isWindows()) {
+        DaemonWin32Tray(
+            snapshotProvider = {
+                DaemonTraySnapshot(
+                    activeRecordings = sessionManager.activeCount(),
+                    monitorRunning = monitorService.isRunning(),
+                    monitoredRooms = monitorService.monitoredRoomCount(),
+                )
+            },
+            recordingRootProvider = { sessionManager.defaultRecordingRoot ?: RecordingStorage.root() },
+            uiLaunchSpec = uiLaunchSpec,
+            onCheckNow = { monitorService.checkNow(null) },
+            onShutdownRequested = requestShutdown,
+            iconCacheFile = File(stateFile.parentFile ?: File("."), "daemon-tray.ico"),
+        )
+    } else {
+        NoopDaemonTrayController
+    }
+    trayRef.set(trayController)
 
     val server = DaemonHttpServer(
         token = token,
         sessionManager = sessionManager,
         monitorService = monitorService,
-        onShutdownRequested = {
-            if (shutdownOnce.compareAndSet(false, true)) {
-                shutdownLatch.countDown()
-            }
-        },
+        onShutdownRequested = requestShutdown,
         startedAtMillis = startedAt,
+        trayController = trayController,
     )
     serverRef.set(server)
     server.start()
@@ -102,9 +135,7 @@ fun main(args: Array<String>) {
     val cleanupDone = CountDownLatch(1)
     Runtime.getRuntime().addShutdownHook(
         Thread({
-            if (shutdownOnce.compareAndSet(false, true)) {
-                shutdownLatch.countDown()
-            }
+            requestShutdown()
             // 等待 main 线程完成段尾封口、.ass 导出与 daemon.json 清理后再退出 JVM
             runCatching { cleanupDone.await(10L, java.util.concurrent.TimeUnit.SECONDS) }
         }, "melocap-daemon-exit-hook"),
@@ -118,6 +149,7 @@ fun main(args: Array<String>) {
 
     try {
         AppLog.i("DaemonMain", "正在优雅关闭轻后台……")
+        runCatching { trayController.close() }
         runCatching { monitorService.shutdown() }
         runCatching {
             runBlocking { sessionManager.shutdownAllAndJoin(8_000L) }

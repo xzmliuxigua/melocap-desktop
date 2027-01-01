@@ -44,6 +44,7 @@ internal class DaemonHttpServer(
     private val monitorService: DaemonMonitorService,
     private val onShutdownRequested: () -> Unit,
     private val startedAtMillis: Long = System.currentTimeMillis(),
+    private val trayController: DaemonTrayController = NoopDaemonTrayController,
 ) {
     private val serverSocket = ServerSocket().apply {
         reuseAddress = true
@@ -309,6 +310,18 @@ internal class DaemonHttpServer(
             method == "POST" && path == "/v1/monitor/disarm" -> {
                 val status = monitorService.disarm()
                 sendJson(out, 200, status)
+            }
+
+            method == "POST" && path == "/v1/tray/show" -> {
+                val obj = if (bodyText.isNotBlank()) parseJsonObject(bodyText) else null
+                val language = obj?.optString("language", "")?.takeIf { it.isNotBlank() }
+                trayController.show(language)
+                sendJson(out, 200, JSONObject().put("visible", trayController.isVisible))
+            }
+
+            method == "POST" && path == "/v1/tray/hide" -> {
+                trayController.hide()
+                sendJson(out, 200, JSONObject().put("visible", trayController.isVisible))
             }
 
             method == "POST" && path == "/v1/shutdown" -> {

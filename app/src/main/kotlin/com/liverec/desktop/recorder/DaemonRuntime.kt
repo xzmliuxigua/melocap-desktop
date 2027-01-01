@@ -3,6 +3,7 @@ package com.liverec.desktop.recorder
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.BundledToolPaths
 import com.liverec.desktop.core.Http
+import com.liverec.desktop.core.WindowsAutoStart
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -10,6 +11,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.lang.management.ManagementFactory
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -124,6 +126,7 @@ sealed class DaemonProbeResult {
 object DaemonRuntime {
     private const val TAG = "DaemonRuntime"
     const val TOKEN_HEADER = "X-MeloCap-Token"
+    const val UI_LAUNCH_ENV_KEY = "MELOCAP_UI_LAUNCH_JSON"
     private const val READY_TIMEOUT_MILLIS = 6_000L
     private const val SHUTDOWN_WAIT_MILLIS = 4_000L
     private const val PROTOCOL_VERSION = 1
@@ -167,6 +170,9 @@ object DaemonRuntime {
 
     @Volatile
     var disableDiscoveryForTest: Boolean = false
+
+    @Volatile
+    var disableTrayForTest: Boolean = false
 
     val wsClient: OkHttpClient by lazy {
         Http.client.newBuilder()
@@ -315,6 +321,9 @@ object DaemonRuntime {
                 if (ffmpegPath.isNotBlank()) {
                     add("--ffmpeg-path"); add(ffmpegPath)
                 }
+                if (disableTrayForTest) {
+                    add("--no-tray")
+                }
             }
 
             val pb = ProcessBuilder(cmd)
@@ -323,6 +332,9 @@ object DaemonRuntime {
                 .redirectOutput(ProcessBuilder.Redirect.DISCARD)
                 .redirectError(ProcessBuilder.Redirect.DISCARD)
             pb.environment()["MELOCAP_DAEMON_TOKEN"] = token
+            resolveUiLaunchSpecJson()?.let { specJson ->
+                pb.environment()[UI_LAUNCH_ENV_KEY] = specJson
+            }
 
             val proc = try {
                 pb.start()
@@ -458,6 +470,136 @@ object DaemonRuntime {
     }.getOrDefault(false)
 
     fun disarmMonitor(conn: DaemonConnection): Boolean = postEmpty(conn, "/v1/monitor/disarm")
+
+    fun showDaemonTray(language: String? = null): Boolean {
+        val conn = currentConnection() ?: return false
+        return showDaemonTray(conn, language)
+    }
+
+    fun showDaemonTray(conn: DaemonConnection, language: String? = null): Boolean = runCatching {
+        val payload = JSONObject().apply {
+            if (!language.isNullOrBlank()) put("language", language)
+        }
+        val req = Request.Builder()
+            .url("${conn.httpBaseUrl}/v1/tray/show")
+            .header(TOKEN_HEADER, conn.token)
+            .post(payload.toString().toRequestBody(jsonMediaType))
+            .build()
+        controlClient.newCall(req).execute().use { it.isSuccessful }
+    }.getOrDefault(false)
+
+    fun hideDaemonTray(): Boolean {
+        val conn = currentConnection() ?: return false
+        return hideDaemonTray(conn)
+    }
+
+    fun hideDaemonTray(conn: DaemonConnection): Boolean = postEmpty(conn, "/v1/tray/hide")
+
+    internal fun resolveUiLaunchSpecJson(
+        appPathProperty: String? = System.getProperty("jpackage.app-path"),
+        currentProcessCommand: String? = ProcessHandle.current().info().command().orElse(null),
+        jvmInputArgs: List<String> = runCatching { ManagementFactory.getRuntimeMXBean().inputArguments }.getOrDefault(emptyList()),
+        classPath: String? = System.getProperty("java.class.path"),
+        sunJavaCommand: String? = System.getProperty("sun.java.command"),
+        userDirPath: String? = System.getProperty("user.dir"),
+        isWindows: Boolean = System.getProperty("os.name", "").startsWith("Windows", ignoreCase = true),
+    ): String? {
+        val packaged = WindowsAutoStart.resolvePackagedExecutable(
+            appPathProperty = appPathProperty,
+            isWindows = isWindows,
+        )
+        if (packaged is WindowsAutoStart.Availability.Supported) {
+            val exeFile = File(packaged.exePath)
+            return JSONObject()
+                .put("command", JSONArray(listOf(exeFile.absolutePath)))
+                .put("fallbackCommand", JSONArray())
+                .put("workDir", exeFile.parentFile?.absolutePath ?: userDirPath.orEmpty())
+                .toString()
+        }
+
+        val javaExe = resolvePreferredJavaExe(currentProcessCommand, isWindows) ?: return null
+        val safeJvmArgs = jvmInputArgs.filterNot { arg ->
+            arg.startsWith("-agentlib:", ignoreCase = true) ||
+                arg.startsWith("-Xrunjdwp", ignoreCase = true) ||
+                arg.startsWith("-javaagent:", ignoreCase = true)
+        }
+        val userDir = userDirPath?.takeIf { it.isNotBlank() }?.let(::File)
+        val uberJarCandidate = userDir?.let { File(it, "app/build/compose/jars/MeloCap-windows-x64-2.0.jar") }
+            ?.takeIf { it.isFile }
+
+        val cp = classPath?.trim().orEmpty()
+        if (cp.isNotEmpty() && !cp.contains(File.pathSeparatorChar) && cp.endsWith(".jar", ignoreCase = true)) {
+            val runningJar = File(cp).absoluteFile
+            if (runningJar.isFile) {
+                val primary = buildList {
+                    add(javaExe.absolutePath)
+                    addAll(safeJvmArgs)
+                    add("-jar")
+                    add(runningJar.absolutePath)
+                }
+                val fallback = if (uberJarCandidate != null && uberJarCandidate.canonicalPath != runningJar.canonicalPath) {
+                    buildList {
+                        add(javaExe.absolutePath)
+                        addAll(safeJvmArgs)
+                        add("-jar")
+                        add(uberJarCandidate.absolutePath)
+                    }
+                } else {
+                    emptyList()
+                }
+                return JSONObject()
+                    .put("command", JSONArray(primary))
+                    .put("fallbackCommand", JSONArray(fallback))
+                    .apply {
+                        val wd = userDir?.takeIf { it.isDirectory }?.absolutePath ?: runningJar.parentFile?.absolutePath
+                        if (!wd.isNullOrBlank()) put("workDir", wd)
+                    }
+                    .toString()
+            }
+        }
+
+        val mainClass = sunJavaCommand?.trim()?.substringBefore(' ')?.takeIf { it == "com.liverec.desktop.MainKt" }
+        if (mainClass != null && cp.isNotEmpty()) {
+            val primary = buildList {
+                add(javaExe.absolutePath)
+                addAll(safeJvmArgs)
+                add("-cp")
+                add(cp)
+                add(mainClass)
+            }
+            val fallback = if (uberJarCandidate != null) {
+                buildList {
+                    add(javaExe.absolutePath)
+                    addAll(safeJvmArgs)
+                    add("-jar")
+                    add(uberJarCandidate.absolutePath)
+                }
+            } else {
+                emptyList()
+            }
+            return JSONObject()
+                .put("command", JSONArray(primary))
+                .put("fallbackCommand", JSONArray(fallback))
+                .apply {
+                    userDir?.takeIf { it.isDirectory }?.let { put("workDir", it.absolutePath) }
+                }
+                .toString()
+        }
+
+        return null
+    }
+
+    private fun resolvePreferredJavaExe(currentProcessCommand: String?, isWindows: Boolean): File? {
+        val raw = currentProcessCommand?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val current = File(raw)
+        if (!current.isFile) return null
+        if (isWindows && current.name.equals("java.exe", ignoreCase = true)) {
+            val javaw = File(current.parentFile, "javaw.exe")
+            if (javaw.isFile) return javaw
+        }
+        return current
+    }
 
     fun shutdownIfNotDetached() {
         if (detachOnExit.getAndSet(false)) {

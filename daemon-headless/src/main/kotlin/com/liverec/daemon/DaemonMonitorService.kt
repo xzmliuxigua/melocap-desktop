@@ -79,6 +79,9 @@ internal class DaemonMonitorService(
 
     fun isRunning(): Boolean = engine?.running?.value == true
 
+    fun monitoredRoomCount(): Int =
+        config.streamers.count { it.enabled && it.liveMode == LiveTriggerMode.FULL_RECORD }
+
     fun currentConfigJson(): JSONObject = config.toJson(DaemonCookieVault.maskedSnapshot())
 
     /**
