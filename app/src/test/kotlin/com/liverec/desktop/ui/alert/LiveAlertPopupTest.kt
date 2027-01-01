@@ -140,6 +140,247 @@ class LiveAlertPopupTest {
         assertEquals(FLOATING_CARD_WIDTH, opaque0.width)
         assertEquals(FLOATING_CARD_HEIGHT, opaque0.height)
         assertEquals(FLOATING_CARD_HEIGHT + 12, opaque0.y - opaque1.y)
+
+        // 超窄屏或异常小分辨率下左/顶边界必须钳位在工作区内，不得出现负坐标
+        val tinyScreen = Rectangle(100, 50, 320, 200)
+        val tinyInsets = Insets(10, 8, 20, 8)
+        val tiny = LiveAlertPopupManager.calculateFloatingToastBounds(tinyScreen, tinyInsets, stackIndex = 0, supportsTranslucency = true)
+        assertEquals(100 + 8 + 4, tiny.x)
+        assertEquals(50 + 10 + 4, tiny.y)
+    }
+
+    @Test
+    fun `OrderedPopupRegistry 关闭底层后上层自动补位 新弹窗不再槽位撞车`() {
+        val registry = OrderedPopupRegistry<String>()
+        assertEquals(0, registry.put("a", "A"))
+        assertEquals(1, registry.put("b", "B"))
+        assertEquals(2, registry.put("c", "C"))
+
+        // 先关掉最底层的 a：b 应落到 0 层、c 落到 1 层，新进来的 d 应排到 2 层而非与 b/c 重叠
+        assertEquals("A", registry.remove("a"))
+        assertEquals(0, registry.stackIndexOf("b"))
+        assertEquals(1, registry.stackIndexOf("c"))
+        assertEquals(2, registry.put("d", "D"))
+        assertEquals(listOf("b", "c", "d"), registry.orderedEntries().map { it.first })
+
+        // 再关掉中间的 c：b 保持 0 层，d 补位到 1 层
+        assertEquals("C", registry.remove("c"))
+        assertEquals(0, registry.stackIndexOf("b"))
+        assertEquals(1, registry.stackIndexOf("d"))
+    }
+
+    @Test
+    fun `dismissByIds 静默撤窗且不污染手动关闭记账`() {
+        val s = streamer(id = "settled-only", platform = PlatformId.DOUYU)
+        LiveAlertPopupManager.forgetDismissals(listOf(s.id))
+        assertFalse(LiveAlertPopupManager.isSessionDismissed(s))
+
+        LiveAlertPopupManager.dismissByIds(listOf(s.id, "deleted-streamer-id"))
+        SwingUtilities.invokeAndWait { /* 等待 EDT 执行完 dismissByIds */ }
+
+        assertFalse("按 ID 自动撤窗不应写入用户手动关闭记账", LiveAlertPopupManager.isSessionDismissed(s))
+    }
+
+    @Test
+    fun `150 缩放下 Win32 实时工作区换算与越界偏位检测精准拦截截图故障`() {
+        // 复现 2560x1600 @ 150% 场景（任务栏 72px，可用工作区 2560x1528）
+        val logicalScreen = Rectangle(0, 0, 1707, 1067)
+        val staleAwtInsets = Insets(0, 0, 0, 0)
+        val monitorRect = Rectangle(0, 0, 2560, 1600)
+        val workRect = Rectangle(0, 0, 2560, 1528)
+
+        val resolvedInsets = LiveAlertPopupManager.resolveEffectiveScreenInsets(
+            screenBounds = logicalScreen,
+            awtInsets = staleAwtInsets,
+            monitorRect = monitorRect,
+            workRect = workRect,
+            scaleX = 1.5,
+            scaleY = 1.5,
+        )
+        assertEquals(Insets(0, 0, 48, 0), resolvedInsets)
+
+        // 若显示器与当前 AWT 屏幕不匹配（如副屏指标误入），应安全回退 AWT 原始边距
+        val mismatchedInsets = LiveAlertPopupManager.resolveEffectiveScreenInsets(
+            screenBounds = Rectangle(0, 0, 1920, 1080),
+            awtInsets = Insets(0, 0, 40, 0),
+            monitorRect = monitorRect,
+            workRect = workRect,
+            scaleX = 1.0,
+            scaleY = 1.0,
+        )
+        assertEquals(Insets(0, 0, 40, 0), mismatchedInsets)
+
+        // 目标物理矩形应精确落在 (1930, 1255, 624, 267) 与 (1930, 988, 624, 267)，绝不压任务栏也不重叠
+        val expected0 = LiveAlertPopupManager.calculatePhysicalToastBounds(
+            workRect = workRect,
+            supportsTranslucency = true,
+            scaleX = 1.5,
+            scaleY = 1.5,
+            stackIndex = 0,
+        )
+        val expected1 = LiveAlertPopupManager.calculatePhysicalToastBounds(
+            workRect = workRect,
+            supportsTranslucency = true,
+            scaleX = 1.5,
+            scaleY = 1.5,
+            stackIndex = 1,
+        )
+        assertEquals(Rectangle(1930, 1255, 624, 267), expected0)
+        assertEquals(Rectangle(1930, 988, 624, 267), expected1)
+        assertFalse(LiveAlertPopupManager.shouldCorrectPhysicalBounds(expected0, expected0, workRect))
+
+        // 模拟截图故障：100% 算出的坐标 (2140, 1370) 被 150% 放大成 624x267，右侧飙出屏幕且压进任务栏
+        val drifted0 = Rectangle(2140, 1370, 624, 267)
+        assertTrue(LiveAlertPopupManager.shouldCorrectPhysicalBounds(drifted0, expected0, workRect))
+
+        // AWT 缓存 100% 而 Win32 已切到 150% 时应判定为不一致，避免巡检反复写回陈旧坐标
+        assertFalse(
+            LiveAlertPopupManager.isAwtMetricsConsistentWithWin32(
+                screenBounds = Rectangle(0, 0, 2560, 1600),
+                monitorRect = monitorRect,
+                gcScaleX = 1.0,
+                gcScaleY = 1.0,
+                winScaleX = 1.5,
+                winScaleY = 1.5,
+            ),
+        )
+        assertTrue(
+            LiveAlertPopupManager.isAwtMetricsConsistentWithWin32(
+                screenBounds = logicalScreen,
+                monitorRect = monitorRect,
+                gcScaleX = 1.5,
+                gcScaleY = 1.5,
+                winScaleX = 1.5,
+                winScaleY = 1.5,
+            ),
+        )
+
+        // 超小工作区（窄于弹窗本身 624x267）且已停留在目标位置时，不得反复判定需纠偏以防无限重排
+        val tinyWorkRect = Rectangle(0, 0, 500, 200)
+        val tinyExpected = LiveAlertPopupManager.calculatePhysicalToastBounds(
+            workRect = tinyWorkRect,
+            supportsTranslucency = true,
+            scaleX = 1.5,
+            scaleY = 1.5,
+            stackIndex = 0,
+        )
+        assertFalse(LiveAlertPopupManager.shouldCorrectPhysicalBounds(tinyExpected, tinyExpected, tinyWorkRect))
+
+        // 容差边界：2px 内不纠偏，3px 或压进任务栏 1px 必须纠偏
+        assertFalse(
+            LiveAlertPopupManager.shouldCorrectPhysicalBounds(
+                Rectangle(expected0.x + 2, expected0.y, expected0.width, expected0.height),
+                expected0,
+                workRect,
+            ),
+        )
+        assertTrue(
+            LiveAlertPopupManager.shouldCorrectPhysicalBounds(
+                Rectangle(expected0.x + 3, expected0.y, expected0.width, expected0.height),
+                expected0,
+                workRect,
+            ),
+        )
+        val flushWork = Rectangle(0, 0, 2560, 1528)
+        val tightExpected = Rectangle(1936, 1261, 624, 267)
+        assertTrue(
+            LiveAlertPopupManager.shouldCorrectPhysicalBounds(
+                Rectangle(1936, 1262, 624, 267),
+                tightExpected,
+                flushWork,
+            ),
+        )
+    }
+
+    @Test
+    fun `多屏归属匹配 负坐标副屏 任务栏方位与 125 分数缩放`() {
+        val primary = com.liverec.desktop.ui.components.WindowsNativeWindowOps.PhysicalMonitorInfo(
+            deviceName = """\\.\DISPLAY1""",
+            monitorRect = Rectangle(0, 0, 2560, 1600),
+            workRect = Rectangle(0, 0, 2560, 1528),
+            scaleX = 1.5,
+            scaleY = 1.5,
+        )
+        val leftNeg = com.liverec.desktop.ui.components.WindowsNativeWindowOps.PhysicalMonitorInfo(
+            deviceName = """\\.\DISPLAY2""",
+            monitorRect = Rectangle(-1920, 0, 1920, 1080),
+            workRect = Rectangle(-1872, 36, 1872, 1044), // 左侧 48px + 顶部 36px 任务栏
+            scaleX = 1.25,
+            scaleY = 1.25,
+        )
+        val sameResTwin = com.liverec.desktop.ui.components.WindowsNativeWindowOps.PhysicalMonitorInfo(
+            deviceName = """\\.\DISPLAY3""",
+            monitorRect = Rectangle(2560, 0, 2560, 1600),
+            workRect = Rectangle(2560, 0, 2512, 1600), // 右侧 48px 任务栏
+            scaleX = 1.5,
+            scaleY = 1.5,
+        )
+        val monitors = listOf(primary, leftNeg, sameResTwin)
+
+        // 单屏场景即使 AWT 缓存 100% 陈旧也无歧义命中唯一显示器
+        assertEquals(
+            primary,
+            LiveAlertPopupManager.matchTargetPhysicalMonitor(
+                monitors = listOf(primary),
+                screenBounds = Rectangle(0, 0, 2560, 1600),
+                gcScaleX = 1.0,
+                gcScaleY = 1.0,
+            ),
+        )
+
+        // 多屏场景准确区分同分辨率双屏与左侧负坐标副屏
+        assertEquals(
+            primary,
+            LiveAlertPopupManager.matchTargetPhysicalMonitor(monitors, Rectangle(0, 0, 1707, 1067), 1.5, 1.5),
+        )
+        assertEquals(
+            sameResTwin,
+            LiveAlertPopupManager.matchTargetPhysicalMonitor(monitors, Rectangle(1707, 0, 1707, 1067), 1.5, 1.5),
+        )
+        assertEquals(
+            leftNeg,
+            LiveAlertPopupManager.matchTargetPhysicalMonitor(monitors, Rectangle(-1536, 0, 1536, 864), 1.25, 1.25),
+        )
+        // 无法唯一匹配时返回 null，禁止把副屏误吸附到主屏
+        assertEquals(
+            null,
+            LiveAlertPopupManager.matchTargetPhysicalMonitor(monitors, Rectangle(5000, 0, 1920, 1080), 1.0, 1.0),
+        )
+
+        // 左侧/顶部任务栏及 125% 分数缩放（416x178 -> 520x223，margin 4 -> 5）
+        val leftInsets = LiveAlertPopupManager.resolveEffectiveScreenInsets(
+            screenBounds = Rectangle(-1536, 0, 1536, 864),
+            awtInsets = Insets(0, 0, 0, 0),
+            monitorRect = leftNeg.monitorRect,
+            workRect = leftNeg.workRect,
+            scaleX = 1.25,
+            scaleY = 1.25,
+        )
+        assertEquals(Insets(29, 39, 0, 0), leftInsets)
+        val phys125 = LiveAlertPopupManager.calculatePhysicalToastBounds(
+            workRect = leftNeg.workRect,
+            supportsTranslucency = true,
+            scaleX = 1.25,
+            scaleY = 1.25,
+            stackIndex = 0,
+        )
+        assertEquals(Rectangle(0 - 520 - 5, 1080 - 223 - 5, 520, 223), phys125)
+
+        // 同缩放但分辨率变更时必须判定 AWT 缓存不一致
+        assertFalse(
+            LiveAlertPopupManager.isAwtMetricsConsistentWithWin32(
+                screenBounds = Rectangle(0, 0, 1280, 720),
+                monitorRect = primary.monitorRect,
+                gcScaleX = 1.5,
+                gcScaleY = 1.5,
+                winScaleX = 1.5,
+                winScaleY = 1.5,
+            ),
+        )
+
+        // 异步回声事件识别
+        assertTrue(LiveAlertPopupManager.shouldIgnoreEchoBoundsEvent(Rectangle(10, 20, 416, 178), Rectangle(10, 20, 416, 178)))
+        assertFalse(LiveAlertPopupManager.shouldIgnoreEchoBoundsEvent(Rectangle(15, 20, 416, 178), Rectangle(10, 20, 416, 178)))
     }
 
     @Test
