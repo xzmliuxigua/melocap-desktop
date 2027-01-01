@@ -1396,10 +1396,20 @@ internal fun LibraryWorkbench(
                 counts = state.counts,
                 onDismiss = { burnOptionsDialog = null },
                 onStart = { options ->
+                    val effectiveMode = options.displayMode ?: config.danmakuStyle.displayMode
+                    val styleSnapshot = config.danmakuStyle.copy(
+                        displayMode = effectiveMode,
+                        chatShowGifts = if (effectiveMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM) {
+                            options.includeGiftBanners
+                        } else {
+                            config.danmakuStyle.chatShowGifts
+                        },
+                    ).sanitized()
                     ConversionController.enqueue(
                         state.summary.dir,
                         ConvertMode.BURN_DANMAKU,
                         burnOptions = options,
+                        styleSnapshot = styleSnapshot,
                     )
                     burnOptionsDialog = null
                     feedback = FeedbackMessage(DesktopFeedbackTone.Success, ls.toastBurnDanmakuQueued)

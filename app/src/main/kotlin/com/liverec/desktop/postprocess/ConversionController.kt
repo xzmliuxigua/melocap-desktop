@@ -2,6 +2,7 @@ package com.liverec.desktop.postprocess
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.ConcurrencyGate
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SessionMetaStore
 import com.liverec.desktop.data.effectiveSwitch
 import com.liverec.desktop.export.MediaPathLeases
@@ -22,6 +23,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -57,6 +59,7 @@ data class ConvertTask(
     /** 本场录制带来的房间级覆盖项；手动发起的转换用默认（全继承）。 */
     val overrides: RoomOverrides = RoomOverrides(),
     val burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
+    val styleSnapshot: DanmakuStyleConfig? = null,
     /** 是否由录制完成自动触发；仅自动转封装完成时才通知自动投稿链路，防止手动转码误发旧录播。 */
     val automatic: Boolean = false,
 )
@@ -138,6 +141,7 @@ object ConversionController {
         overrides: RoomOverrides = RoomOverrides(),
         burnOptions: DanmakuBurnOptions = DanmakuBurnOptions(),
         automatic: Boolean = false,
+        styleSnapshot: DanmakuStyleConfig? = null,
     ): String {
         val id = UUID.randomUUID().toString()
         // 排队也是占用，先和实际删除竞争租约，再读取场次信息或向队列公开任务。
@@ -156,6 +160,7 @@ object ConversionController {
                 label = meta?.roomTitle ?: meta?.displayName ?: sessionDir.name,
                 overrides = overrides,
                 burnOptions = burnOptions,
+                styleSnapshot = styleSnapshot,
                 automatic = automatic,
             )
             if (lease == null || reason != null) {
@@ -212,12 +217,31 @@ object ConversionController {
     fun enqueueRemuxMkv(sessionDir: File): String = enqueue(sessionDir, ConvertMode.MKV_SUBTITLE)
     fun enqueueBurnDanmaku(sessionDir: File): String = enqueue(sessionDir, ConvertMode.BURN_DANMAKU)
 
-    /** 重新入队失败或取消的任务，沿用原任务的房间覆盖项、自动标记与压制图层。 */
+    /** 重新入队失败或取消的任务，沿用原任务的房间覆盖项、自动标记、样式快照与压制图层。 */
     fun retry(id: String): String? {
         val task = _tasks.value.firstOrNull {
             it.id == id && (it.phase == ConvertPhase.FAILED || it.phase == ConvertPhase.CANCELLED)
         } ?: return null
-        return enqueue(task.sessionDir, task.mode, task.overrides, task.burnOptions, automatic = task.automatic)
+        return enqueue(
+            sessionDir = task.sessionDir,
+            mode = task.mode,
+            overrides = task.overrides,
+            burnOptions = task.burnOptions,
+            automatic = task.automatic,
+            styleSnapshot = task.styleSnapshot,
+        )
+    }
+
+    /** 挂起等待指定任务结束（完成/失败/取消）；若任务已被移除则返回 null。 */
+    suspend fun awaitTask(id: String): ConvertTask? {
+        val current = _tasks.value.firstOrNull { it.id == id } ?: return null
+        if (current.phase != ConvertPhase.QUEUED && current.phase != ConvertPhase.RUNNING) return current
+        return _tasks
+            .first { list ->
+                val found = list.firstOrNull { it.id == id }
+                found == null || (found.phase != ConvertPhase.QUEUED && found.phase != ConvertPhase.RUNNING)
+            }
+            .firstOrNull { it.id == id }
     }
 
     fun cancel(id: String) {
@@ -275,6 +299,7 @@ object ConversionController {
                 hwPreference = hwAcc,
                 options = task.burnOptions,
                 onProgress = { p -> mutate(task.id) { it.copy(progress = p) } },
+                style = task.styleSnapshot,
             )
         }
         if (resultFile == null || !resultFile.isFile || resultFile.length() <= 0L) {

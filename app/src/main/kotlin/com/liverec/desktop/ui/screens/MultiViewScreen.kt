@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.danmaku.DanmakuClients
+import com.liverec.desktop.data.DanmakuDisplayMode
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewQualityPreset
@@ -125,6 +127,7 @@ import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
@@ -184,6 +187,11 @@ fun MultiViewScreen(
             .distinctUntilChanged()
     }.collectAsState(initial = emptyMap())
     val directory by RoomDirectory.entries.collectAsState()
+    val danmakuStyle by remember {
+        runCatching {
+            MonitorHost.store.config.map { it.danmakuStyle }.distinctUntilChanged()
+        }.getOrNull() ?: MutableStateFlow(DanmakuStyleConfig())
+    }.collectAsState(initial = MonitorHost.currentConfigOrNull()?.danmakuStyle ?: DanmakuStyleConfig())
     // 监控室播放期间保持抽屉/选人迷你卡片为轻量静止态，避免 180Hz 离屏 saveLayer 与视频上传争抢渲染线程
     val allowMotion = false
     val scope = rememberCoroutineScope()
@@ -196,6 +204,27 @@ fun MultiViewScreen(
     var scenesMenuOpen by remember { mutableStateOf(false) }
     var autoMenuOpen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    val onToggleDanmakuDisplayMode: () -> Unit = {
+        val nextMode = if (danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+            DanmakuDisplayMode.SCROLLING
+        } else {
+            DanmakuDisplayMode.CHAT_STREAM
+        }
+        if (MonitorHost.currentConfigOrNull() != null) {
+            MonitorHost.store.updateConfig { cfg ->
+                cfg.copy(danmakuStyle = cfg.danmakuStyle.copy(displayMode = nextMode))
+            }
+        }
+        val modeLabel = if (nextMode == DanmakuDisplayMode.CHAT_STREAM) {
+            I18nCatalog.tr(language, "右侧聊天流")
+        } else {
+            I18nCatalog.tr(language, "传统滚动")
+        }
+        feedback = FeedbackMessage(
+            DesktopFeedbackTone.Info,
+            I18nCatalog.format(language, "已切换弹幕模式：{0}", modeLabel),
+        )
+    }
     var pendingClipBanner by remember { mutableStateOf<MultiViewClipBanner?>(null) }
     var snapshotFlashSlot by remember { mutableStateOf<Int?>(null) }
     var fullscreenBarRevealed by remember { mutableStateOf(false) }
@@ -922,6 +951,8 @@ fun MultiViewScreen(
                         MultiViewController.setScaleMode(next)
                     },
                     onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
+                    danmakuDisplayMode = danmakuStyle.displayMode,
+                    onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -1008,6 +1039,8 @@ fun MultiViewScreen(
                             onToggleFocus = { MultiViewController.clearFocusSlot() },
                             onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(focusedIdx) },
                             onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(focusedIdx) },
+                            danmakuStyle = danmakuStyle,
+                            onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
                             onRefresh = { MultiViewController.refreshSlot(focusedIdx) },
                             onRemove = { MultiViewController.assignSlot(focusedIdx, null) },
                             onToggleRecord = { s?.let(::toggleRecord) },
@@ -1086,6 +1119,8 @@ fun MultiViewScreen(
                                 onToggleFocus = { MultiViewController.toggleFocusSlot(slotIdx) },
                                 onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(slotIdx) },
                                 onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(slotIdx) },
+                                danmakuStyle = danmakuStyle,
+                                onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
                                 onRefresh = { MultiViewController.refreshSlot(slotIdx) },
                                 onRemove = { MultiViewController.assignSlot(slotIdx, null) },
                                 onToggleRecord = { s?.let(::toggleRecord) },
@@ -1176,6 +1211,8 @@ fun MultiViewScreen(
                         MultiViewController.setScaleMode(next)
                     },
                     onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
+                    danmakuDisplayMode = danmakuStyle.displayMode,
+                    onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -1288,6 +1325,8 @@ private fun BroadcastToolbar(
     onSelectQuality: (MultiViewQualityPreset) -> Unit,
     onToggleScaleMode: () -> Unit,
     onToggleDirectorCut: () -> Unit,
+    danmakuDisplayMode: DanmakuDisplayMode,
+    onToggleDanmakuDisplayMode: () -> Unit,
     onFillLive: () -> Unit,
     onToggleAutoFill: () -> Unit,
     onToggleAutoReplaceOffline: () -> Unit,
@@ -1601,6 +1640,28 @@ private fun BroadcastToolbar(
                                 icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
                                 active = isCover,
                                 onClick = onToggleScaleMode,
+                            )
+                        }
+                    }
+
+                    val isChatStreamMode = danmakuDisplayMode == DanmakuDisplayMode.CHAT_STREAM
+                    val danmakuModeLabel = if (isChatStreamMode) tr("右侧聊天流") else tr("传统滚动")
+                    val danmakuModeTip = tr("点击切换全局弹幕模式（传统滚动 / 右侧聊天流，与播放器及压制联动）")
+                    val danmakuModeIcon = if (isChatStreamMode) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Outlined.Subtitles
+                    if (compactLeft) {
+                        ToolbarCompactIconButton(
+                            icon = danmakuModeIcon,
+                            tooltip = "$danmakuModeLabel · $danmakuModeTip",
+                            active = isChatStreamMode,
+                            onClick = onToggleDanmakuDisplayMode,
+                        )
+                    } else {
+                        AppTooltip(danmakuModeTip) {
+                            ToolbarCompactChip(
+                                text = danmakuModeLabel,
+                                icon = danmakuModeIcon,
+                                active = isChatStreamMode,
+                                onClick = onToggleDanmakuDisplayMode,
                             )
                         }
                     }
@@ -2052,6 +2113,8 @@ private fun MultiViewTileCell(
     onToggleFocus: () -> Unit,
     onPromoteToHero: () -> Unit,
     onToggleDanmaku: () -> Unit,
+    danmakuStyle: DanmakuStyleConfig,
+    onToggleDanmakuDisplayMode: () -> Unit,
     onRefresh: () -> Unit,
     onRemove: () -> Unit,
     onToggleRecord: () -> Unit,
@@ -2132,6 +2195,16 @@ private fun MultiViewTileCell(
                                 ContextMenuItem(
                                     if (tile.danmakuEnabled) I18nCatalog.tr(language, "关闭实时弹幕") else I18nCatalog.tr(language, "开启实时弹幕"),
                                 ) { onToggleDanmaku() },
+                            )
+                            val targetModeLabel = if (danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+                                I18nCatalog.tr(language, "传统滚动")
+                            } else {
+                                I18nCatalog.tr(language, "右侧聊天流")
+                            }
+                            add(
+                                ContextMenuItem(
+                                    I18nCatalog.format(language, "切换弹幕模式：{0}", targetModeLabel),
+                                ) { onToggleDanmakuDisplayMode() },
                             )
                         }
                         if (!isRecordingActive) {
@@ -2438,14 +2511,17 @@ private fun MultiViewTileCell(
                     )
                 }
 
-                // 轻量实时弹幕浮层（独立叶子 State 订阅，来弹幕仅局部刷新浮层，根部 0 重组）
+                // 双模式实时弹幕浮层（独立叶子 State 订阅，联动全局传统滚动 / 右侧聊天流样式）
                 if (tile.danmakuEnabled) {
-                    TileLiveDanmakuOverlay(
+                    val density = LocalDensity.current
+                    MultiViewLiveDanmakuOverlay(
                         slotIndex = tile.slotIndex,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(start = 7.dp, end = 7.dp, bottom = if (hovered) 52.dp else 18.dp)
-                            .widthIn(max = 320.dp),
+                        streamerId = tile.streamerId,
+                        sessionPlatform = streamer?.platform,
+                        danmakuStyle = danmakuStyle,
+                        topHudInsetPx = with(density) { 30.dp.toPx() },
+                        bottomHudInsetPx = with(density) { (if (hovered) 46.dp else 14.dp).toPx() },
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
 
@@ -2589,6 +2665,18 @@ private fun MultiViewTileCell(
                                 tint = if (tile.danmakuEnabled) AppleColors.Accent else Color.White,
                                 onClick = onToggleDanmaku,
                             )
+                            if (tile.danmakuEnabled) {
+                                val isChatStream = danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM
+                                TileHudIconButton(
+                                    icon = if (isChatStream) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Outlined.Subtitles,
+                                    tooltip = tr(
+                                        "切换弹幕模式：{0}",
+                                        if (isChatStream) tr("传统滚动") else tr("右侧聊天流"),
+                                    ),
+                                    tint = Color.White,
+                                    onClick = onToggleDanmakuDisplayMode,
+                                )
+                            }
                         }
                         TileHudIconButton(
                             icon = if (isFocused) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
@@ -2977,51 +3065,6 @@ private fun MultiViewClipActionBar(
                 tint = AppleColors.LabelSecondary,
                 modifier = Modifier.size(14.dp),
             )
-        }
-    }
-}
-
-/**
- * 叶子级单格实时弹幕浮层：仅订阅对应槽位的独立弹幕 State，热门直播间每秒 30~50 条弹幕也不会触发监控室全树重组。
- */
-@Composable
-private fun TileLiveDanmakuOverlay(
-    slotIndex: Int,
-    modifier: Modifier = Modifier,
-) {
-    val items by MultiViewController.danmakuStateFor(slotIndex)
-    if (items.isEmpty()) return
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(3.dp),
-    ) {
-        items.forEach { dm ->
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(
-                        if (dm.isSuperChat) StatusColors.Recording.copy(alpha = 0.8f) else Color.Black.copy(alpha = 0.56f),
-                    )
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                if (dm.user.isNotEmpty()) {
-                    Text(
-                        text = "${dm.user}:",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = StatusColors.Info,
-                        maxLines = 1,
-                    )
-                }
-                Text(
-                    text = dm.text,
-                    fontSize = 10.5.sp,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
         }
     }
 }

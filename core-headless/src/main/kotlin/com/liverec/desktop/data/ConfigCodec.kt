@@ -871,6 +871,9 @@ object ConfigCodec {
                 put("line", clean.line)
                 put("minDurationSeconds", clean.minDurationSeconds)
                 put("uploadCover", clean.uploadCover)
+                put("versionMode", clean.versionMode.id)
+                put("dualPublishMode", clean.dualPublishMode.id)
+                put("fallbackToCleanOnBurnFailure", clean.fallbackToCleanOnBurnFailure)
             },
         )
     }
@@ -890,6 +893,9 @@ object ConfigCodec {
             line = strOrDefault("line", "auto"),
             minDurationSeconds = json.optInt("minDurationSeconds", 60),
             uploadCover = json.optBoolean("uploadCover", true),
+            versionMode = BilibiliUploadVersionMode.fromId(strOrDefault("versionMode", BilibiliUploadVersionMode.CLEAN_ONLY.id)),
+            dualPublishMode = BilibiliDualPublishMode.fromId(strOrDefault("dualPublishMode", BilibiliDualPublishMode.MULTI_PART.id)),
+            fallbackToCleanOnBurnFailure = json.optBoolean("fallbackToCleanOnBurnFailure", true),
         ).sanitized()
     }
 

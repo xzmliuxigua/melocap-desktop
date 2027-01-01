@@ -887,6 +887,32 @@ data class ClipEditorLayoutPrefs(
     }
 }
 
+enum class BilibiliUploadVersionMode(val id: String) {
+    CLEAN_ONLY("clean_only"),
+    DANMAKU_ONLY("danmaku_only"),
+    DUAL_DANMAKU_FIRST("dual_danmaku_first"),
+    DUAL_CLEAN_FIRST("dual_clean_first");
+
+    val needsClean: Boolean get() = this != DANMAKU_ONLY
+    val needsDanmaku: Boolean get() = this != CLEAN_ONLY
+    val isDual: Boolean get() = this == DUAL_DANMAKU_FIRST || this == DUAL_CLEAN_FIRST
+
+    companion object {
+        fun fromId(id: String?): BilibiliUploadVersionMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: CLEAN_ONLY
+    }
+}
+
+enum class BilibiliDualPublishMode(val id: String) {
+    MULTI_PART("multi_part"),
+    SEPARATE_ARCHIVES("separate_archives");
+
+    companion object {
+        fun fromId(id: String?): BilibiliDualPublishMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: MULTI_PART
+    }
+}
+
 data class BilibiliUploadConfig(
     val autoUploadEnabled: Boolean = false,
     val copyright: Int = 2,
@@ -898,6 +924,9 @@ data class BilibiliUploadConfig(
     val line: String = "auto",
     val minDurationSeconds: Int = 60,
     val uploadCover: Boolean = true,
+    val versionMode: BilibiliUploadVersionMode = BilibiliUploadVersionMode.CLEAN_ONLY,
+    val dualPublishMode: BilibiliDualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+    val fallbackToCleanOnBurnFailure: Boolean = true,
 ) {
     fun sanitized(): BilibiliUploadConfig = copy(
         copyright = if (copyright == 1) 1 else 2,

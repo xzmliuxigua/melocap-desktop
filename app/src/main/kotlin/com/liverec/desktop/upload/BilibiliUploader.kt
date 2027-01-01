@@ -57,6 +57,7 @@ data class BilibiliUploadMetadata(
     val line: String = LINE_AUTO,
     val dynamicText: String = "",
     val noReprint: Boolean = false,
+    val partTitles: List<String> = emptyList(),
 ) {
     companion object {
         const val COPYRIGHT_ORIGINAL = 1
@@ -142,7 +143,8 @@ class BilibiliUploader(
                 },
             )
             uploadedBeforeCurrent += file.length()
-            val partTitle = if (validFiles.size == 1) {
+            val customPartTitle = metadata.partTitles.getOrNull(index)?.trim()?.takeIf { it.isNotEmpty() }?.take(80)
+            val partTitle = customPartTitle ?: if (validFiles.size == 1) {
                 metadata.title.trim().ifBlank { file.nameWithoutExtension }.take(80)
             } else {
                 "P${index + 1} ${file.nameWithoutExtension}".take(80)
