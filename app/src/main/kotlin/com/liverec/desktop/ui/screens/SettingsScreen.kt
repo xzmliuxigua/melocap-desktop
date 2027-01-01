@@ -4609,6 +4609,8 @@ private fun BilibiliAutoUploadSettingsSection(
     var sourceTemplate by remember(current.sourceTemplate) { mutableStateOf(current.sourceTemplate) }
     var tags by remember(current.tags) { mutableStateOf(current.tags) }
     var descTemplate by remember(current.descTemplate) { mutableStateOf(current.descTemplate) }
+    var versionMode by remember(current.versionMode) { mutableStateOf(current.versionMode) }
+    var dualPublishMode by remember(current.dualPublishMode) { mutableStateOf(current.dualPublishMode) }
 
     val selectedPartition = remember(tid) {
         com.liverec.desktop.upload.BilibiliUploader.PRESET_PARTITIONS.firstOrNull { it.tid == tid }
@@ -4629,6 +4631,9 @@ private fun BilibiliAutoUploadSettingsSection(
         line = line,
         minDurationSeconds = minDurationSeconds,
         uploadCover = current.uploadCover,
+        versionMode = versionMode,
+        dualPublishMode = dualPublishMode,
+        fallbackToCleanOnBurnFailure = current.fallbackToCleanOnBurnFailure,
     ).sanitized()
     val hasPendingChanges = draftConfig != current
 
@@ -4713,6 +4718,82 @@ private fun BilibiliAutoUploadSettingsSection(
                     }
                 },
             )
+        }
+
+        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
+
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(tr("自动投稿版本"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            DesktopDropdown(
+                options = com.liverec.desktop.data.BilibiliUploadVersionMode.entries,
+                selected = versionMode,
+                labelFor = { mode ->
+                    when (mode) {
+                        com.liverec.desktop.data.BilibiliUploadVersionMode.CLEAN_ONLY -> I18nCatalog.tr(language, "仅纯净版")
+                        com.liverec.desktop.data.BilibiliUploadVersionMode.DANMAKU_ONLY -> I18nCatalog.tr(language, "仅弹幕版")
+                        com.liverec.desktop.data.BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST -> I18nCatalog.tr(language, "弹幕版 + 纯净版（P1 弹幕）")
+                        com.liverec.desktop.data.BilibiliUploadVersionMode.DUAL_CLEAN_FIRST -> I18nCatalog.tr(language, "纯净版 + 弹幕版（P1 纯净）")
+                    }
+                },
+                onSelect = { versionMode = it },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (versionMode.needsDanmaku) {
+                Text(
+                    text = if (versionMode.isDual) {
+                        tr("录播完成后将按全局弹幕模式自动压制弹幕版；若整场零弹幕则自动跳过压制仅上传纯净版")
+                    } else {
+                        tr("录播完成后将按全局弹幕模式自动压制弹幕版；若整场零弹幕，开启下方回退开关时仅上传纯净版，关闭则跳过投稿")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = AppleColors.LabelSecondary,
+                )
+            }
+        }
+
+        if (versionMode.isDual) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(tr("双版发布方式"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+                DesktopSegmentedControl(
+                    options = com.liverec.desktop.data.BilibiliDualPublishMode.entries,
+                    selected = dualPublishMode,
+                    labelFor = { mode ->
+                        if (mode == com.liverec.desktop.data.BilibiliDualPublishMode.MULTI_PART) {
+                            I18nCatalog.tr(language, "同稿双 P")
+                        } else {
+                            I18nCatalog.tr(language, "分两稿发布")
+                        }
+                    },
+                    onSelect = { dualPublishMode = it },
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        if (versionMode.needsDanmaku) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(tr("压制失败回退纯净版"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(
+                        tr("开启后，若弹幕硬压制异常失败，自动改为上传纯净版避免漏稿"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = AppleColors.LabelSecondary,
+                    )
+                }
+                DesktopSwitch(
+                    checked = current.fallbackToCleanOnBurnFailure,
+                    onCheckedChange = { enabled ->
+                        MonitorHost.store.updateConfig {
+                            it.copy(bilibiliUpload = it.bilibiliUpload.copy(fallbackToCleanOnBurnFailure = enabled))
+                        }
+                    },
+                )
+            }
         }
 
         HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)

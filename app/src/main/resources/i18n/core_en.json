@@ -454,5 +454,8 @@
   "保活 {0} · 盯 {1}": "Keep {0} · Watch {1}",
   "保活 {0} 路": "Keep {0}",
   "盯 {0} 人": "Watch {0}",
-  "退出界面（后台挂机）": "Close UI (Keep Daemon Running)"
+  "退出界面（后台挂机）": "Close UI (Keep Daemon Running)",
+  "已切换弹幕模式：{0}": "Switched danmaku mode: {0}",
+  "点击切换全局弹幕模式（传统滚动 / 右侧聊天流，与播放器及压制联动）": "Click to switch global danmaku mode (Scrolling / Chat Stream, synced with player and burn-in)",
+  "切换弹幕模式：{0}": "Switch danmaku mode: {0}"
 }

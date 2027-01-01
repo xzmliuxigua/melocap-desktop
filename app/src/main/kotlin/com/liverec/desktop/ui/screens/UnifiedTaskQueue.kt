@@ -154,15 +154,16 @@ internal fun mapExtraUnifiedTasks(
         } else {
             ""
         }
+        val partCount = maxOf(task.files.size, task.expectedPartCount)
         val subText = buildString {
             if (task.totalBytes > 0L) {
                 append(Format.formatBytes(task.uploadedBytes))
                 append(" / ")
                 append(Format.formatBytes(task.totalBytes))
             }
-            if (task.files.size > 1) {
+            if (partCount > 1) {
                 if (isNotEmpty()) append(" · ")
-                append("${task.files.size}P")
+                append("${partCount}P")
             }
             append(speedSuffix)
         }

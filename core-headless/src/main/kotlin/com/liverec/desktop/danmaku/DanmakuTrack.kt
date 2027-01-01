@@ -391,7 +391,7 @@ class DanmakuTrack private constructor(
             return lanes
         }
 
-        private fun canFollow(
+        fun canFollow(
             prevAt: Long,
             prevWidth: Float,
             curAt: Long,

@@ -2,12 +2,15 @@ package com.liverec.desktop.multiview
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.danmaku.DanmakuClients
+import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.LiveDanmakuHub
+import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.MultiViewScaleMode
 import com.liverec.desktop.data.ReplaySurgeSensitivity
 import com.liverec.desktop.data.Streamer
+import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.Platforms
 import com.liverec.desktop.platform.QUALITY_AUTO
@@ -70,6 +73,7 @@ internal class MultiViewTilePlayer(
     private val onFrame: (ManagedSkiaFrame?) -> Unit = {},
     private val onAudioLevel: (Float) -> Unit = {},
     private val onDanmakuChanged: (List<MultiViewLiveDanmaku>) -> Unit = {},
+    private val onLiveDanmakuChanged: (List<MultiViewLiveDanmakuEvent>) -> Unit = {},
     private val onSurgeTriggered: (Float) -> Unit = {},
     private val onStateChanged: (TileRuntimeState) -> Unit,
     private val hwaccelPreference: String? = defaultHwaccel(),
@@ -175,6 +179,8 @@ internal class MultiViewTilePlayer(
     private var lastSurgeActive: Boolean = false
     private var lastReconnectAttempt: Int = 0
     private val danmakuRing = ArrayDeque<MultiViewLiveDanmaku>(MAX_DANMAKU_ITEMS + 1)
+    private val liveDanmakuRing = ArrayDeque<MultiViewLiveDanmakuEvent>(MAX_LIVE_DANMAKU_ITEMS + 1)
+    private val liveDanmakuFilter = DanmakuFilter.LiveStreamFilter()
 
     val isRunning: Boolean
         get() = !disposed.get() && videoJob?.isActive == true
@@ -294,6 +300,8 @@ internal class MultiViewTilePlayer(
                 danmakuEnabled = enabled
                 if (!enabled) {
                     danmakuRing.clear()
+                    liveDanmakuRing.clear()
+                    liveDanmakuFilter.reset()
                 }
                 true
             }
@@ -303,6 +311,7 @@ internal class MultiViewTilePlayer(
             ensureDanmakuSubscribed()
         } else {
             onDanmakuChanged(emptyList())
+            onLiveDanmakuChanged(emptyList())
         }
     }
 
@@ -322,6 +331,7 @@ internal class MultiViewTilePlayer(
         lastEmittedLevel = 0f
         onAudioLevel(0f)
         onDanmakuChanged(emptyList())
+        onLiveDanmakuChanged(emptyList())
         val mpvSession = synchronized(sessionStateLock) {
             currentMpvSession.also { currentMpvSession = null }
         }
@@ -1057,24 +1067,61 @@ internal class MultiViewTilePlayer(
     private fun handleIncomingDanmaku(item: DanmakuItem) {
         if (disposed.get()) return
         var danmakuSnapshot: List<MultiViewLiveDanmaku>? = null
+        var liveEventsSnapshot: List<MultiViewLiveDanmakuEvent>? = null
         var shouldPublishState = false
         var triggeredRatio: Float? = null
 
-        if (danmakuEnabled && (item.kind == DanmakuKind.CHAT || item.kind == DanmakuKind.SUPER_CHAT)) {
-            val text = item.text.trim()
-            if (text.isNotEmpty()) {
-                val entry = MultiViewLiveDanmaku(
-                    id = danmakuIdGen.incrementAndGet(),
-                    user = item.user.trim(),
-                    text = text,
-                    colorRgb = 0xFFFFFF,
-                    isSuperChat = item.kind == DanmakuKind.SUPER_CHAT,
-                )
-                synchronized(stateLock) {
-                    if (danmakuEnabled) {
-                        if (danmakuRing.size >= MAX_DANMAKU_ITEMS) danmakuRing.removeFirst()
-                        danmakuRing.addLast(entry)
-                        danmakuSnapshot = danmakuRing.toList()
+        if (danmakuEnabled) {
+            val nowMs = MultiViewDanmakuClock.nowMillis()
+            val stamped = item.copy(atMillis = nowMs)
+            val filterCfg = MonitorHost.currentConfigOrNull()?.danmakuFilter ?: DanmakuFilterConfig()
+            synchronized(stateLock) {
+                if (danmakuEnabled) {
+                    liveDanmakuFilter.updateConfig(filterCfg)
+                    if (liveDanmakuFilter.accept(stamped)) {
+                        val seqId = danmakuIdGen.incrementAndGet()
+                        liveDanmakuRing.addLast(MultiViewLiveDanmakuEvent(seqId = seqId, item = stamped))
+                        while (liveDanmakuRing.isNotEmpty()) {
+                            val head = liveDanmakuRing.first().item
+                            val keepSc = head.kind == DanmakuKind.SUPER_CHAT &&
+                                nowMs < head.atMillis + head.holdMillis.coerceAtLeast(30_000L)
+                            if (!keepSc && nowMs - head.atMillis > LIVE_DANMAKU_RETENTION_MS) {
+                                liveDanmakuRing.removeFirst()
+                            } else {
+                                break
+                            }
+                        }
+                        if (liveDanmakuRing.size > MAX_LIVE_DANMAKU_ITEMS) {
+                            val iter = liveDanmakuRing.iterator()
+                            while (liveDanmakuRing.size > MAX_LIVE_DANMAKU_ITEMS && iter.hasNext()) {
+                                val candidate = iter.next().item
+                                val keepSc = candidate.kind == DanmakuKind.SUPER_CHAT &&
+                                    nowMs < candidate.atMillis + candidate.holdMillis.coerceAtLeast(30_000L)
+                                if (!keepSc) {
+                                    iter.remove()
+                                }
+                            }
+                            while (liveDanmakuRing.size > MAX_LIVE_DANMAKU_ITEMS) {
+                                liveDanmakuRing.removeFirst()
+                            }
+                        }
+                        liveEventsSnapshot = liveDanmakuRing.toList()
+
+                        if (stamped.kind == DanmakuKind.CHAT || stamped.kind == DanmakuKind.SUPER_CHAT) {
+                            val text = stamped.text.trim()
+                            if (text.isNotEmpty()) {
+                                val entry = MultiViewLiveDanmaku(
+                                    id = seqId,
+                                    user = stamped.user.trim(),
+                                    text = text,
+                                    colorRgb = 0xFFFFFF,
+                                    isSuperChat = stamped.kind == DanmakuKind.SUPER_CHAT,
+                                )
+                                if (danmakuRing.size >= MAX_DANMAKU_ITEMS) danmakuRing.removeFirst()
+                                danmakuRing.addLast(entry)
+                                danmakuSnapshot = danmakuRing.toList()
+                            }
+                        }
                     }
                 }
             }
@@ -1116,6 +1163,9 @@ internal class MultiViewTilePlayer(
             }
         }
 
+        if (liveEventsSnapshot != null && !disposed.get()) {
+            onLiveDanmakuChanged(liveEventsSnapshot!!)
+        }
         if (danmakuSnapshot != null && !disposed.get()) {
             onDanmakuChanged(danmakuSnapshot!!)
         }
@@ -1217,6 +1267,8 @@ internal class MultiViewTilePlayer(
         private const val VU_EMIT_INTERVAL_NANOS = 80_000_000L // ~12.5Hz 平滑电平条，减少无效整窗重绘
         private const val VU_CHANGE_DEADBAND = 0.02f
         private const val MAX_DANMAKU_ITEMS = 4
+        private const val MAX_LIVE_DANMAKU_ITEMS = 180
+        private const val LIVE_DANMAKU_RETENTION_MS = 90_000L
         private const val RADAR_ATTACH_DELAY_MS = 1_500L
         private const val SURGE_WARMUP_MILLIS = 15_000L
         private const val SURGE_COLLECTOR_WARMUP_MILLIS = 10_000L

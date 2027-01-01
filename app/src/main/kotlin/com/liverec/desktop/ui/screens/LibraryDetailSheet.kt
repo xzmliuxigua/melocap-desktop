@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.ViewStream
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -189,15 +190,23 @@ internal fun BurnDanmakuOptionsDialog(
     counts: BurnDanmakuLayerCounts,
     onDismiss: () -> Unit,
     onStart: (DanmakuBurnOptions) -> Unit,
+    initialDisplayMode: com.liverec.desktop.data.DanmakuDisplayMode =
+        com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle?.displayMode
+            ?: com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING,
 ) {
     val strings = LocalAppStrings.current
     val ls = strings.library
+    val language = LocalAppLanguage.current
+    var selectedMode by remember(counts, initialDisplayMode) { mutableStateOf(initialDisplayMode) }
     var includeNormal by remember(counts) { mutableStateOf(counts.normal > 0) }
     var includeGiftBanners by remember(counts) { mutableStateOf(counts.gifts > 0) }
     var includeSuperChat by remember(counts) { mutableStateOf(counts.superChat > 0) }
     val canStart = (includeNormal && counts.normal > 0) ||
         (includeGiftBanners && counts.gifts > 0) ||
         (includeSuperChat && counts.superChat > 0)
+    val isChatStream = selectedMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM
+    val normalLabel = if (isChatStream) I18nCatalog.tr(language, "聊天消息") else ls.burnLayerNormal
+    val giftLabel = if (isChatStream) I18nCatalog.tr(language, "礼物与舰长") else ls.burnLayerGifts
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -209,16 +218,40 @@ internal fun BurnDanmakuOptionsDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = ls.burnDialogSubtitle,
                     color = AppleColors.LabelSecondary,
                     fontSize = 12.5.sp,
                 )
-                BurnDanmakuOptionRow(ls.burnOptionCount(ls.burnLayerNormal, counts.normal), counts.normal > 0, includeNormal) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = tr("弹幕模式"),
+                        color = AppleColors.LabelSecondary,
+                        fontSize = 12.sp,
+                    )
+                    DesktopSegmentedControl(
+                        options = listOf(
+                            com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING,
+                            com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM,
+                        ),
+                        selected = selectedMode,
+                        labelFor = { mode ->
+                            if (mode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM) {
+                                I18nCatalog.tr(language, "右侧聊天流")
+                            } else {
+                                I18nCatalog.tr(language, "传统滚动")
+                            }
+                        },
+                        onSelect = { selectedMode = it },
+                        fillWidth = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                BurnDanmakuOptionRow(ls.burnOptionCount(normalLabel, counts.normal), counts.normal > 0, includeNormal) {
                     includeNormal = it
                 }
-                BurnDanmakuOptionRow(ls.burnOptionCount(ls.burnLayerGifts, counts.gifts), counts.gifts > 0, includeGiftBanners) {
+                BurnDanmakuOptionRow(ls.burnOptionCount(giftLabel, counts.gifts), counts.gifts > 0, includeGiftBanners) {
                     includeGiftBanners = it
                 }
                 BurnDanmakuOptionRow(ls.burnOptionCount(ls.burnLayerSuperChat, counts.superChat), counts.superChat > 0, includeSuperChat) {
@@ -229,7 +262,14 @@ internal fun BurnDanmakuOptionsDialog(
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
-                    onStart(DanmakuBurnOptions(includeNormal, includeGiftBanners, includeSuperChat))
+                    onStart(
+                        DanmakuBurnOptions(
+                            includeNormal = includeNormal,
+                            includeGiftBanners = includeGiftBanners,
+                            includeSuperChat = includeSuperChat,
+                            displayMode = selectedMode,
+                        ),
+                    )
                 },
                 enabled = canStart,
             ) {

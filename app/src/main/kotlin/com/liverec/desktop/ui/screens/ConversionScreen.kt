@@ -620,14 +620,28 @@ private fun ConversionTaskCard(
 
 private fun burnOptionsSummary(task: ConvertTask, language: AppLanguage = AppLanguage.ZH_CN): String? {
     if (task.mode != com.liverec.desktop.postprocess.ConvertMode.BURN_DANMAKU) return null
+    val effectiveMode = task.burnOptions.displayMode
+        ?: task.styleSnapshot?.displayMode
+        ?: com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING
+    val isChatStream = effectiveMode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM
+    val modeLabel = if (isChatStream) {
+        I18nCatalog.tr(language, "右侧聊天流")
+    } else {
+        I18nCatalog.tr(language, "传统滚动")
+    }
     val layers = buildList {
-        if (task.burnOptions.includeNormal) add(I18nCatalog.tr(language, "滚动"))
-        if (task.burnOptions.includeGiftBanners) add(I18nCatalog.tr(language, "礼物横幅"))
+        if (task.burnOptions.includeNormal) {
+            add(I18nCatalog.tr(language, if (isChatStream) "聊天消息" else "滚动"))
+        }
+        if (task.burnOptions.includeGiftBanners) {
+            add(I18nCatalog.tr(language, if (isChatStream) "礼物与舰长" else "礼物横幅"))
+        }
         if (task.burnOptions.includeSuperChat) add("SC")
     }
     return I18nCatalog.format(
         language,
-        "图层：{0}",
+        "模式：{0} · 图层：{1}",
+        modeLabel,
         layers.ifEmpty { listOf(I18nCatalog.tr(language, "无")) }.joinToString(" + "),
     )
 }

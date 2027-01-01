@@ -1,5 +1,6 @@
 package com.liverec.desktop.multiview
 
+import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewQualityPreset
 import com.liverec.desktop.data.MultiViewScaleMode
@@ -38,6 +39,22 @@ data class MultiViewLiveDanmaku(
     val colorRgb: Int,
     val isSuperChat: Boolean = false,
 )
+
+data class MultiViewLiveDanmakuEvent(
+    val seqId: Long,
+    val item: DanmakuItem,
+)
+
+/** 监控室实时弹幕专用单调时钟（毫秒），避免重连或房间开播时间戳跳变影响滚动与聊天流窗口。 */
+object MultiViewDanmakuClock {
+    private val epochNanos: Long = System.nanoTime()
+
+    @Volatile
+    internal var nowMillisProviderForTest: (() -> Long)? = null
+
+    fun nowMillis(): Long =
+        nowMillisProviderForTest?.invoke() ?: ((System.nanoTime() - epochNanos) / 1_000_000L)
+}
 
 data class MultiViewTileSnapshot(
     val slotIndex: Int,

@@ -454,5 +454,8 @@
   "保活 {0} · 盯 {1}": "Actifs {0} · Surv. {1}",
   "保活 {0} 路": "Actifs {0}",
   "盯 {0} 人": "Surveillés {0}",
-  "退出界面（后台挂机）": "Fermer l'interface (laisser en arrière-plan)"
+  "退出界面（后台挂机）": "Fermer l'interface (laisser en arrière-plan)",
+  "已切换弹幕模式：{0}": "Mode danmaku changé : {0}",
+  "点击切换全局弹幕模式（传统滚动 / 右侧聊天流，与播放器及压制联动）": "Cliquer pour changer le mode danmaku global (Défilement / Flux de chat, synchronisé avec le lecteur et l'incrustation)",
+  "切换弹幕模式：{0}": "Changer le mode danmaku : {0}"
 }

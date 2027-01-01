@@ -75,6 +75,7 @@ object MultiViewController {
     private val slotFrameStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<ManagedSkiaFrame?>(null) }
     private val slotAudioLevelStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableFloatStateOf(0f) }
     private val slotDanmakuStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<List<MultiViewLiveDanmaku>>(emptyList()) }
+    private val slotDanmakuEventStates = Array(MultiViewPrefs.MAX_SLOTS) { mutableStateOf<List<MultiViewLiveDanmakuEvent>>(emptyList()) }
     // 推转拉统一 VSync 采样信箱：4~9 路后台线程只写无锁槽位与脏位掩码，由 UI 单一 VSync 泵合并批刷，避免 150~328Hz 整窗重绘风暴
     private val stagedFrames = Array(MultiViewPrefs.MAX_SLOTS) { AtomicReference<ManagedSkiaFrame?>(null) }
     private val stagedAudioLevelBits = Array(MultiViewPrefs.MAX_SLOTS) { AtomicInteger(0) }
@@ -147,6 +148,9 @@ object MultiViewController {
     fun danmakuStateFor(slotIndex: Int): State<List<MultiViewLiveDanmaku>> =
         slotDanmakuStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
 
+    fun danmakuEventsStateFor(slotIndex: Int): State<List<MultiViewLiveDanmakuEvent>> =
+        slotDanmakuEventStates[slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)]
+
     internal fun hasPendingMediaUpdates(): Boolean = slotDirtyMask.get() != 0
 
     internal suspend fun awaitFrameSignal() {
@@ -210,12 +214,33 @@ object MultiViewController {
         danmaku: List<MultiViewLiveDanmaku> = emptyList(),
     ) {
         val idx = slotIndex.coerceIn(0, MultiViewPrefs.MAX_SLOTS - 1)
+        val nowMs = MultiViewDanmakuClock.nowMillis()
+        val liveEvents = danmaku.mapIndexed { i, entry ->
+            val offsetMs = (danmaku.size - 1 - i) * 900L
+            MultiViewLiveDanmakuEvent(
+                seqId = entry.id,
+                item = com.liverec.desktop.danmaku.DanmakuItem(
+                    atMillis = nowMs - offsetMs,
+                    text = entry.text,
+                    user = entry.user,
+                    uid = 0L,
+                    kind = if (entry.isSuperChat) {
+                        com.liverec.desktop.danmaku.DanmakuKind.SUPER_CHAT
+                    } else {
+                        com.liverec.desktop.danmaku.DanmakuKind.CHAT
+                    },
+                    price = if (entry.isSuperChat) 30 else 0,
+                    holdMillis = if (entry.isSuperChat) 60_000L else 0L,
+                ),
+            )
+        }
         synchronized(slotCallbackLocks[idx]) {
             stagedFrames[idx].set(frame)
             stagedAudioLevelBits[idx].set(audioLevel.toBits())
             slotFrameStates[idx].value = frame
             slotAudioLevelStates[idx].floatValue = audioLevel
             slotDanmakuStates[idx].value = danmaku
+            slotDanmakuEventStates[idx].value = liveEvents
         }
         synchronized(lock) {
             val cur = _state.value
@@ -1450,12 +1475,14 @@ object MultiViewController {
                 val snapFrames = HashMap<Int, ManagedSkiaFrame?>()
                 val snapAudioBits = HashMap<Int, Int>()
                 val snapDanmaku = HashMap<Int, List<MultiViewLiveDanmaku>>()
+                val snapDanmakuEvents = HashMap<Int, List<MultiViewLiveDanmakuEvent>>()
                 for (reuse in plannedReuse.values) {
                     val f = reuse.fromSlot
                     if (f !in snapFrames) {
                         snapFrames[f] = stagedFrames[f].get() ?: slotFrameStates[f].value
                         snapAudioBits[f] = stagedAudioLevelBits[f].get()
                         snapDanmaku[f] = slotDanmakuStates[f].value
+                        snapDanmakuEvents[f] = slotDanmakuEventStates[f].value
                     }
                 }
 
@@ -1468,6 +1495,7 @@ object MultiViewController {
                         slotFrameStates[idx].value = null
                         slotAudioLevelStates[idx].floatValue = 0f
                         slotDanmakuStates[idx].value = emptyList()
+                        slotDanmakuEventStates[idx].value = emptyList()
                     }
                 }
 
@@ -1478,6 +1506,7 @@ object MultiViewController {
                         val migratedFrame = snapFrames[reuse.fromSlot]
                         val migratedBits = snapAudioBits[reuse.fromSlot] ?: 0
                         val migratedDm = snapDanmaku[reuse.fromSlot].orEmpty()
+                        val migratedEvents = snapDanmakuEvents[reuse.fromSlot].orEmpty()
                         slotActivePlayerRefs[slotIdx].set(p)
                         stagedFrames[slotIdx].set(migratedFrame)
                         stagedAudioLevelBits[slotIdx].set(migratedBits)
@@ -1485,6 +1514,7 @@ object MultiViewController {
                         slotFrameStates[slotIdx].value = migratedFrame
                         slotAudioLevelStates[slotIdx].floatValue = Float.fromBits(migratedBits)
                         slotDanmakuStates[slotIdx].value = migratedDm
+                        slotDanmakuEventStates[slotIdx].value = migratedEvents
                     } else {
                         slotActivePlayerRefs[slotIdx].set(p)
                     }
@@ -1587,6 +1617,14 @@ object MultiViewController {
                         }
                     }
                 },
+                onLiveDanmakuChanged = { list ->
+                    val idx = playerRef.slotIndex
+                    synchronized(slotCallbackLocks[idx]) {
+                        if (slotActivePlayerRefs[idx].get() === playerRef) {
+                            slotDanmakuEventStates[idx].value = list
+                        }
+                    }
+                },
                 onSurgeTriggered = { _ ->
                     handleSlotSurge(playerRef.slotIndex, playerRef)
                 },
@@ -1680,6 +1718,7 @@ object MultiViewController {
             slotFrameStates[slotIndex].value = null
             slotAudioLevelStates[slotIndex].floatValue = 0f
             slotDanmakuStates[slotIndex].value = emptyList()
+            slotDanmakuEventStates[slotIndex].value = emptyList()
         }
         removed?.player?.stopAsync()
         runtimeBySlot.remove(slotIndex)
@@ -1825,6 +1864,7 @@ object MultiViewController {
                 slotFrameStates[i].value = null
                 slotAudioLevelStates[i].floatValue = 0f
                 slotDanmakuStates[i].value = emptyList()
+                slotDanmakuEventStates[i].value = emptyList()
             }
             runtimeBySlot.clear()
             multiListenSlots.clear()

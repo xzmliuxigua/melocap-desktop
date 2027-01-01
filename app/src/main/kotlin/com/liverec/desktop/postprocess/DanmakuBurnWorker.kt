@@ -30,11 +30,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
-/** 一次整场硬压制的图层快照。 */
+/** 一次整场硬压制的图层与显示模式快照。 */
 data class DanmakuBurnOptions(
     val includeNormal: Boolean = true,
     val includeGiftBanners: Boolean = true,
     val includeSuperChat: Boolean = true,
+    val displayMode: DanmakuDisplayMode? = null,
 ) {
     val hasAnyLayer: Boolean get() = includeNormal || includeGiftBanners || includeSuperChat
 }
@@ -102,6 +103,43 @@ object DanmakuBurnWorker {
         addAll(listOf("-pix_fmt", "yuv420p", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", outputPath))
     }
 
+    /**
+     * 快速检测场次是否存在可按给定选项与过滤规则硬压制的弹幕数据（用于在入队压制前跳过零弹幕场次）。
+     */
+    fun hasBurnableDanmaku(
+        sessionDir: File,
+        options: DanmakuBurnOptions = DanmakuBurnOptions(),
+        style: DanmakuStyleConfig? = null,
+        filter: DanmakuFilterConfig? = null,
+    ): Boolean {
+        if (!options.hasAnyLayer) return false
+        val storedConfig = runCatching { MonitorHost.store.config.value }.getOrNull()
+        val baseStyle = (style ?: storedConfig?.danmakuStyle ?: DanmakuStyleConfig()).sanitized()
+        val effectiveStyle = (options.displayMode?.let { baseStyle.copy(displayMode = it) } ?: baseStyle).sanitized()
+        val effectiveFilter = (filter ?: storedConfig?.danmakuFilter ?: DanmakuFilterConfig()).sanitized()
+        val hasStructuredDanmaku = DanmakuStore.fileOf(sessionDir).isFile
+        val loaded = DanmakuStore.read(sessionDir)
+        val externalAssFile = RecordingStorage.danmakuAssIn(sessionDir)
+        val useLegacyAss = effectiveStyle.displayMode == DanmakuDisplayMode.SCROLLING &&
+            !hasStructuredDanmaku && externalAssFile.isFile && externalAssFile.length() > 0L &&
+            options.includeNormal && options.includeSuperChat && options.includeGiftBanners &&
+            effectiveStyle.showNormal && effectiveStyle.showSuperChat && filter == null &&
+            effectiveFilter == DanmakuFilterConfig().sanitized()
+        if (useLegacyAss) return true
+        if (loaded.isEmpty()) return false
+        val sessionPlatform = SessionMetaStore.read(sessionDir)?.platform
+        val spec = DanmakuOverlaySpec(
+            items = loaded,
+            includeNormal = options.includeNormal,
+            includeSuperChat = options.includeSuperChat,
+            style = effectiveStyle,
+            filter = effectiveFilter,
+            includeGiftBanners = options.includeGiftBanners,
+            sessionPlatform = sessionPlatform,
+        )
+        return spec.hasSelectedDanmaku()
+    }
+
     /** 保留三层开关版本的尾随进度 lambda 调用方式。 */
     suspend fun burnDanmaku(
         sessionDir: File,
@@ -136,15 +174,17 @@ object DanmakuBurnWorker {
         }
 
         val storedConfig = runCatching { MonitorHost.store.config.value }.getOrNull()
-        val effectiveStyle = (style ?: storedConfig?.danmakuStyle ?: DanmakuStyleConfig()).sanitized()
+        val baseStyle = (style ?: storedConfig?.danmakuStyle ?: DanmakuStyleConfig()).sanitized()
+        val effectiveStyle = (options.displayMode?.let { baseStyle.copy(displayMode = it) } ?: baseStyle).sanitized()
         // 新过滤配置已经兼容旧版去重开关，不再另行 collapse，避免重复折叠和密度限流。
         val effectiveFilter = (filter ?: storedConfig?.danmakuFilter ?: DanmakuFilterConfig()).sanitized()
         val sessionPlatform = SessionMetaStore.read(sessionDir)?.platform
         val hasStructuredDanmaku = DanmakuStore.fileOf(sessionDir).isFile
         val loaded = DanmakuStore.read(sessionDir)
         val externalAssFile = RecordingStorage.danmakuAssIn(sessionDir)
-        // 保留 master 对仅剩外挂 ASS 的旧资料的兼容，但分层筛选或显式过滤不能沿用无法重新筛选的旧 ASS。
-        val useLegacyAss = !hasStructuredDanmaku && externalAssFile.isFile && externalAssFile.length() > 0L &&
+        // 保留 master 对仅剩外挂 ASS 的旧资料的兼容，但分层筛选、聊天流模式或显式过滤不能沿用旧 ASS。
+        val useLegacyAss = effectiveStyle.displayMode == DanmakuDisplayMode.SCROLLING &&
+            !hasStructuredDanmaku && externalAssFile.isFile && externalAssFile.length() > 0L &&
             options.includeNormal && options.includeSuperChat && options.includeGiftBanners &&
             effectiveStyle.showNormal && effectiveStyle.showSuperChat && filter == null &&
             effectiveFilter == DanmakuFilterConfig().sanitized()

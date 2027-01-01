@@ -91,15 +91,35 @@ object DanmakuFilter {
         ).sanitized()
 
     /**
-     * 对弹幕列表执行完整过滤、可选去重折叠与可选密度限流。
+     * 预编译的静态过滤规则（类型、用户、关键词、安全正则、表情/符号与字数长度）。
      */
-    fun apply(
-        items: List<DanmakuItem>,
-        config: DanmakuFilterConfig,
-    ): List<DanmakuItem> {
-        if (items.isEmpty()) return emptyList()
-        val clean = config.sanitized()
+    class CompiledFilter internal constructor(
+        val config: DanmakuFilterConfig,
+        private val blockedUserNamesLower: Set<String>,
+        private val blockedUids: Set<Long>,
+        private val blockedKeywords: List<String>,
+        private val compiledRegexes: List<Regex>,
+    ) {
+        fun acceptsStatic(item: DanmakuItem): Boolean {
+            if (!isKindAllowed(item.kind, config)) return false
+            if (isUserBlocked(item, blockedUserNamesLower, blockedUids)) return false
+            if (isKeywordBlocked(item.text, blockedKeywords)) return false
+            if (isRegexBlocked(item.text, compiledRegexes)) return false
+            if (config.filterEmoteOnly && isEmoteOnly(item)) return false
+            if (config.filterSymbolOnly && isSymbolOnly(item)) return false
+            if (config.minTextLength > 0 || config.maxTextLength > 0) {
+                val trimmed = item.text.trim()
+                val len = trimmed.codePointCount(0, trimmed.length)
+                if (config.minTextLength > 0 && len < config.minTextLength) return false
+                if (config.maxTextLength > 0 && len > config.maxTextLength) return false
+            }
+            return true
+        }
+    }
 
+    /** 将配置预编译为可复用的 [CompiledFilter]，避免实时流逐条重复解析规则与编译正则。 */
+    fun compile(config: DanmakuFilterConfig): CompiledFilter {
+        val clean = config.sanitized()
         val blockedUserNamesLower = HashSet<String>(clean.blockedUsers.size)
         val blockedUids = HashSet<Long>()
         for (rawUser in clean.blockedUsers) {
@@ -108,25 +128,105 @@ object DanmakuFilter {
             val uidCandidate = if (lower.startsWith("uid:")) rawUser.substring(4).trim() else rawUser
             uidCandidate.toLongOrNull()?.takeIf { it > 0L }?.let { blockedUids += it }
         }
+        return CompiledFilter(
+            config = clean,
+            blockedUserNamesLower = blockedUserNamesLower,
+            blockedUids = blockedUids,
+            blockedKeywords = clean.blockedKeywords,
+            compiledRegexes = clean.blockedRegexes.mapNotNull(::compileSafeRegex),
+        )
+    }
 
-        val blockedKeywords = clean.blockedKeywords
-        val compiledRegexes = clean.blockedRegexes.mapNotNull(::compileSafeRegex)
+    /**
+     * 面向实时弹幕流的有状态增量过滤器：
+     * - 仅在配置变更时重新编译规则；
+     * - 支持重复弹幕滑动窗口抑制（SC/礼物/舰长豁免）；
+     * - 支持 1 秒滑动窗口密度限流（SC 豁免）。
+     */
+    class LiveStreamFilter(initialConfig: DanmakuFilterConfig = DanmakuFilterConfig()) {
+        private var compiled: CompiledFilter = compile(initialConfig)
+        private val recentChatByKey = LinkedHashMap<Pair<String, String>, Long>()
+        private val rateWindow = ArrayDeque<Long>()
 
+        fun updateConfig(config: DanmakuFilterConfig) {
+            val clean = config.sanitized()
+            if (clean != compiled.config) {
+                compiled = compile(clean)
+            }
+        }
+
+        fun reset() {
+            recentChatByKey.clear()
+            rateWindow.clear()
+        }
+
+        fun accept(item: DanmakuItem): Boolean {
+            val current = compiled
+            if (!current.acceptsStatic(item)) return false
+
+            val now = item.atMillis
+            val cfg = current.config
+
+            val dupKey = if (cfg.collapseDuplicates && item.kind == DanmakuKind.CHAT) {
+                val windowMs = cfg.duplicateWindowMillis
+                val iter = recentChatByKey.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    if (now - entry.value > windowMs) iter.remove() else break
+                }
+                val normalizedText = item.text.trim().lowercase(Locale.ROOT)
+                val emoteSig = if (item.emotes.isEmpty()) {
+                    ""
+                } else {
+                    item.emotes.entries
+                        .sortedBy { it.key }
+                        .joinToString("\u0000") { "${it.key}=${it.value.url}" }
+                }
+                val key = normalizedText to emoteSig
+                val prevAt = recentChatByKey[key]
+                if (prevAt != null && now - prevAt <= windowMs) {
+                    return false
+                }
+                key
+            } else {
+                null
+            }
+
+            if (cfg.maxPerSecond > 0 && item.kind != DanmakuKind.SUPER_CHAT) {
+                while (rateWindow.isNotEmpty() && now - rateWindow.first() >= 1_000L) {
+                    rateWindow.removeFirst()
+                }
+                if (rateWindow.size >= cfg.maxPerSecond) {
+                    return false
+                }
+                rateWindow.addLast(now)
+            }
+
+            if (dupKey != null) {
+                // 先删后插以维持时间戳单调递增顺序，确保过期清理遇到首个未过期项即可 break
+                recentChatByKey.remove(dupKey)
+                recentChatByKey[dupKey] = now
+            }
+
+            return true
+        }
+    }
+
+    /**
+     * 对弹幕列表执行完整过滤、可选去重折叠与可选密度限流。
+     */
+    fun apply(
+        items: List<DanmakuItem>,
+        config: DanmakuFilterConfig,
+    ): List<DanmakuItem> {
+        if (items.isEmpty()) return emptyList()
+        val compiled = compile(config)
+        val clean = compiled.config
         val stage1 = ArrayList<DanmakuItem>(items.size)
         for (item in items) {
-            if (!isKindAllowed(item.kind, clean)) continue
-            if (isUserBlocked(item, blockedUserNamesLower, blockedUids)) continue
-            if (isKeywordBlocked(item.text, blockedKeywords)) continue
-            if (isRegexBlocked(item.text, compiledRegexes)) continue
-            if (clean.filterEmoteOnly && isEmoteOnly(item)) continue
-            if (clean.filterSymbolOnly && isSymbolOnly(item)) continue
-            if (clean.minTextLength > 0 || clean.maxTextLength > 0) {
-                val trimmed = item.text.trim()
-                val len = trimmed.codePointCount(0, trimmed.length)
-                if (clean.minTextLength > 0 && len < clean.minTextLength) continue
-                if (clean.maxTextLength > 0 && len > clean.maxTextLength) continue
+            if (compiled.acceptsStatic(item)) {
+                stage1 += item
             }
-            stage1 += item
         }
 
         if (stage1.isEmpty()) return emptyList()

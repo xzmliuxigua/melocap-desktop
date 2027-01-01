@@ -1,14 +1,20 @@
 package com.liverec.desktop.upload
 
+import com.liverec.desktop.data.BilibiliDualPublishMode
 import com.liverec.desktop.data.BilibiliUploadConfig
+import com.liverec.desktop.data.BilibiliUploadVersionMode
 import com.liverec.desktop.data.ConfigCodec
 import com.liverec.desktop.data.ConfigTransfer
+import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.INHERIT_SWITCH
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.export.MediaPathLeases
 import com.liverec.desktop.platform.PlatformId
 import com.liverec.desktop.platform.bilibili.bilibiliCookieFromSetCookie
+import com.liverec.desktop.postprocess.ConvertMode
+import com.liverec.desktop.postprocess.ConvertPhase
+import com.liverec.desktop.postprocess.ConvertTask
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.screens.ConversionUiState
 import com.liverec.desktop.ui.screens.UnifiedTaskKind
@@ -17,6 +23,7 @@ import com.liverec.desktop.ui.screens.mapExtraUnifiedTasks
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -380,6 +387,9 @@ class BilibiliUploadTest {
             descTemplate = "回放说明",
             line = "qn",
             uploadCover = false,
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.SEPARATE_ARCHIVES,
+            fallbackToCleanOnBurnFailure = false,
         )
         val cfg = MonitorConfig(bilibiliUpload = customUpload)
         val streamer = Streamer(
@@ -409,6 +419,9 @@ class BilibiliUploadTest {
         assertFalse(applied.bilibiliUpload.autoUploadEnabled)
         assertEquals(21, applied.bilibiliUpload.tid)
         assertEquals("qn", applied.bilibiliUpload.line)
+        assertEquals(BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST, applied.bilibiliUpload.versionMode)
+        assertEquals(BilibiliDualPublishMode.SEPARATE_ARCHIVES, applied.bilibiliUpload.dualPublishMode)
+        assertFalse(applied.bilibiliUpload.fallbackToCleanOnBurnFailure)
 
         // Merging a manually crafted imported streamer with autoUploadBilibili=1 still resets to INHERIT_SWITCH
         val merged = ConfigTransfer.merge(emptyList(), listOf(streamer))
@@ -469,5 +482,436 @@ class BilibiliUploadTest {
 
         release.countDown()
         BilibiliUploadController.cancel(id1)
+    }
+
+    @Test
+    fun `uploadAndSubmit applies custom partTitles to add v3 videos payload`() = runTest {
+        val dmFile = File(tempDir, "session.danmaku.mp4").apply { writeBytes(ByteArray(2048) { 1 }) }
+        val cleanFile = File(tempDir, "session.mp4").apply { writeBytes(ByteArray(2048) { 2 }) }
+        var capturedSubmitJson: JSONObject? = null
+        var seq = 0
+        val client = mockClient { req, bytes ->
+            val path = req.url.encodedPath
+            when {
+                path.endsWith("/preupload") -> jsonResponse(
+                    req,
+                    JSONObject()
+                        .put("OK", 1)
+                        .put("endpoint", "https://upos.example.com")
+                        .put("upos_uri", "upos://bucket/video_${++seq}.mp4")
+                        .put("auth", "tok")
+                        .put("biz_id", seq.toLong())
+                        .put("chunk_size", 262_144),
+                )
+                req.url.host == "upos.example.com" && req.url.queryParameter("uploads") != null ->
+                    jsonResponse(req, JSONObject().put("OK", 1).put("upload_id", "u_$seq"))
+                req.url.host == "upos.example.com" ->
+                    jsonResponse(req, JSONObject().put("OK", 1))
+                path.endsWith("/x/vu/web/add/v3") -> {
+                    capturedSubmitJson = JSONObject(String(bytes, Charsets.UTF_8))
+                    jsonResponse(
+                        req,
+                        JSONObject().put("code", 0).put("data", JSONObject().put("bvid", "BV1Dual2P").put("aid", 77L)),
+                    )
+                }
+                else -> error("Unexpected ${req.url}")
+            }
+        }
+        val uploader = BilibiliUploader(client = client, chunkRetryBaseDelayMillis = 1L)
+        uploader.uploadAndSubmit(
+            files = listOf(dmFile, cleanFile),
+            metadata = BilibiliUploadMetadata(
+                title = "双版回放",
+                partTitles = listOf("弹幕版", "纯净版"),
+            ),
+            rawCookie = "SESSDATA=s; bili_jct=c; DedeUserID=1",
+        )
+        val videos = capturedSubmitJson!!.getJSONArray("videos")
+        assertEquals(2, videos.length())
+        assertEquals("弹幕版", videos.getJSONObject(0).getString("title"))
+        assertEquals("纯净版", videos.getJSONObject(1).getString("title"))
+    }
+
+    @Test
+    fun `buildSessionUploadArchives covers all version and publish modes with suffix truncation`() {
+        val clean1 = File(tempDir, "seg_0001.mp4").apply { writeBytes(ByteArray(128) { 1 }) }
+        val clean2 = File(tempDir, "seg_0002.mp4").apply { writeBytes(ByteArray(128) { 2 }) }
+        val dm = File(tempDir, "session.danmaku.mp4").apply { writeBytes(ByteArray(128) { 3 }) }
+        val baseMeta = BilibiliUploadMetadata(title = "超长标题".repeat(25))
+
+        // Suffix truncation stays <= 80 chars and is idempotent
+        val dmTitle = BilibiliUploadController.appendArchiveVersionSuffix(baseMeta.title, "弹幕版")
+        assertTrue(dmTitle.length <= 80)
+        assertTrue(dmTitle.endsWith("【弹幕版】"))
+        assertEquals(dmTitle, BilibiliUploadController.appendArchiveVersionSuffix(dmTitle, "弹幕版"))
+
+        // CLEAN_ONLY multi-segment
+        val cleanOnly = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1, clean2), dm, BilibiliUploadVersionMode.CLEAN_ONLY, BilibiliDualPublishMode.MULTI_PART, baseMeta,
+        )
+        assertEquals(1, cleanOnly.size)
+        assertEquals(listOf("纯净版 Part 1", "纯净版 Part 2"), cleanOnly[0].metadata.partTitles)
+
+        // DANMAKU_ONLY
+        val dmOnly = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1), dm, BilibiliUploadVersionMode.DANMAKU_ONLY, BilibiliDualPublishMode.MULTI_PART, baseMeta,
+        )
+        assertEquals(listOf(dm), dmOnly.single().files)
+
+        // DUAL_DANMAKU_FIRST + MULTI_PART
+        val mpDmFirst = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1, clean2), dm, BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST, BilibiliDualPublishMode.MULTI_PART, baseMeta,
+        )
+        assertEquals(listOf(dm, clean1, clean2), mpDmFirst.single().files)
+        assertEquals(listOf("弹幕版", "纯净版 Part 1", "纯净版 Part 2"), mpDmFirst.single().metadata.partTitles)
+
+        // DUAL_CLEAN_FIRST + MULTI_PART (single clean file)
+        val mpCleanFirst = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1), dm, BilibiliUploadVersionMode.DUAL_CLEAN_FIRST, BilibiliDualPublishMode.MULTI_PART, baseMeta,
+        )
+        assertEquals(listOf(clean1, dm), mpCleanFirst.single().files)
+        assertEquals(listOf("纯净版", "弹幕版"), mpCleanFirst.single().metadata.partTitles)
+
+        // SEPARATE_ARCHIVES order
+        val sepDmFirst = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1), dm, BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST, BilibiliDualPublishMode.SEPARATE_ARCHIVES, baseMeta,
+        )
+        assertEquals(2, sepDmFirst.size)
+        assertTrue(sepDmFirst[0].metadata.title.endsWith("【弹幕版】"))
+        assertTrue(sepDmFirst[1].metadata.title.endsWith("【纯净版】"))
+
+        val sepCleanFirst = BilibiliUploadController.buildSessionUploadArchives(
+            listOf(clean1), dm, BilibiliUploadVersionMode.DUAL_CLEAN_FIRST, BilibiliDualPublishMode.SEPARATE_ARCHIVES, baseMeta,
+        )
+        assertEquals(2, sepCleanFirst.size)
+        assertTrue(sepCleanFirst[0].metadata.title.endsWith("【纯净版】"))
+        assertTrue(sepCleanFirst[1].metadata.title.endsWith("【弹幕版】"))
+    }
+
+    private fun stubUploadClient(submittedTitles: MutableList<String>, submittedPartTitles: MutableList<List<String>>): OkHttpClient {
+        var seq = 0
+        return mockClient { req, bytes ->
+            val path = req.url.encodedPath
+            when {
+                path.endsWith("/preupload") -> jsonResponse(
+                    req,
+                    JSONObject()
+                        .put("OK", 1)
+                        .put("endpoint", "https://upos.example.com")
+                        .put("upos_uri", "upos://bucket/v_${++seq}.mp4")
+                        .put("auth", "tok")
+                        .put("biz_id", seq.toLong())
+                        .put("chunk_size", 262_144),
+                )
+                req.url.host == "upos.example.com" && req.url.queryParameter("uploads") != null ->
+                    jsonResponse(req, JSONObject().put("OK", 1).put("upload_id", "u_$seq"))
+                req.url.host == "upos.example.com" ->
+                    jsonResponse(req, JSONObject().put("OK", 1))
+                path.endsWith("/x/vu/web/add/v3") -> {
+                    val json = JSONObject(String(bytes, Charsets.UTF_8))
+                    synchronized(submittedTitles) {
+                        submittedTitles += json.getString("title")
+                        val arr = json.getJSONArray("videos")
+                        submittedPartTitles += (0 until arr.length()).map { arr.getJSONObject(it).getString("title") }
+                    }
+                    jsonResponse(
+                        req,
+                        JSONObject().put("code", 0).put("data", JSONObject().put("bvid", "BV1Auto$seq").put("aid", seq.toLong())),
+                    )
+                }
+                else -> error("Unexpected ${req.url}")
+            }
+        }
+    }
+
+    @Test
+    fun `enqueueSessionUpload auto-burns and uploads dual 2P archive`() = runBlocking {
+        val dir = File(tempDir, "s_dual_2p").apply { mkdirs() }
+        File(dir, "session.mp4").writeBytes(ByteArray(1024) { 1 })
+        val titles = mutableListOf<String>()
+        val parts = mutableListOf<List<String>>()
+        val client = stubUploadClient(titles, parts)
+
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = client, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        val burnCalls = AtomicInteger(0)
+        BilibiliUploadController.burnLauncher = { _, _, opts, _, _ ->
+            burnCalls.incrementAndGet()
+            assertEquals(DanmakuDisplayMode.CHAT_STREAM, opts.displayMode)
+            "burn-job-1"
+        }
+        BilibiliUploadController.burnAwaiter = {
+            val dm = File(dir, "session.danmaku.mp4").apply { writeBytes(ByteArray(1024) { 9 }) }
+            ConvertTask("burn-job-1", dir, ConvertMode.BURN_DANMAKU, "test", phase = ConvertPhase.COMPLETED, outputFile = dm)
+        }
+
+        val ids = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dir,
+            baseMetadata = BilibiliUploadMetadata(title = "整场录播"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+            burnDisplayMode = DanmakuDisplayMode.CHAT_STREAM,
+        )
+        assertEquals(1, ids.size)
+        assertEquals(1, burnCalls.get())
+
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == ids[0] }?.phase == UploadPhase.COMPLETED) return@repeat
+            delay(20)
+        }
+        assertEquals(UploadPhase.COMPLETED, BilibiliUploadController.tasks.value.single().phase)
+        assertEquals(listOf("整场录播"), titles)
+        assertEquals(listOf(listOf("弹幕版", "纯净版")), parts)
+    }
+
+    @Test
+    fun `enqueueSessionUpload supports separate archives, zero-danmaku skip, and burn failure fallback`() = runBlocking {
+        // 1. SEPARATE_ARCHIVES
+        val dirSep = File(tempDir, "s_sep").apply { mkdirs() }
+        File(dirSep, "session.mp4").writeBytes(ByteArray(512) { 1 })
+        val sepTitles = mutableListOf<String>()
+        val sepParts = mutableListOf<List<String>>()
+        val clientSep = stubUploadClient(sepTitles, sepParts)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = clientSep, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> "burn-sep" }
+        BilibiliUploadController.burnAwaiter = {
+            val dm = File(dirSep, "session.danmaku.mp4").apply { writeBytes(ByteArray(512) { 2 }) }
+            ConvertTask("burn-sep", dirSep, ConvertMode.BURN_DANMAKU, "sep", phase = ConvertPhase.COMPLETED, outputFile = dm)
+        }
+        val sepIds = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dirSep,
+            baseMetadata = BilibiliUploadMetadata(title = "双稿测试"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.SEPARATE_ARCHIVES,
+        )
+        assertEquals(2, sepIds.size)
+        repeat(100) {
+            if (sepIds.all { id -> BilibiliUploadController.tasks.value.firstOrNull { it.id == id }?.phase == UploadPhase.COMPLETED }) {
+                return@repeat
+            }
+            delay(20)
+        }
+        assertEquals(listOf("双稿测试【弹幕版】", "双稿测试【纯净版】"), sepTitles)
+
+        // 2. Zero danmaku skips burn and uploads clean only
+        BilibiliUploadController.resetForTest()
+        val dirEmpty = File(tempDir, "s_empty_dm").apply { mkdirs() }
+        File(dirEmpty, "session.mp4").writeBytes(ByteArray(512) { 1 })
+        val emptyTitles = mutableListOf<String>()
+        val emptyParts = mutableListOf<List<String>>()
+        val clientEmpty = stubUploadClient(emptyTitles, emptyParts)
+        val burnCallsEmpty = AtomicInteger(0)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = clientEmpty, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> false }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> burnCallsEmpty.incrementAndGet(); "never" }
+        val emptyIds = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dirEmpty,
+            baseMetadata = BilibiliUploadMetadata(title = "零弹幕场次"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+        )
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == emptyIds[0] }?.phase == UploadPhase.COMPLETED) return@repeat
+            delay(20)
+        }
+        assertEquals(0, burnCallsEmpty.get())
+        assertEquals(listOf("零弹幕场次"), emptyTitles)
+        assertEquals(listOf(listOf("零弹幕场次")), emptyParts)
+
+        // 3. Burn failure with fallbackToCleanOnBurnFailure = true vs false
+        BilibiliUploadController.resetForTest()
+        val dirFail = File(tempDir, "s_fail_dm").apply { mkdirs() }
+        File(dirFail, "session.mp4").writeBytes(ByteArray(512) { 1 })
+        val failTitles = mutableListOf<String>()
+        val failParts = mutableListOf<List<String>>()
+        val clientFail = stubUploadClient(failTitles, failParts)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = clientFail, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> "burn-fail" }
+        BilibiliUploadController.burnAwaiter = {
+            ConvertTask("burn-fail", dirFail, ConvertMode.BURN_DANMAKU, "fail", phase = ConvertPhase.FAILED)
+        }
+        val fallbackIds = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dirFail,
+            baseMetadata = BilibiliUploadMetadata(title = "回退测试"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+            fallbackToCleanOnBurnFailure = true,
+        )
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == fallbackIds[0] }?.phase == UploadPhase.COMPLETED) return@repeat
+            delay(20)
+        }
+        assertEquals(listOf("回退测试"), failTitles)
+
+        val noFallbackIds = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dirFail,
+            baseMetadata = BilibiliUploadMetadata(title = "不回退测试"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+            fallbackToCleanOnBurnFailure = false,
+        )
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == noFallbackIds[0] }?.phase == UploadPhase.FAILED) return@repeat
+            delay(20)
+        }
+        assertEquals(
+            UploadPhase.FAILED,
+            BilibiliUploadController.tasks.value.firstOrNull { it.id == noFallbackIds[0] }?.phase,
+        )
+    }
+
+    @Test
+    fun `retry reruns failed burn-waiting session task using saved recipe`() = runBlocking {
+        val dir = File(tempDir, "s_retry_burn").apply { mkdirs() }
+        File(dir, "session.mp4").writeBytes(ByteArray(1024) { 1 })
+        val titles = mutableListOf<String>()
+        val parts = mutableListOf<List<String>>()
+        val client = stubUploadClient(titles, parts)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = client, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+
+        val attempt = AtomicInteger(0)
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> "burn-retry-${attempt.incrementAndGet()}" }
+        BilibiliUploadController.burnAwaiter = { burnId ->
+            if (burnId == "burn-retry-1") {
+                ConvertTask(burnId, dir, ConvertMode.BURN_DANMAKU, "r1", phase = ConvertPhase.FAILED)
+            } else {
+                val dm = File(dir, "session.danmaku.mp4").apply { writeBytes(ByteArray(1024) { 5 }) }
+                ConvertTask(burnId, dir, ConvertMode.BURN_DANMAKU, "r2", phase = ConvertPhase.COMPLETED, outputFile = dm)
+            }
+        }
+
+        val ids = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dir,
+            baseMetadata = BilibiliUploadMetadata(title = "重试双版"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+            fallbackToCleanOnBurnFailure = false,
+        )
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == ids[0] }?.phase == UploadPhase.FAILED) return@repeat
+            delay(20)
+        }
+        assertEquals(UploadPhase.FAILED, BilibiliUploadController.tasks.value.firstOrNull { it.id == ids[0] }?.phase)
+
+        val retriedId = BilibiliUploadController.retry(ids[0])
+        assertNotNull(retriedId)
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == retriedId }?.phase == UploadPhase.COMPLETED) return@repeat
+            delay(20)
+        }
+        assertEquals(UploadPhase.COMPLETED, BilibiliUploadController.tasks.value.firstOrNull { it.id == retriedId }?.phase)
+        assertEquals(listOf("重试双版"), titles)
+        assertEquals(listOf(listOf("弹幕版", "纯净版")), parts)
+    }
+
+    @Test
+    fun `cancel propagates to shared burn task only after all waiters cancel and null burn cancels without fallback`() = runBlocking {
+        val dir = File(tempDir, "s_cancel_shared").apply { mkdirs() }
+        File(dir, "session.mp4").writeBytes(ByteArray(512) { 1 })
+        val burnStarted = CountDownLatch(1)
+        val releaseBurn = CountDownLatch(1)
+        val cancelledBurnIds = mutableListOf<String>()
+
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ ->
+            burnStarted.countDown()
+            "burn-shared-1"
+        }
+        BilibiliUploadController.burnAwaiter = {
+            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                releaseBurn.await(5, TimeUnit.SECONDS)
+            }
+            null
+        }
+        BilibiliUploadController.burnCanceller = { id ->
+            synchronized(cancelledBurnIds) { cancelledBurnIds += id }
+            releaseBurn.countDown()
+        }
+
+        val sepIds = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dir,
+            baseMetadata = BilibiliUploadMetadata(title = "联动取消"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.SEPARATE_ARCHIVES,
+        )
+        assertTrue(burnStarted.await(5, TimeUnit.SECONDS))
+        delay(50)
+
+        // 只取消其中一个等待者时，不应取消共享压制任务
+        BilibiliUploadController.cancel(sepIds[0])
+        delay(50)
+        assertTrue(synchronized(cancelledBurnIds) { cancelledBurnIds.isEmpty() })
+
+        // 取消第二个（最后一个）等待者后，必须联动取消共享压制任务
+        BilibiliUploadController.cancel(sepIds[1])
+        repeat(80) {
+            if (synchronized(cancelledBurnIds) { cancelledBurnIds.isNotEmpty() }) return@repeat
+            delay(20)
+        }
+        assertEquals(listOf("burn-shared-1"), synchronized(cancelledBurnIds) { cancelledBurnIds.toList() })
+
+        // 压制任务被移除（awaitTask 返回 null）时必须按取消处理，即使开启回退也不得误发纯净版
+        BilibiliUploadController.resetForTest()
+        val titles = mutableListOf<String>()
+        val parts = mutableListOf<List<String>>()
+        val client = stubUploadClient(titles, parts)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = client, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> "burn-removed" }
+        BilibiliUploadController.burnAwaiter = { null }
+
+        val ids = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dir,
+            baseMetadata = BilibiliUploadMetadata(title = "删压制不回退"),
+            versionMode = BilibiliUploadVersionMode.DUAL_DANMAKU_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.MULTI_PART,
+            fallbackToCleanOnBurnFailure = true,
+        )
+        repeat(100) {
+            if (BilibiliUploadController.tasks.value.firstOrNull { it.id == ids[0] }?.phase == UploadPhase.CANCELLED) return@repeat
+            delay(20)
+        }
+        assertEquals(UploadPhase.CANCELLED, BilibiliUploadController.tasks.value.firstOrNull { it.id == ids[0] }?.phase)
+        assertTrue(titles.isEmpty())
+    }
+
+    @Test
+    fun `separate archives strictly preserve requested order even under concurrent burn completion`() = runBlocking {
+        val dir = File(tempDir, "s_sep_order").apply { mkdirs() }
+        File(dir, "session.mp4").writeBytes(ByteArray(512) { 1 })
+        val titles = mutableListOf<String>()
+        val parts = mutableListOf<List<String>>()
+        val client = stubUploadClient(titles, parts)
+        BilibiliUploadController.cookieProvider = { "SESSDATA=s; bili_jct=c; DedeUserID=1" }
+        BilibiliUploadController.uploaderProvider = { BilibiliUploader(client = client, chunkRetryBaseDelayMillis = 1L) }
+        BilibiliUploadController.hasBurnableDanmakuChecker = { _, _, _ -> true }
+        BilibiliUploadController.burnLauncher = { _, _, _, _, _ -> "burn-order" }
+        BilibiliUploadController.burnAwaiter = {
+            val dm = File(dir, "session.danmaku.mp4").apply { writeBytes(ByteArray(512) { 2 }) }
+            ConvertTask("burn-order", dir, ConvertMode.BURN_DANMAKU, "order", phase = ConvertPhase.COMPLETED, outputFile = dm)
+        }
+
+        val ids = BilibiliUploadController.enqueueSessionUpload(
+            sessionDir = dir,
+            baseMetadata = BilibiliUploadMetadata(title = "顺序测试"),
+            versionMode = BilibiliUploadVersionMode.DUAL_CLEAN_FIRST,
+            dualPublishMode = BilibiliDualPublishMode.SEPARATE_ARCHIVES,
+        )
+        repeat(120) {
+            if (ids.all { id -> BilibiliUploadController.tasks.value.firstOrNull { it.id == id }?.phase == UploadPhase.COMPLETED }) {
+                return@repeat
+            }
+            delay(20)
+        }
+        assertEquals(listOf("顺序测试【纯净版】", "顺序测试【弹幕版】"), titles)
     }
 }

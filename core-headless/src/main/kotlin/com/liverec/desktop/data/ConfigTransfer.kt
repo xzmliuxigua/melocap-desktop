@@ -267,6 +267,9 @@ object ConfigTransfer {
                     line = if (buRaw.has("line") && !buRaw.isNull("line")) decoded.bilibiliUpload.line else local.bilibiliUpload.line,
                     minDurationSeconds = if (buRaw.has("minDurationSeconds")) decoded.bilibiliUpload.minDurationSeconds else local.bilibiliUpload.minDurationSeconds,
                     uploadCover = if (buRaw.has("uploadCover")) decoded.bilibiliUpload.uploadCover else local.bilibiliUpload.uploadCover,
+                    versionMode = if (buRaw.has("versionMode") && !buRaw.isNull("versionMode")) decoded.bilibiliUpload.versionMode else local.bilibiliUpload.versionMode,
+                    dualPublishMode = if (buRaw.has("dualPublishMode") && !buRaw.isNull("dualPublishMode")) decoded.bilibiliUpload.dualPublishMode else local.bilibiliUpload.dualPublishMode,
+                    fallbackToCleanOnBurnFailure = if (buRaw.has("fallbackToCleanOnBurnFailure")) decoded.bilibiliUpload.fallbackToCleanOnBurnFailure else local.bilibiliUpload.fallbackToCleanOnBurnFailure,
                 ).sanitized()
             } else {
                 local.bilibiliUpload
