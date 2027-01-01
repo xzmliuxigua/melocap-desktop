@@ -2,7 +2,9 @@ package com.liverec.desktop.ui.editing
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
+import java.io.File
 
 class TimelineJianyingFeaturesTest {
 
@@ -46,5 +48,44 @@ class TimelineJianyingFeaturesTest {
         assertEquals(68f, subtitleTrackHeightDp(2).value, 0.01f)
         assertEquals(102f, subtitleTrackHeightDp(3).value, 0.01f)
         assertEquals(102f, subtitleTrackHeightDp(9).value, 0.01f)
+    }
+
+    @Test
+    fun `所有 UI 类字节码可被 JVM 正常加载且无 NON_LOCAL_RETURN 残留`() {
+        val classLoader = EditorToolMode::class.java.classLoader
+        val codeSourceRoot = File(EditorToolMode::class.java.protectionDomain.codeSource.location.toURI())
+        assertTrue("编译输出应为目录: $codeSourceRoot", codeSourceRoot.isDirectory)
+        val uiRoot = File(codeSourceRoot, "com/liverec/desktop/ui")
+        assertTrue("未找到 UI 类目录: $uiRoot", uiRoot.isDirectory)
+
+        val classFiles = uiRoot.walkTopDown().filter { it.isFile && it.extension == "class" }.toList()
+        assertTrue("未扫描到任何 UI class 文件", classFiles.isNotEmpty())
+
+        val loadedNames = mutableListOf<String>()
+        val failures = mutableListOf<String>()
+        for (file in classFiles) {
+            val relative = file.relativeTo(codeSourceRoot).invariantSeparatorsPath
+            val className = relative.removeSuffix(".class").replace('/', '.')
+            loadedNames += className
+
+            val rawAscii = String(file.readBytes(), Charsets.ISO_8859_1)
+            if (rawAscii.contains("NON_LOCAL_RETURN")) {
+                failures += "$className: 字节码含 NON_LOCAL_RETURN 残留"
+            }
+
+            try {
+                Class.forName(className, false, classLoader)
+            } catch (t: Throwable) {
+                failures += "$className: ${t.javaClass.name}: ${t.message}"
+            }
+        }
+
+        assertTrue(
+            "未包含 SubtitleTrackContent 相关生成类",
+            loadedNames.any { it.startsWith("com.liverec.desktop.ui.editing.SubtitleTrackViewKt\$SubtitleTrackContent\$") },
+        )
+        if (failures.isNotEmpty()) {
+            fail("发现 ${failures.size} 个异常 UI 类:\n" + failures.joinToString("\n"))
+        }
     }
 }

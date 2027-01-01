@@ -284,6 +284,10 @@ internal fun SubtitleTrackContent(
                 val rightPx = TimelineMetrics.xForTime(item.endMillis, pxPerSecond)
                 val widthPx = (rightPx - leftPx).coerceAtLeast(2f)
                 if (rightPx < minX || leftPx > maxX) continue
+                // 必须在进入内联 @Composable 的 key(...) 前过滤不可见项，禁止在 key 内使用 return@key
+                // （Kotlin 2.0.21 + Compose 编译器会残留 $$$$$NON_LOCAL_RETURN$$$$$."<anonymous>" 导致 JVM ClassFormatError）
+                val visSlice = TimelineMetrics.viewportSlice(leftPx, widthPx, scrollPx, effectiveViewport)
+                if (visSlice.widthPx <= 0f) continue
 
                 key(item.id) {
                     val isSelected = item.id == selectedSubtitleId
@@ -294,8 +298,6 @@ internal fun SubtitleTrackContent(
                         minHitPx = minHitPx,
                         handlePx = handleWidthPx,
                     )
-                    val visSlice = TimelineMetrics.viewportSlice(leftPx, widthPx, scrollPx, effectiveViewport)
-                    if (visSlice.widthPx <= 0f) return@key
 
                     val latestVisLeftPx by rememberUpdatedState(visSlice.leftPx)
                     val latestIsInlineEditing by rememberUpdatedState(isInlineEditing)
