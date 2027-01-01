@@ -305,4 +305,55 @@ class ClipPickerTest {
         }
         assertTrue("已有历史字幕时仍应允许勾选烧录已有字幕", toggled)
     }
+
+    @Test
+    fun `ClipMarkBar 渲染逐帧微调按钮并触发前进后退回调`() {
+        val steps = mutableListOf<Boolean>()
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(900, 260), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    val picker = rememberClipPicker(key = "frame-step-test", onDone = {})
+                    ClipMarkBar(
+                        picker = picker,
+                        positionMillis = 5_000L,
+                        totalMillis = 30_000L,
+                        onSeek = {},
+                        onStepFrame = { steps += it },
+                    )
+                }
+            }.use { scene ->
+                scene.render()
+                scene.click("−1 帧")
+                scene.click("+1 帧")
+            }
+        }
+        assertEquals(listOf(false, true), steps)
+    }
+
+    @Test
+    fun `MediaInfoDialog 展示当前播放引擎信息`() {
+        SwingUtilities.invokeAndWait {
+            TypographyScene(IntSize(520, 680), 1f) {
+                LiveRecDesktopTheme(isDark = true) {
+                    MediaInfoDialog(
+                        info = PlaybackMediaInfo(
+                            title = "测试录播",
+                            width = 1920,
+                            height = 1080,
+                            fps = 60.0,
+                            playbackEngine = com.liverec.desktop.player.PlaybackEngineKind.LIBMPV,
+                        ),
+                        onDismiss = {},
+                    )
+                }
+            }.use { scene ->
+                scene.render()
+                val texts = scene.semanticsNodes().flatMap {
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
+                }
+                assertTrue("属性弹窗应显示「播放引擎」行：$texts", "播放引擎" in texts)
+                assertTrue("属性弹窗应显示 libmpv 引擎状态：$texts", "libmpv（进程内）" in texts)
+            }
+        }
+    }
 }

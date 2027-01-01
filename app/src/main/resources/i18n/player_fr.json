@@ -459,5 +459,10 @@
   "拖拽画面调大小与位置": "Glisser sur la vidéo pour déplacer/redimensionner",
   "完成聊天流调整": "Terminer le chat",
   "复位 SC": "Réinit. SC",
-  "{0}% · 跟随弹幕": "{0}% · Suit les danmaku"
+  "{0}% · 跟随弹幕": "{0}% · Suit les danmaku",
+  "播放引擎": "Moteur de lecture",
+  "libmpv（进程内）": "libmpv (intégré)",
+  "FFmpeg 管线": "Pipeline FFmpeg",
+  "FFmpeg（回退）": "FFmpeg (secours)",
+  "未启动": "Non démarré"
 }

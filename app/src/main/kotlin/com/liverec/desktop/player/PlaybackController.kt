@@ -66,6 +66,7 @@ data class PlayerState(
     val canSeek: Boolean = true,
     val isLive: Boolean = false,
     val isAudioOnly: Boolean = false,
+    val playbackEngine: PlaybackEngineKind = PlaybackEngineKind.NONE,
 ) {
     val isPlaying: Boolean get() = phase == PlaybackPhase.PLAYING
     val canControl: Boolean
@@ -287,6 +288,7 @@ class PlaybackController private constructor(
             val staleMpv = mpvEngine
             mpvEngine = null
             staleMpv?.let { eng ->
+                eng.cancelPendingLoad(Long.MAX_VALUE)
                 eng.setPaused(true)
                 submitCleanupTask { runCatching { eng.close() } }
             }
@@ -314,6 +316,7 @@ class PlaybackController private constructor(
                     positionMillis = initialPos,
                     canSeek = remoteInput == null,
                     isAudioOnly = remoteInput?.isAudioOnlyHint == true,
+                    playbackEngine = PlaybackEngineKind.NONE,
                     error = null,
                 )
             }
@@ -876,6 +879,74 @@ class PlaybackController private constructor(
         seekTo(from + deltaMillis)
     }
 
+    /**
+     * 逐帧微调（向前/向后步进 1 帧并进入暂停态）：
+     * - 进程内 `libmpv` 启用且含视频轨时原生走 `frame-step` / `frame-back-step`；
+     * - 跨段边界或 FFmpeg 回退路径则按单帧间隔精确跳转并保持暂停。
+     */
+    fun stepFrame(forward: Boolean) {
+        synchronized(pendingLock) {
+            if (closed) return
+            val s = _state.value
+            if (!s.canControl || !s.canSeek || s.durationMillis <= 0L || segmentStarts.isEmpty()) return
+            if (forward && s.phase == PlaybackPhase.ENDED) return
+
+            val fps = s.media.fps.takeIf { it > 1.0 } ?: 30.0
+            val frameMs = kotlin.math.round(1000.0 / fps).toLong().coerceIn(16L, 100L)
+            val activeMpv = mpvEngine
+            val mpvActive = activeMpv != null &&
+                remoteInput == null &&
+                !mpvFallbackToFfmpeg &&
+                !mpvLoading &&
+                mpvReadyToken == mpvLoadSeq
+
+            if (mpvActive && activeMpv!!.videoEnabled) {
+                val curLocal = activeMpv.currentLocalMillis()
+                val curGlobal = segmentStarts.getOrElse(segmentIndex) { 0L } + curLocal
+                val crossPrev = !forward && segmentIndex > 0 && curLocal < frameMs
+                val crossNext = forward && segmentIndex < playableFiles.lastIndex && activeMpv.isEofReachedForActiveToken()
+                if (crossPrev) {
+                    paused = true
+                    pauseClock()
+                    activeMpv.setPaused(true)
+                    _state.update { it.copy(phase = PlaybackPhase.PAUSED) }
+                    seekTo((curGlobal - frameMs).coerceAtLeast(0L))
+                } else if (crossNext) {
+                    paused = true
+                    pauseClock()
+                    activeMpv.setPaused(true)
+                    _state.update { it.copy(phase = PlaybackPhase.PAUSED) }
+                    seekTo(segmentStarts.getOrElse(segmentIndex + 1) { s.durationMillis })
+                } else {
+                    if (!paused) {
+                        paused = true
+                        pauseClock()
+                    }
+                    val pos = cappedPosition(curGlobal, s.durationMillis)
+                    resetClockAt(pos, keepPaused = true)
+                    _positionMillisFlow.value = pos
+                    lastStateSyncNanos = System.nanoTime()
+                    _state.update { it.copy(phase = PlaybackPhase.PAUSED, positionMillis = pos) }
+                    activeMpv.stepFrame(forward)
+                }
+            } else {
+                val curGlobal = currentPositionMillis()
+                val target = (curGlobal + if (forward) frameMs else -frameMs).coerceIn(0L, s.durationMillis)
+                if (!paused) {
+                    paused = true
+                    pauseClock()
+                    audioProbePos = -1L
+                    audioProbeNanos = 0L
+                }
+                if (mpvActive) {
+                    activeMpv!!.setPaused(true)
+                }
+                _state.update { it.copy(phase = PlaybackPhase.PAUSED) }
+                seekTo(target)
+            }
+        }
+    }
+
     fun consumeHud() {
         _state.update { it.copy(hud = null) }
     }
@@ -1063,10 +1134,11 @@ class PlaybackController private constructor(
     private fun detachPlaybackLocked(): DetachedPlayback {
         playJob?.cancel()
         playJob = null
-        // 切段或停止准备期间立即失效旧 libmpv token 并暂停，防止旧段进度/EOF 串台到新段
-        mpvLoadSeq++
+        // 切段或停止准备期间立即失效旧 libmpv token、打断在途加载等待并暂停，防止卡锁或旧段进度/EOF 串台
+        val nextMinValidToken = ++mpvLoadSeq
         mpvReadyToken = -1L
         mpvLoading = false
+        mpvEngine?.cancelPendingLoad(nextMinValidToken)
         mpvEngine?.setPaused(true)
         val src = source
         source = null
@@ -1148,7 +1220,13 @@ class PlaybackController private constructor(
                 resetClock(keepPaused = true)
                 _positionMillisFlow.value = streamStartGlobalMillis
                 lastStateSyncNanos = System.nanoTime()
-                publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.ENDED)
+                publishPreparedState(
+                    info = info,
+                    index = index,
+                    hasVideo = hasVideo,
+                    phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.ENDED,
+                    engineKind = PlaybackEngineKind.FFMPEG,
+                )
                 return
             }
         }
@@ -1224,12 +1302,25 @@ class PlaybackController private constructor(
             _positionMillisFlow.value = streamStartGlobalMillis
             lastStateSyncNanos = System.nanoTime()
             val token = ++generation
-            publishPreparedState(info, index, hasVideo, if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING)
+            val ffmpegEngineKind = if (remoteInput != null) PlaybackEngineKind.FFMPEG else PlaybackEngineKind.FFMPEG_FALLBACK
+            publishPreparedState(
+                info = info,
+                index = index,
+                hasVideo = hasVideo,
+                phase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING,
+                engineKind = ffmpegEngineKind,
+            )
             if (!closed && generation == token) startLoop(videoSource, info, token)
         }
     }
 
-    private fun publishPreparedState(info: MediaInfo, index: Int, hasVideo: Boolean, phase: PlaybackPhase) {
+    private fun publishPreparedState(
+        info: MediaInfo,
+        index: Int,
+        hasVideo: Boolean,
+        phase: PlaybackPhase,
+        engineKind: PlaybackEngineKind,
+    ) {
         val pos = streamStartGlobalMillis
         _state.update {
             it.copy(
@@ -1238,6 +1329,7 @@ class PlaybackController private constructor(
                 positionMillis = if (remoteInput == null) pos else cappedPosition(pos, it.durationMillis),
                 phase = phase,
                 isAudioOnly = !hasVideo && info.hasAudio,
+                playbackEngine = engineKind,
             )
         }
     }
@@ -1687,7 +1779,9 @@ class PlaybackController private constructor(
                 onError = ::onMpvError,
             )
             if (!created.initialize()) {
-                mpvFallbackToFfmpeg = true
+                if (!closed && expectedSeq == commandSeq) {
+                    mpvFallbackToFfmpeg = true
+                }
                 return false
             }
             if (mpvViewportWidthPx > 0 && mpvViewportHeightPx > 0) {
@@ -1724,7 +1818,7 @@ class PlaybackController private constructor(
             volumeSnap = s.volume
             mutedSnap = s.muted
         }
-        val loaded = engine.loadFile(
+        val loadOutcome = engine.loadFile(
             file = input.file,
             startMillis = localMillis,
             startPaused = startPausedSnap,
@@ -1736,7 +1830,13 @@ class PlaybackController private constructor(
             fps = info.fps,
             loadToken = token,
         )
-        if (!loaded) {
+        if (loadOutcome == MpvLoadOutcome.CANCELLED) {
+            synchronized(pendingLock) {
+                if (token == mpvLoadSeq) mpvLoading = false
+            }
+            return false
+        }
+        if (loadOutcome != MpvLoadOutcome.LOADED) {
             if (closed || expectedSeq != commandSeq) return false
             AppLog.w(TAG, "libmpv 无法加载 ${input.playbackName}，本会话自动回退 FFmpeg 管线")
             val staleEngine = synchronized(pendingLock) {
@@ -1764,7 +1864,11 @@ class PlaybackController private constructor(
             _positionMillisFlow.value = streamStartGlobalMillis
             lastStateSyncNanos = System.nanoTime()
             val targetPhase = if (paused) PlaybackPhase.PAUSED else PlaybackPhase.PLAYING
-            publishPreparedState(info, index, hasVideo, targetPhase)
+            publishPreparedState(info, index, hasVideo, targetPhase, PlaybackEngineKind.LIBMPV)
+            // 若在加载交接窗口内极短片段已提前到达段末，立即唤醒事件线程补发 onMpvEof
+            if (!paused && engine.isEofReachedForActiveToken()) {
+                engine.wakeEventLoop()
+            }
         }
         return true
     }
@@ -1776,7 +1880,6 @@ class PlaybackController private constructor(
             if (closed ||
                 mpvFallbackToFfmpeg ||
                 mpvLoading ||
-                paused ||
                 token != mpvLoadSeq ||
                 token != mpvReadyToken ||
                 mpvEngine == null ||
@@ -1787,91 +1890,121 @@ class PlaybackController private constructor(
             }
             val global = segmentStarts.getOrElse(segmentIndex) { 0L } + localMillis
             _positionMillisFlow.value = global
-            val nowNanos = System.nanoTime()
-            if (nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS) {
-                lastStateSyncNanos = nowNanos
+            if (paused) {
+                // 暂停态 seek / 逐帧步进后同步权威落点，确保进度条与书签/微调基准完全一致
+                resetClockAt(global, keepPaused = true)
+                lastStateSyncNanos = System.nanoTime()
                 _state.update { it.copy(positionMillis = global) }
-            }
-            abTarget = if (_state.value.abRepeat.isActive && _state.value.canSeek) {
-                checkAbRepeatLoopTarget(global, _state.value.abRepeat)
+                abTarget = null
             } else {
-                null
+                val nowNanos = System.nanoTime()
+                if (nowNanos - lastStateSyncNanos >= STATE_POSITION_SYNC_INTERVAL_NANOS) {
+                    lastStateSyncNanos = nowNanos
+                    _state.update { it.copy(positionMillis = global) }
+                }
+                abTarget = if (_state.value.abRepeat.isActive && _state.value.canSeek) {
+                    checkAbRepeatLoopTarget(global, _state.value.abRepeat)
+                } else {
+                    null
+                }
             }
         }
         abTarget?.let(::seekTo)
     }
 
-    private fun onMpvEof(token: Long) {
-        val activeMpv: LibMpvPlaybackEngine
-        val repeat: PlaybackRepeatMode
-        val curIndex: Int
-        synchronized(pendingLock) {
+    private fun onMpvEof(token: Long): Boolean {
+        var durationsToReload: LongArray? = null
+        val handled = synchronized(pendingLock) {
             if (closed || mpvFallbackToFfmpeg || mpvLoading || token != mpvLoadSeq || token != mpvReadyToken || paused) {
-                return
+                return@synchronized false
             }
-            activeMpv = mpvEngine ?: return
-            repeat = _state.value.repeatMode
-            curIndex = segmentIndex
-        }
-        val hasNext = curIndex < playableFiles.lastIndex
-        when {
-            repeat == PlaybackRepeatMode.ONE && playableFiles.size <= 1 -> {
-                synchronized(pendingLock) {
-                    if (closed || token != mpvLoadSeq || paused) return
+            val activeMpv = mpvEngine ?: return@synchronized false
+            val curIndex = segmentIndex
+
+            // 直播 FLV 容器时长常偏短，对齐 FFmpeg 路径在段末按实测时长修正，防时间轴回跳与弹幕/书签错位
+            val actualLocal = activeMpv.observedDurationMillis()
+            val declaredLocal = segmentDurations.getOrElse(curIndex) { 0L }
+            if (curIndex in segmentDurations.indices &&
+                actualLocal > 0L &&
+                (declaredLocal <= 0L || actualLocal > declaredLocal + 500L)
+            ) {
+                segmentDurations[curIndex] = actualLocal
+                playableInfos.getOrNull(curIndex)?.let { cached ->
+                    updatePlayableInfoLocked(curIndex, cached.copy(durationMillis = actualLocal))
+                }
+                var acc = 0L
+                segmentStarts = LongArray(segmentDurations.size) { i -> acc.also { acc += segmentDurations[i] } }
+                measuredDuration = acc
+                AppLog.w(TAG, "libmpv 第 ${curIndex + 1} 段实际时长 ${actualLocal}ms，修正容器报的 ${declaredLocal}ms")
+                _state.update { it.copy(durationMillis = acc, canSeek = acc > 0L) }
+                durationsToReload = segmentDurations.copyOf()
+            }
+
+            val s = _state.value
+            val hasNext = curIndex < playableFiles.lastIndex
+            val segStart = segmentStarts.getOrElse(curIndex) { 0L }
+            val segEndGlobal = segStart + maxOf(actualLocal, segmentDurations.getOrElse(curIndex) { 0L })
+            val ab = s.abRepeat
+            if (ab.isActive && s.canSeek) {
+                val startMs = ab.startMs
+                val endMs = ab.endMs
+                val endThreshold = if (hasNext) segEndGlobal else segEndGlobal + AB_EOF_TOLERANCE_MS
+                if (startMs != null && endMs != null && segStart <= endMs && endMs <= endThreshold) {
+                    seekTo(startMs)
+                    return@synchronized true
+                }
+            }
+
+            val repeat = s.repeatMode
+            when {
+                repeat == PlaybackRepeatMode.ONE && playableFiles.size <= 1 -> {
                     streamStartGlobalMillis = 0L
                     segmentOffsetMillis = 0L
                     resetClockAt(0L, keepPaused = false)
                     _positionMillisFlow.value = 0L
                     lastStateSyncNanos = System.nanoTime()
                     _state.update { it.copy(positionMillis = 0L, phase = PlaybackPhase.PLAYING) }
+                    activeMpv.seekLocal(0L, exact = true)
+                    activeMpv.setPaused(false)
                 }
-                activeMpv.seekLocal(0L, exact = true)
-                activeMpv.setPaused(false)
-            }
 
-            repeat == PlaybackRepeatMode.ONE -> {
-                synchronized(pendingLock) {
-                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                repeat == PlaybackRepeatMode.ONE -> {
                     paused = false
                     schedulePrepareLocked(curIndex, 0L, segmentStarts.getOrElse(curIndex) { 0L })
                 }
-            }
 
-            hasNext -> {
-                val next = curIndex + 1
-                synchronized(pendingLock) {
-                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                hasNext -> {
+                    val next = curIndex + 1
                     schedulePrepareLocked(next, 0L, segmentStarts.getOrElse(next) { 0L })
                 }
-            }
 
-            repeat == PlaybackRepeatMode.ALL -> {
-                synchronized(pendingLock) {
-                    if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq || paused) return
+                repeat == PlaybackRepeatMode.ALL -> {
                     paused = false
                     schedulePrepareLocked(0, 0L, 0L)
                 }
-            }
 
-            else -> {
-                synchronized(pendingLock) {
-                    if (closed || token != mpvLoadSeq || paused) return
+                else -> {
                     paused = true
                     val endPos = _state.value.durationMillis
                     resetClockAt(endPos, keepPaused = true)
                     _positionMillisFlow.value = endPos
                     lastStateSyncNanos = System.nanoTime()
                     _state.update { it.copy(phase = PlaybackPhase.ENDED, positionMillis = endPos) }
+                    activeMpv.setPaused(true)
                 }
-                activeMpv.setPaused(true)
+            }
+            true
+        }
+
+        durationsToReload?.let { snapshot ->
+            scope.launch {
+                if (!closed) reloadSessionMarkers(snapshot)
             }
         }
+        return handled
     }
 
     private fun onMpvError(token: Long, message: String) {
-        val currentIdx: Int
-        val currentLocal: Long
-        val seq: Int
         synchronized(pendingLock) {
             if (closed || mpvFallbackToFfmpeg || token != mpvLoadSeq) return
             AppLog.w(TAG, "libmpv 播放中出错（$message），自动回退 FFmpeg 继续播放")
@@ -1882,14 +2015,17 @@ class PlaybackController private constructor(
             generation++
             val stale = mpvEngine
             mpvEngine = null
-            stale?.let { eng -> submitCleanupTask { runCatching { eng.close() } } }
-            currentIdx = segmentIndex
-            currentLocal = (_positionMillisFlow.value - segmentStarts.getOrElse(segmentIndex) { 0L }).coerceAtLeast(0L)
-            seq = ++commandSeq
-        }
-        openJob?.cancel()
-        openJob = launchGuardedCommand(seq, playableFiles.getOrNull(currentIdx)?.name ?: "分段", "回退 FFmpeg 播放") {
-            prepareSegmentLocked(currentIdx, currentLocal, seq)
+            stale?.let { eng ->
+                eng.cancelPendingLoad(Long.MAX_VALUE)
+                submitCleanupTask { runCatching { eng.close() } }
+            }
+            val currentIdx = segmentIndex
+            val currentLocal = (_positionMillisFlow.value - segmentStarts.getOrElse(segmentIndex) { 0L }).coerceAtLeast(0L)
+            val seq = ++commandSeq
+            openJob?.cancel()
+            openJob = launchGuardedCommand(seq, playableFiles.getOrNull(currentIdx)?.name ?: "分段", "回退 FFmpeg 播放") {
+                prepareSegmentLocked(currentIdx, currentLocal, seq)
+            }
         }
     }
 
@@ -1994,6 +2130,9 @@ class PlaybackController private constructor(
 
         /** 常规播放时向低频 [state] 同步 `positionMillis` 的节流间隔（兼容历史订阅方与测试，避免 60fps 全量重组）。 */
         private const val STATE_POSITION_SYNC_INTERVAL_NANOS = 250_000_000L
+
+        /** A-B 循环终点 B 紧贴分段尾时，允许段末 EOF 提前 250ms 触发回跳 A。 */
+        private const val AB_EOF_TOLERANCE_MS = 250L
 
         private val CLEANUP_THREAD_SEQ = AtomicInteger(0)
         private val CLEANUP_EXECUTOR = Executors.newCachedThreadPool { runnable ->

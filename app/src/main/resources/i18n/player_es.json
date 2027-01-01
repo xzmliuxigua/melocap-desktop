@@ -459,5 +459,10 @@
   "拖拽画面调大小与位置": "Arrastrar en el video para mover y escalar",
   "完成聊天流调整": "Listo chat",
   "复位 SC": "Restablecer SC",
-  "{0}% · 跟随弹幕": "{0}% · Sigue al danmaku"
+  "{0}% · 跟随弹幕": "{0}% · Sigue al danmaku",
+  "播放引擎": "Motor de reproducción",
+  "libmpv（进程内）": "libmpv (en proceso)",
+  "FFmpeg 管线": "Canal FFmpeg",
+  "FFmpeg（回退）": "FFmpeg (respaldo)",
+  "未启动": "Sin iniciar"
 }

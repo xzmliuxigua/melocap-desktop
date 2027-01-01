@@ -462,6 +462,14 @@ fun PlayerScreen(
             controller?.nudge(deltaMs)
         }
     }
+    val actionStepFrame: (Boolean) -> Unit = { forward ->
+        if (isDemo) {
+            demoStateFlow.value = demoStateFlow.value.copy(phase = PlaybackPhase.PAUSED)
+            actionSeekTo(demoPositionFlow.value + if (forward) 40L else -40L)
+        } else {
+            controller?.stepFrame(forward)
+        }
+    }
     val actionSetSpeed: (Float) -> Unit = { rate ->
         if (isDemo) {
             demoStateFlow.value = demoStateFlow.value.copy(speed = rate.coerceIn(0.5f, 4f))
@@ -1456,6 +1464,22 @@ fun PlayerScreen(
                         actionNudge(-nudgeStepSpec.millis); true
                     }
 
+                    Key.Comma -> {
+                        if (!event.isCtrlPressed && !event.isAltPressed) {
+                            actionStepFrame(false); true
+                        } else {
+                            false
+                        }
+                    }
+
+                    Key.Period -> {
+                        if (!event.isCtrlPressed && !event.isAltPressed) {
+                            actionStepFrame(true); true
+                        } else {
+                            false
+                        }
+                    }
+
                     Key.DirectionUp -> {
                         actionSetVolume(state.volume + 0.05f); true
                     }
@@ -1860,6 +1884,7 @@ fun PlayerScreen(
                             isPlaying = state.isPlaying,
                             totalMillis = state.durationMillis,
                             onSeek = seekTo,
+                            onStepFrame = if (state.canSeek) actionStepFrame else null,
                             modifier = Modifier.guideAnchor(GuideAnchorId.PLAYER_CLIP_MARK_BAR),
                         )
                     }
@@ -2825,6 +2850,7 @@ private fun PlayerClipMarkBarSlot(
     isPlaying: Boolean,
     totalMillis: Long,
     onSeek: (Long) -> Unit,
+    onStepFrame: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     // 播放期按 100ms 步进节流刷新时间轴避免 60fps 全条重组；暂停态全精度响应逐帧微调，按钮点击始终读取实时毫秒位置
@@ -2842,6 +2868,7 @@ private fun PlayerClipMarkBarSlot(
             totalMillis = totalMillis,
             onSeek = onSeek,
             livePositionProvider = { positionMillisFlow.value },
+            onStepFrame = onStepFrame,
         )
     }
 }
@@ -2964,6 +2991,7 @@ private fun PlayerMediaInfoDialogSlot(
             danmakuArea = DanmakuArea.nearestFor(danmakuStyle.areaRatio),
             subtitleTotal = subtitleTotal,
             subtitleEnabled = subtitleEnabled,
+            playbackEngine = state.playbackEngine,
         ),
         onDismiss = onDismiss,
     )
