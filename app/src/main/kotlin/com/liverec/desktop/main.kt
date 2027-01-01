@@ -607,10 +607,10 @@ fun main(args: Array<String>) {
                 }
             }
 
-            // 撤下已不适用的开播卡片（包括改为即时回放的房间）。dismiss 在 EDT 上写入记账，
-            // 因此清除记账也排到 EDT，避免旧场次阻挡下一场提醒。
+            // 撤下已不适用的开播卡片（包括下播、开录、改为即时回放或已被删除的房间）。
+            // 按 ID 静默撤窗不写入用户关闭记账，同时清掉旧场次记账避免阻挡下一场提醒。
             MonitorHost.onAlertsSettled = { streamerIds ->
-                streamerIds.mapNotNull(MonitorHost.store::find).forEach(LiveAlertPopupManager::dismiss)
+                LiveAlertPopupManager.dismissByIds(streamerIds)
                 SwingUtilities.invokeLater { LiveAlertPopupManager.forgetDismissals(streamerIds) }
             }
 

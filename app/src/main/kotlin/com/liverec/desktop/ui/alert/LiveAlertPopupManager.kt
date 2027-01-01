@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.monitor.MonitorHost
@@ -87,6 +88,7 @@ import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.PlatformBrandMotif
 import com.liverec.desktop.ui.components.PulsingDot
 import com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled
+import com.liverec.desktop.ui.components.WindowsNativeWindowOps
 import com.liverec.desktop.ui.components.ambientPhaseOffsetOf
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.drawAmbientCrystalMotion
@@ -109,7 +111,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import java.awt.GraphicsDevice
 import java.awt.GraphicsEnvironment
@@ -117,10 +122,12 @@ import java.awt.Insets
 import java.awt.Rectangle
 import java.awt.Toolkit
 import java.awt.Window
+import java.awt.event.ComponentAdapter
+import java.awt.event.ComponentEvent
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.beans.PropertyChangeListener
 import java.util.concurrent.ConcurrentHashMap
-import javax.swing.JDialog
 import javax.swing.SwingUtilities
 import javax.swing.Timer
 
@@ -132,22 +139,121 @@ internal const val SHADOW_INSET_BOTTOM = 16
 internal const val FLOATING_WINDOW_WIDTH = FLOATING_CARD_WIDTH + SHADOW_INSET_HORIZONTAL * 2
 internal const val FLOATING_WINDOW_HEIGHT = FLOATING_CARD_HEIGHT + SHADOW_INSET_TOP + SHADOW_INSET_BOTTOM
 
+private const val FLOATING_MARGIN_TRANSLUCENT = 4
+private const val FLOATING_STACK_GAP_TRANSLUCENT = 0
+private const val FLOATING_MARGIN_OPAQUE = 16
+private const val FLOATING_STACK_GAP_OPAQUE = 12
+private const val PHYSICAL_BOUNDS_TOLERANCE_PX = 2
+private const val RELAYOUT_DEBOUNCE_MS = 60
+private const val RELAYOUT_SETTLE_MS = 260
+private const val DISPLAY_WATCHDOG_INTERVAL_MS = 1000
+private const val MAX_CONSECUTIVE_NO_PROGRESS_CORRECTIONS = 3
+private const val FAILED_DEVICE_RETRY_COOLDOWN_MS = 15_000L
+private const val TAG_POPUP = "LiveAlertPopup"
+
+/**
+ * 维护活跃开播弹窗的稳定插入序与连续楼层号（最老位于底层 `0`，其余依次向上递增）。
+ * 任意楼层关闭移除后，其余弹窗的楼层号立即收紧补位，避免 `size` 计数引发槽位撞车。
+ */
+internal class OrderedPopupRegistry<T> {
+    private val entries = LinkedHashMap<String, T>()
+
+    val size: Int get() = entries.size
+    val isEmpty: Boolean get() = entries.isEmpty()
+
+    fun containsKey(id: String): Boolean = entries.containsKey(id)
+
+    fun get(id: String): T? = entries[id]
+
+    fun put(id: String, value: T): Int {
+        entries[id] = value
+        return stackIndexOf(id)
+    }
+
+    fun remove(id: String): T? = entries.remove(id)
+
+    fun stackIndexOf(id: String): Int {
+        var index = 0
+        for (key in entries.keys) {
+            if (key == id) return index
+            index++
+        }
+        return -1
+    }
+
+    fun orderedEntries(): List<Pair<String, T>> = entries.entries.map { it.key to it.value }
+
+    fun values(): List<T> = entries.values.toList()
+
+    fun clear() = entries.clear()
+}
+
+internal data class FloatingToastLayoutSpec(
+    val width: Int,
+    val height: Int,
+    val margin: Int,
+    val stackGap: Int,
+)
+
 /**
  * 多屏幕右下角开播悬浮弹窗管理器。
  *
  * 当检测到主播开播（仅检测提醒模式）时，在用户当前连接的**所有显示器**（主屏、副屏、扩展屏）
- * 的右下角同时弹出透明悬空通票卡片，支持左半边真实头像融合、轻柔浮现与退场、指针悬停跟随及一键开录。
+ * 的右下角同时弹出透明悬空通票卡片，支持左半边真实头像融合、轻柔浮现与退场、指针悬停跟随及一键开录；
+ * 并监听显示缩放、分辨率与任务栏变化，自动重排纠偏，防止全屏游戏/息屏唤醒/热插拔导致裁切或叠压。
  */
 object LiveAlertPopupManager {
 
-    private data class PopupGroup(
-        val dialogs: List<JDialog>,
-        val dismissing: MutableState<Boolean>,
-        var disposeTimer: Timer? = null,
+    private data class ScreenDialogEntry(
+        val deviceId: String,
+        val dialog: ComposeDialog,
+        val supportsTranslucency: Boolean,
+        val componentListener: ComponentAdapter,
+        val gcListener: PropertyChangeListener,
+        var lastProgrammaticLogicalRect: Rectangle? = null,
+        var consecutiveNoProgressCorrections: Int = 0,
+        var pausedSignature: String? = null,
     )
 
-    /** 针对同一个主播，在多个屏幕上弹出的悬浮弹窗组 */
-    private val activePopups = ConcurrentHashMap<String, PopupGroup>()
+    private data class PopupGroup(
+        val streamer: Streamer,
+        val entries: MutableList<ScreenDialogEntry>,
+        val dismissing: MutableState<Boolean>,
+        var disposeTimer: Timer? = null,
+        val failedDeviceRetryAfterMs: MutableMap<String, Long> = mutableMapOf(),
+    )
+
+    /** 仅在 EDT 访问的有序活跃弹窗注册表（按弹出先后顺序决定 0, 1, 2... 楼层）。 */
+    private val activePopups = OrderedPopupRegistry<PopupGroup>()
+
+    /** 正在执行 135ms 退场淡出的弹窗组（已立即释放活跃楼层槽位，不再阻挡新弹窗或重排）。 */
+    private val dismissingPopups = mutableListOf<PopupGroup>()
+
+    /** 重排防重入深度计数，避免自身调用 `setBounds` / `SetWindowPos` 引发事件循环。 */
+    private var repositioningDepth = 0
+
+    private val relayoutDebounceTimer = Timer(RELAYOUT_DEBOUNCE_MS) {
+        relayoutAllOnEdt()
+    }.apply {
+        isRepeats = false
+    }
+
+    private val relayoutSettleTimer = Timer(RELAYOUT_SETTLE_MS) {
+        relayoutAllOnEdt()
+    }.apply {
+        isRepeats = false
+    }
+
+    /** 仅在存在活跃弹窗时启用的轻量巡检，兜底捕获任务栏伸缩、全屏切回及显示器热插拔。 */
+    private val displayWatchdogTimer = Timer(DISPLAY_WATCHDOG_INTERVAL_MS) {
+        if (activePopups.isEmpty) {
+            stopDisplayWatchdogOnEdt()
+        } else {
+            relayoutAllOnEdt()
+        }
+    }.apply {
+        isRepeats = true
+    }
 
     /**
      * 已经由用户手动点 × 或操作关闭过的直播场次（`streamerId:lastLiveStartAtMillis`）。
@@ -180,8 +286,26 @@ object LiveAlertPopupManager {
         dismissedLiveKeys.removeAll { key -> key.substringBefore(':') in ids }
     }
 
+    internal fun floatingToastSpec(supportsTranslucency: Boolean): FloatingToastLayoutSpec =
+        if (supportsTranslucency) {
+            FloatingToastLayoutSpec(
+                width = FLOATING_WINDOW_WIDTH,
+                height = FLOATING_WINDOW_HEIGHT,
+                margin = FLOATING_MARGIN_TRANSLUCENT,
+                stackGap = FLOATING_STACK_GAP_TRANSLUCENT,
+            )
+        } else {
+            FloatingToastLayoutSpec(
+                width = FLOATING_CARD_WIDTH,
+                height = FLOATING_CARD_HEIGHT,
+                margin = FLOATING_MARGIN_OPAQUE,
+                stackGap = FLOATING_STACK_GAP_OPAQUE,
+            )
+        }
+
     /**
-     * 计算某个屏幕右下角的弹窗坐标与尺寸，支持多主播并发弹窗按 [stackIndex] 向上错开堆叠。
+     * 计算某个屏幕右下角的弹窗坐标与尺寸，支持多主播并发弹窗按 [stackIndex] 向上错开堆叠，
+     * 并对左/顶边界做安全钳位，避免超窄屏或异常工作区下坐标越界。
      */
     fun calculateToastBounds(
         screenBounds: Rectangle,
@@ -192,9 +316,12 @@ object LiveAlertPopupManager {
         stackIndex: Int = 0,
         stackGap: Int = 10,
     ): Rectangle {
-        val x = screenBounds.x + screenBounds.width - insets.right - toastWidth - margin
-        val bottomY = screenBounds.y + screenBounds.height - insets.bottom - toastHeight - margin
+        val minX = screenBounds.x + insets.left + margin
+        val x = (screenBounds.x + screenBounds.width - insets.right - toastWidth - margin)
+            .coerceAtLeast(minX)
         val minY = screenBounds.y + insets.top + margin
+        val bottomY = (screenBounds.y + screenBounds.height - insets.bottom - toastHeight - margin)
+            .coerceAtLeast(minY)
         val y = (bottomY - stackIndex.coerceAtLeast(0) * (toastHeight + stackGap)).coerceAtLeast(minY)
         return Rectangle(x, y, toastWidth, toastHeight)
     }
@@ -207,27 +334,176 @@ object LiveAlertPopupManager {
         insets: Insets,
         stackIndex: Int = 0,
         supportsTranslucency: Boolean = true,
-    ): Rectangle = if (supportsTranslucency) {
-        calculateToastBounds(
+    ): Rectangle {
+        val spec = floatingToastSpec(supportsTranslucency)
+        return calculateToastBounds(
             screenBounds = screenBounds,
             insets = insets,
-            toastWidth = FLOATING_WINDOW_WIDTH,
-            toastHeight = FLOATING_WINDOW_HEIGHT,
-            margin = 4,
+            toastWidth = spec.width,
+            toastHeight = spec.height,
+            margin = spec.margin,
             stackIndex = stackIndex,
-            stackGap = 0,
-        )
-    } else {
-        calculateToastBounds(
-            screenBounds = screenBounds,
-            insets = insets,
-            toastWidth = FLOATING_CARD_WIDTH,
-            toastHeight = FLOATING_CARD_HEIGHT,
-            margin = 16,
-            stackIndex = stackIndex,
-            stackGap = 12,
+            stackGap = spec.stackGap,
         )
     }
+
+    /**
+     * 结合 AWT 边距与 Win32 实时显示器工作区换算有效的逻辑任务栏内边距。
+     * 当 `monitorRect` 与当前 `screenBounds * scale` 一致时，优先采用实时 `rcWork` 并按 DPI 向上取整，
+     * 防止 125%/150% 分数缩放取整误差或 AWT 缓存陈旧导致弹窗压进任务栏。
+     */
+    internal fun resolveEffectiveScreenInsets(
+        screenBounds: Rectangle,
+        awtInsets: Insets,
+        monitorRect: Rectangle?,
+        workRect: Rectangle?,
+        scaleX: Double,
+        scaleY: Double,
+    ): Insets {
+        if (monitorRect == null || workRect == null) return awtInsets
+        if (!scaleX.isFinite() || scaleX <= 0.0 || !scaleY.isFinite() || scaleY <= 0.0) return awtInsets
+        if (monitorRect.width <= 0 || monitorRect.height <= 0 || workRect.width <= 0 || workRect.height <= 0) {
+            return awtInsets
+        }
+        val expectedMonW = (screenBounds.width * scaleX).roundToInt()
+        val expectedMonH = (screenBounds.height * scaleY).roundToInt()
+        val matchTolerance = maxOf(8, (maxOf(scaleX, scaleY) * 4.0).roundToInt())
+        if (abs(expectedMonW - monitorRect.width) > matchTolerance ||
+            abs(expectedMonH - monitorRect.height) > matchTolerance
+        ) {
+            return awtInsets
+        }
+        val physLeft = (workRect.x - monitorRect.x).coerceAtLeast(0)
+        val physTop = (workRect.y - monitorRect.y).coerceAtLeast(0)
+        val physRight = ((monitorRect.x + monitorRect.width) - (workRect.x + workRect.width)).coerceAtLeast(0)
+        val physBottom = ((monitorRect.y + monitorRect.height) - (workRect.y + workRect.height)).coerceAtLeast(0)
+        return Insets(
+            ceil(physTop / scaleY).toInt(),
+            ceil(physLeft / scaleX).toInt(),
+            ceil(physBottom / scaleY).toInt(),
+            ceil(physRight / scaleX).toInt(),
+        )
+    }
+
+    /**
+     * 按 Win32 实时物理工作区与当前窗口 DPI 缩放计算弹窗的目标物理矩形。
+     * 用于在 `WM_DPICHANGED` / `WM_DISPLAYCHANGE` 后检测并纠偏越界或压任务栏的窗口。
+     */
+    internal fun calculatePhysicalToastBounds(
+        workRect: Rectangle,
+        supportsTranslucency: Boolean,
+        scaleX: Double,
+        scaleY: Double,
+        stackIndex: Int,
+    ): Rectangle {
+        val spec = floatingToastSpec(supportsTranslucency)
+        val safeSx = if (scaleX.isFinite() && scaleX > 0.0) scaleX else 1.0
+        val safeSy = if (scaleY.isFinite() && scaleY > 0.0) scaleY else 1.0
+        val physW = (spec.width * safeSx).roundToInt().coerceAtLeast(1)
+        val physH = (spec.height * safeSy).roundToInt().coerceAtLeast(1)
+        val physMarginX = (spec.margin * safeSx).roundToInt().coerceAtLeast(0)
+        val physMarginY = (spec.margin * safeSy).roundToInt().coerceAtLeast(0)
+        val physGap = (spec.stackGap * safeSy).roundToInt().coerceAtLeast(0)
+
+        val minX = workRect.x + physMarginX
+        val x = (workRect.x + workRect.width - physW - physMarginX).coerceAtLeast(minX)
+        val minY = workRect.y + physMarginY
+        val bottomY = (workRect.y + workRect.height - physH - physMarginY).coerceAtLeast(minY)
+        val y = (bottomY - stackIndex.coerceAtLeast(0) * (physH + physGap)).coerceAtLeast(minY)
+        return Rectangle(x, y, physW, physH)
+    }
+
+    /**
+     * 判断窗口当前 Win32 物理矩形是否越出工作区或偏离目标位置/尺寸超过容差。
+     */
+    internal fun shouldCorrectPhysicalBounds(
+        actualRect: Rectangle,
+        expectedRect: Rectangle,
+        workRect: Rectangle,
+        tolerancePx: Int = PHYSICAL_BOUNDS_TOLERANCE_PX,
+    ): Boolean {
+        val matchesExpected =
+            abs(actualRect.x - expectedRect.x) <= tolerancePx &&
+                abs(actualRect.y - expectedRect.y) <= tolerancePx &&
+                abs(actualRect.width - expectedRect.width) <= tolerancePx &&
+                abs(actualRect.height - expectedRect.height) <= tolerancePx
+        if (matchesExpected) {
+            val expectedFitsWork =
+                expectedRect.x >= workRect.x &&
+                    expectedRect.y >= workRect.y &&
+                    expectedRect.x + expectedRect.width <= workRect.x + workRect.width &&
+                    expectedRect.y + expectedRect.height <= workRect.y + workRect.height
+            if (!expectedFitsWork) return false
+            val outOfWorkArea =
+                actualRect.x < workRect.x ||
+                    actualRect.y < workRect.y ||
+                    actualRect.x + actualRect.width > workRect.x + workRect.width ||
+                    actualRect.y + actualRect.height > workRect.y + workRect.height
+            return outOfWorkArea && actualRect != expectedRect
+        }
+        return true
+    }
+
+    /**
+     * 判断 AWT 当前缓存的屏幕边界与缩放是否和 Win32 实时显示器指标一致。
+     * 不一致（例如全屏游戏或息屏唤醒后 AWT 仍缓存 100% 而 Win32 已恢复 150%）时，
+     * 必须跳过陈旧的 AWT `setBounds`，直接按 Win32 物理工作区纠偏，避免巡检期反复来回跳动。
+     */
+    internal fun isAwtMetricsConsistentWithWin32(
+        screenBounds: Rectangle,
+        monitorRect: Rectangle,
+        gcScaleX: Double,
+        gcScaleY: Double,
+        winScaleX: Double,
+        winScaleY: Double,
+    ): Boolean {
+        if (!gcScaleX.isFinite() || gcScaleX <= 0.0 || !gcScaleY.isFinite() || gcScaleY <= 0.0) return false
+        if (!winScaleX.isFinite() || winScaleX <= 0.0 || !winScaleY.isFinite() || winScaleY <= 0.0) return false
+        if (abs(gcScaleX - winScaleX) > 0.05 || abs(gcScaleY - winScaleY) > 0.05) return false
+        val expectedMonW = (screenBounds.width * gcScaleX).roundToInt()
+        val expectedMonH = (screenBounds.height * gcScaleY).roundToInt()
+        val matchTolerance = maxOf(8, (maxOf(gcScaleX, gcScaleY) * 4.0).roundToInt())
+        return abs(expectedMonW - monitorRect.width) <= matchTolerance &&
+            abs(expectedMonH - monitorRect.height) <= matchTolerance
+    }
+
+    /**
+     * 将目标 AWT 显示器与枚举到的 Win32 物理显示器集合进行唯一匹配：
+     * - 单屏时无歧义直接返回该屏（即使 AWT 分辨率/DPI 缓存陈旧也能精确纠偏）；
+     * - 多屏时严格按缩放后的物理 `(x, y, width, height)` 匹配唯一显示器，避免把副屏误吸附到主屏。
+     */
+    internal fun matchTargetPhysicalMonitor(
+        monitors: List<WindowsNativeWindowOps.PhysicalMonitorInfo>,
+        screenBounds: Rectangle,
+        gcScaleX: Double,
+        gcScaleY: Double,
+    ): WindowsNativeWindowOps.PhysicalMonitorInfo? {
+        if (monitors.isEmpty()) return null
+        if (monitors.size == 1) return monitors[0]
+        if (!gcScaleX.isFinite() || gcScaleX <= 0.0 || !gcScaleY.isFinite() || gcScaleY <= 0.0) return null
+
+        val expectedX = (screenBounds.x * gcScaleX).roundToInt()
+        val expectedY = (screenBounds.y * gcScaleY).roundToInt()
+        val expectedW = (screenBounds.width * gcScaleX).roundToInt()
+        val expectedH = (screenBounds.height * gcScaleY).roundToInt()
+        val tolerance = maxOf(8, (maxOf(gcScaleX, gcScaleY) * 6.0).roundToInt())
+
+        val exactMatches = monitors.filter { mon ->
+            abs(mon.monitorRect.x - expectedX) <= tolerance &&
+                abs(mon.monitorRect.y - expectedY) <= tolerance &&
+                abs(mon.monitorRect.width - expectedW) <= tolerance &&
+                abs(mon.monitorRect.height - expectedH) <= tolerance
+        }
+        return exactMatches.singleOrNull()
+    }
+
+    /**
+     * 判断是否应忽略异步到达的 AWT `ComponentEvent`（程序刚设置过相同目标逻辑矩形的回声事件）。
+     */
+    internal fun shouldIgnoreEchoBoundsEvent(
+        currentBounds: Rectangle,
+        lastProgrammaticLogicalRect: Rectangle?,
+    ): Boolean = lastProgrammaticLogicalRect != null && currentBounds == lastProgrammaticLogicalRect
 
     /**
      * AWT 窗口级点击兜底命中区：与卡片右上角关闭按钮对齐，避开透明外边距与底部操作区。
@@ -255,121 +531,498 @@ object LiveAlertPopupManager {
             if (isSessionDismissed(streamer)) return@invokeLater
             if (activePopups.containsKey(streamer.id)) return@invokeLater
 
-            runCatching { Toolkit.getDefaultToolkit().beep() }
-
             val ge = GraphicsEnvironment.getLocalGraphicsEnvironment()
             val devices = ge.screenDevices
             if (devices.isEmpty()) return@invokeLater
 
-            val initialDark = runCatching { MonitorHost.store.config.value.themeMode != "light" }.getOrDefault(true)
-            val fallbackBg = if (initialDark) DarkAppColors.cardBackground else LightAppColors.cardBackground
-            val awtBg = java.awt.Color(
-                (fallbackBg.red * 255).toInt(),
-                (fallbackBg.green * 255).toInt(),
-                (fallbackBg.blue * 255).toInt(),
-            )
+            runCatching { Toolkit.getDefaultToolkit().beep() }
+
             val stackIndex = activePopups.size
             val dismissingState = mutableStateOf(false)
-            val dialogList = mutableListOf<JDialog>()
+            val awtBg = resolveFallbackAwtBackground()
+            val entryList = mutableListOf<ScreenDialogEntry>()
 
+            val singleDisplay = devices.size == 1
+            val monitors = WindowsNativeWindowOps.enumeratePhysicalMonitors()
             devices.forEach { device ->
-                runCatching {
-                    val gc = device.defaultConfiguration
-                    val bounds = gc.bounds
-                    val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
-                    val supportsTranslucency = runCatching {
-                        device.isWindowTranslucencySupported(
-                            GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT,
-                        )
-                    }.getOrDefault(false)
-                    val toastBounds = calculateFloatingToastBounds(
-                        screenBounds = bounds,
-                        insets = insets,
-                        stackIndex = stackIndex,
-                        supportsTranslucency = supportsTranslucency,
-                    )
-
-                    val closeAction = {
-                        dismiss(streamer)
-                    }
-
-                    val dialog = ComposeDialog(gc).apply {
-                        isUndecorated = true
-                        isResizable = false
-                        type = Window.Type.UTILITY
-                        isAlwaysOnTop = true
-                        setAutoRequestFocus(false)
-                        focusableWindowState = true
-                        if (supportsTranslucency) {
-                            // 必须在 isUndecorated=true 之后、窗口变成 displayable 之前开启逐像素透明
-                            isTransparent = true
-                        } else {
-                            background = awtBg
-                            contentPane.background = awtBg
-                        }
-                        setBounds(toastBounds)
-
-                        setContent {
-                            val config by MonitorHost.store.config.collectAsState()
-                            val isDark = config.themeMode != "light"
-                            val language = remember(config.appLanguage) { AppLanguage.fromCode(config.appLanguage) }
-                            LiveRecDesktopTheme(isDark = isDark, language = language) {
-                                CompositionLocalProvider(LocalCard3dEffectsEnabled provides config.card3dEffectsEnabled) {
-                                    LiveAlertPopupCard(
-                                    streamer = streamer,
-                                    onRecord = {
-                                        dismiss(streamer)
-                                        actionScope.launch {
-                                            RecordingController.start(
-                                                platform = streamer.platform,
-                                                roomInput = streamer.roomId,
-                                                key = streamer.sessionKey,
-                                                streamerId = streamer.id,
-                                                displayName = streamer.displayName.ifBlank { streamer.roomId },
-                                                quality = streamer.quality,
-                                                perRoomSegmentMinutes = streamer.segmentMinutes,
-                                                perRoomRecordDanmaku = streamer.recordDanmaku,
-                                                overrides = RoomOverrides.of(streamer),
-                                            )
-                                        }
-                                    },
-                                    onOpenBrowser = {
-                                        dismiss(streamer)
-                                        val webUrl = com.liverec.desktop.platform.webUrlOf(
-                                            streamer.platform,
-                                            streamer.roomId,
-                                        )
-                                        DesktopUtils.openUrl(webUrl)
-                                    },
-                                    onClose = closeAction,
-                                    floatingCanvas = supportsTranslucency,
-                                    allowMotion = true,
-                                    dismissing = dismissingState.value,
-                                )
-                                }
-                            }
-                        }
-
-                        // AWT 窗口级鼠标点击双重保障：点击右上角关闭热区直接关闭，防止未聚焦首击被吃
-                        addMouseListener(object : MouseAdapter() {
-                            override fun mousePressed(e: MouseEvent) {
-                                if (isInCloseFallbackZone(e.x, e.y, toastBounds.width, supportsTranslucency)) {
-                                    closeAction()
-                                }
-                            }
-                        })
-                    }
-
-                    dialog.isVisible = true
-                    dialogList.add(dialog)
-                }
+                createDialogEntry(
+                    streamer = streamer,
+                    device = device,
+                    stackIndex = stackIndex,
+                    dismissingState = dismissingState,
+                    awtBg = awtBg,
+                    singleDisplay = singleDisplay,
+                    monitors = monitors,
+                )?.let(entryList::add)
             }
 
-            if (dialogList.isNotEmpty()) {
-                activePopups[streamer.id] = PopupGroup(
-                    dialogs = dialogList,
-                    dismissing = dismissingState,
+            if (entryList.isNotEmpty()) {
+                activePopups.put(
+                    streamer.id,
+                    PopupGroup(
+                        streamer = streamer,
+                        entries = entryList,
+                        dismissing = dismissingState,
+                    ),
                 )
+                ensureDisplayWatchdogOnEdt()
+                // 首帧显示后再做一次防抖校位，兜底多屏异 DPI 下 `isVisible = true` 引起的瞬时偏位
+                scheduleRelayoutOnEdt(withSettlePass = true)
+            }
+        }
+    }
+
+    private fun resolveFallbackAwtBackground(): java.awt.Color {
+        val initialDark = runCatching { MonitorHost.store.config.value.themeMode != "light" }.getOrDefault(true)
+        val fallbackBg = if (initialDark) DarkAppColors.cardBackground else LightAppColors.cardBackground
+        return java.awt.Color(
+            (fallbackBg.red * 255).toInt(),
+            (fallbackBg.green * 255).toInt(),
+            (fallbackBg.blue * 255).toInt(),
+        )
+    }
+
+    private fun createDialogEntry(
+        streamer: Streamer,
+        device: GraphicsDevice,
+        stackIndex: Int,
+        dismissingState: MutableState<Boolean>,
+        awtBg: java.awt.Color,
+        singleDisplay: Boolean,
+        monitors: List<WindowsNativeWindowOps.PhysicalMonitorInfo>,
+    ): ScreenDialogEntry? {
+        var dialogRef: ComposeDialog? = null
+        var componentListenerRef: ComponentAdapter? = null
+        var gcListenerRef: PropertyChangeListener? = null
+        var entryRef: ScreenDialogEntry? = null
+        return try {
+            val gc = device.defaultConfiguration
+            val bounds = gc.bounds
+            val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+            val supportsTranslucency = runCatching {
+                device.isWindowTranslucencySupported(
+                    GraphicsDevice.WindowTranslucency.PERPIXEL_TRANSLUCENT,
+                )
+            }.getOrDefault(false)
+            val toastBounds = calculateFloatingToastBounds(
+                screenBounds = bounds,
+                insets = insets,
+                stackIndex = stackIndex,
+                supportsTranslucency = supportsTranslucency,
+            )
+
+            val closeAction = {
+                dismiss(streamer)
+            }
+
+            val dialog = ComposeDialog(gc).also { dialogRef = it }.apply {
+                isUndecorated = true
+                isResizable = false
+                type = Window.Type.UTILITY
+                isAlwaysOnTop = true
+                setAutoRequestFocus(false)
+                focusableWindowState = true
+                if (supportsTranslucency) {
+                    // 必须在 isUndecorated=true 之后、窗口变成 displayable 之前开启逐像素透明
+                    isTransparent = true
+                } else {
+                    background = awtBg
+                    contentPane.background = awtBg
+                }
+                setBounds(toastBounds)
+
+                setContent {
+                    val config by MonitorHost.store.config.collectAsState()
+                    val isDark = config.themeMode != "light"
+                    val language = remember(config.appLanguage) { AppLanguage.fromCode(config.appLanguage) }
+                    LiveRecDesktopTheme(isDark = isDark, language = language) {
+                        CompositionLocalProvider(LocalCard3dEffectsEnabled provides config.card3dEffectsEnabled) {
+                            LiveAlertPopupCard(
+                                streamer = streamer,
+                                onRecord = {
+                                    dismiss(streamer)
+                                    actionScope.launch {
+                                        RecordingController.start(
+                                            platform = streamer.platform,
+                                            roomInput = streamer.roomId,
+                                            key = streamer.sessionKey,
+                                            streamerId = streamer.id,
+                                            displayName = streamer.displayName.ifBlank { streamer.roomId },
+                                            quality = streamer.quality,
+                                            perRoomSegmentMinutes = streamer.segmentMinutes,
+                                            perRoomRecordDanmaku = streamer.recordDanmaku,
+                                            overrides = RoomOverrides.of(streamer),
+                                        )
+                                    }
+                                },
+                                onOpenBrowser = {
+                                    dismiss(streamer)
+                                    val webUrl = com.liverec.desktop.platform.webUrlOf(
+                                        streamer.platform,
+                                        streamer.roomId,
+                                    )
+                                    DesktopUtils.openUrl(webUrl)
+                                },
+                                onClose = closeAction,
+                                floatingCanvas = supportsTranslucency,
+                                allowMotion = true,
+                                dismissing = dismissingState.value,
+                            )
+                        }
+                    }
+                }
+
+                // AWT 窗口级鼠标点击双重保障：点击右上角关闭热区直接关闭，防止未聚焦首击被吃
+                addMouseListener(object : MouseAdapter() {
+                    override fun mousePressed(e: MouseEvent) {
+                        if (isInCloseFallbackZone(e.x, e.y, width, supportsTranslucency)) {
+                            closeAction()
+                        }
+                    }
+                })
+            }
+
+            val componentListener = object : ComponentAdapter() {
+                override fun componentMoved(e: ComponentEvent) {
+                    if (repositioningDepth > 0 || dismissingState.value) return
+                    val entry = entryRef
+                    if (entry != null && shouldIgnoreEchoBoundsEvent(dialog.bounds, entry.lastProgrammaticLogicalRect)) {
+                        return
+                    }
+                    entry?.apply {
+                        consecutiveNoProgressCorrections = 0
+                        pausedSignature = null
+                    }
+                    scheduleRelayoutOnEdt(withSettlePass = true)
+                }
+
+                override fun componentResized(e: ComponentEvent) {
+                    if (repositioningDepth > 0 || dismissingState.value) return
+                    val entry = entryRef
+                    if (entry != null && shouldIgnoreEchoBoundsEvent(dialog.bounds, entry.lastProgrammaticLogicalRect)) {
+                        return
+                    }
+                    entry?.apply {
+                        consecutiveNoProgressCorrections = 0
+                        pausedSignature = null
+                    }
+                    scheduleRelayoutOnEdt(withSettlePass = true)
+                }
+            }.also { componentListenerRef = it }
+            val gcListener = PropertyChangeListener {
+                val handle = Runnable {
+                    if (repositioningDepth > 0 || dismissingState.value) return@Runnable
+                    entryRef?.apply {
+                        consecutiveNoProgressCorrections = 0
+                        pausedSignature = null
+                    }
+                    scheduleRelayoutOnEdt(withSettlePass = true)
+                }
+                if (SwingUtilities.isEventDispatchThread()) {
+                    handle.run()
+                } else {
+                    SwingUtilities.invokeLater(handle)
+                }
+            }.also { gcListenerRef = it }
+            dialog.addComponentListener(componentListener)
+            dialog.addPropertyChangeListener("graphicsConfiguration", gcListener)
+
+            repositioningDepth++
+            try {
+                dialog.isVisible = true
+                val entry = ScreenDialogEntry(
+                    deviceId = device.iDstring,
+                    dialog = dialog,
+                    supportsTranslucency = supportsTranslucency,
+                    componentListener = componentListener,
+                    gcListener = gcListener,
+                    lastProgrammaticLogicalRect = Rectangle(toastBounds),
+                ).also { entryRef = it }
+                runCatching {
+                    repositionEntryOnEdt(entry, device, stackIndex, singleDisplay = singleDisplay, monitors = monitors)
+                }.onFailure { err ->
+                    AppLog.w(TAG_POPUP, "开播弹窗首帧校位异常（${device.iDstring}）：${err.message}")
+                }
+                entry
+            } finally {
+                repositioningDepth--
+            }
+        } catch (t: Throwable) {
+            AppLog.w(TAG_POPUP, "创建开播弹窗失败（${device.iDstring}）：${t.message}")
+            dialogRef?.let { d ->
+                runCatching {
+                    componentListenerRef?.let(d::removeComponentListener)
+                    gcListenerRef?.let { d.removePropertyChangeListener("graphicsConfiguration", it) }
+                    d.isVisible = false
+                    d.dispose()
+                }
+            }
+            null
+        }
+    }
+
+    private fun scheduleRelayoutOnEdt(withSettlePass: Boolean) {
+        if (activePopups.isEmpty) return
+        relayoutDebounceTimer.restart()
+        if (withSettlePass) {
+            relayoutSettleTimer.restart()
+        }
+    }
+
+    private fun ensureDisplayWatchdogOnEdt() {
+        if (!activePopups.isEmpty && !displayWatchdogTimer.isRunning) {
+            displayWatchdogTimer.start()
+        }
+    }
+
+    private fun stopDisplayWatchdogOnEdt() {
+        if (displayWatchdogTimer.isRunning) {
+            displayWatchdogTimer.stop()
+        }
+        if (relayoutDebounceTimer.isRunning) {
+            relayoutDebounceTimer.stop()
+        }
+        if (relayoutSettleTimer.isRunning) {
+            relayoutSettleTimer.stop()
+        }
+    }
+
+    private fun disposeEntry(entry: ScreenDialogEntry) {
+        runCatching {
+            entry.dialog.removeComponentListener(entry.componentListener)
+            entry.dialog.removePropertyChangeListener("graphicsConfiguration", entry.gcListener)
+            entry.dialog.isVisible = false
+            entry.dialog.dispose()
+        }
+    }
+
+    private fun relayoutAllOnEdt() {
+        if (activePopups.isEmpty) {
+            stopDisplayWatchdogOnEdt()
+            return
+        }
+        val devices = runCatching { GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices }
+            .getOrNull()
+            .orEmpty()
+        if (devices.isEmpty()) return
+        val devicesById = devices.associateBy { it.iDstring }
+        val singleDisplay = devices.size == 1
+        val monitors = WindowsNativeWindowOps.enumeratePhysicalMonitors()
+        val nowMs = System.currentTimeMillis()
+        val fallbackBg by lazy { resolveFallbackAwtBackground() }
+
+        repositioningDepth++
+        try {
+            activePopups.orderedEntries().forEachIndexed { stackIndex, (_, group) ->
+                if (group.dismissing.value) return@forEachIndexed
+                group.failedDeviceRetryAfterMs.keys.retainAll(devicesById.keys)
+
+                // 清理已拔出显示器或已失效的窗口句柄
+                val iter = group.entries.iterator()
+                while (iter.hasNext()) {
+                    val entry = iter.next()
+                    val device = devicesById[entry.deviceId]
+                    if (device == null || !entry.dialog.isDisplayable) {
+                        disposeEntry(entry)
+                        iter.remove()
+                    } else {
+                        repositionEntryOnEdt(
+                            entry = entry,
+                            device = device,
+                            stackIndex = stackIndex,
+                            singleDisplay = singleDisplay,
+                            monitors = monitors,
+                        )
+                    }
+                }
+
+                // 若连接了新显示器（或显示器从息屏恢复），自动补齐该屏幕上的提醒卡片（失败设备做退避）
+                val existingIds = group.entries.mapTo(HashSet(group.entries.size)) { it.deviceId }
+                devices.forEach { device ->
+                    val id = device.iDstring
+                    if (id !in existingIds) {
+                        val retryAfter = group.failedDeviceRetryAfterMs[id] ?: 0L
+                        if (nowMs >= retryAfter) {
+                            val created = createDialogEntry(
+                                streamer = group.streamer,
+                                device = device,
+                                stackIndex = stackIndex,
+                                dismissingState = group.dismissing,
+                                awtBg = fallbackBg,
+                                singleDisplay = singleDisplay,
+                                monitors = monitors,
+                            )
+                            if (created != null) {
+                                group.entries.add(created)
+                                group.failedDeviceRetryAfterMs.remove(id)
+                            } else {
+                                group.failedDeviceRetryAfterMs[id] = nowMs + FAILED_DEVICE_RETRY_COOLDOWN_MS
+                            }
+                        }
+                    }
+                }
+            }
+        } finally {
+            repositioningDepth--
+        }
+    }
+
+    private fun repositionEntryOnEdt(
+        entry: ScreenDialogEntry,
+        device: GraphicsDevice,
+        stackIndex: Int,
+        singleDisplay: Boolean,
+        monitors: List<WindowsNativeWindowOps.PhysicalMonitorInfo>,
+    ) {
+        val dialog = entry.dialog
+        if (!dialog.isDisplayable) return
+        val gc = device.defaultConfiguration
+        val screenBounds = gc.bounds
+        val awtInsets = runCatching { Toolkit.getDefaultToolkit().getScreenInsets(gc) }
+            .getOrElse { Insets(0, 0, 0, 0) }
+        val gcTx = gc.defaultTransform
+        val gcScaleX = gcTx.scaleX.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+        val gcScaleY = gcTx.scaleY.takeIf { it.isFinite() && it > 0.0 } ?: 1.0
+
+        val onTargetDevice = dialog.graphicsConfiguration?.device?.iDstring == entry.deviceId
+        val targetMonitor = matchTargetPhysicalMonitor(monitors, screenBounds, gcScaleX, gcScaleY)
+        val currentMonitorDeviceName = if (targetMonitor != null) {
+            WindowsNativeWindowOps.getWindowMonitorDeviceName(dialog)
+        } else {
+            null
+        }
+        val onTargetPhysicalMonitor = targetMonitor != null &&
+            (singleDisplay || currentMonitorDeviceName == null || currentMonitorDeviceName == targetMonitor.deviceName)
+
+        var currentPhysical = if (targetMonitor != null) {
+            WindowsNativeWindowOps.getPhysicalWindowRect(dialog)
+        } else {
+            null
+        }
+        val (targetScaleX, targetScaleY) = when {
+            targetMonitor != null && targetMonitor.scaleX > 0.0 && targetMonitor.scaleY > 0.0 ->
+                targetMonitor.scaleX to targetMonitor.scaleY
+            targetMonitor != null && onTargetPhysicalMonitor ->
+                WindowsNativeWindowOps.getWindowDpiScale(dialog)
+            else -> gcScaleX to gcScaleY
+        }
+
+        val targetSignature = if (targetMonitor != null) {
+            "${targetMonitor.deviceName}|${targetMonitor.monitorRect}|${targetMonitor.workRect}|$targetScaleX|$targetScaleY|$stackIndex"
+        } else {
+            "awt|${entry.deviceId}|$screenBounds|$awtInsets|$gcScaleX|$gcScaleY|$stackIndex"
+        }
+        if (entry.pausedSignature != null && entry.pausedSignature == targetSignature) {
+            return
+        }
+        if (entry.pausedSignature != null && entry.pausedSignature != targetSignature) {
+            entry.pausedSignature = null
+            entry.consecutiveNoProgressCorrections = 0
+        }
+
+        val expectedPhysical = targetMonitor?.let { mon ->
+            calculatePhysicalToastBounds(
+                workRect = mon.workRect,
+                supportsTranslucency = entry.supportsTranslucency,
+                scaleX = targetScaleX,
+                scaleY = targetScaleY,
+                stackIndex = stackIndex,
+            )
+        }
+
+        // 若已在目标显示器且 Win32 物理矩形精准落位，直接跳过，避免巡检引起无谓重绘或抖动
+        if (targetMonitor != null && expectedPhysical != null && currentPhysical != null && onTargetPhysicalMonitor) {
+            if (!shouldCorrectPhysicalBounds(currentPhysical, expectedPhysical, targetMonitor.workRect)) {
+                entry.consecutiveNoProgressCorrections = 0
+                entry.lastProgrammaticLogicalRect = Rectangle(dialog.bounds)
+                return
+            }
+        }
+
+        val dpiStale = abs(gcScaleX - targetScaleX) > 0.05 || abs(gcScaleY - targetScaleY) > 0.05
+        val awtConsistent = targetMonitor == null || isAwtMetricsConsistentWithWin32(
+            screenBounds = screenBounds,
+            monitorRect = targetMonitor.monitorRect,
+            gcScaleX = gcScaleX,
+            gcScaleY = gcScaleY,
+            winScaleX = targetScaleX,
+            winScaleY = targetScaleY,
+        )
+
+        var calledLogicalSetBounds = false
+        val shouldUseLogicalSetBounds = when {
+            targetMonitor == null -> true
+            !onTargetDevice && awtConsistent && !dpiStale -> true
+            awtConsistent && !dpiStale -> true
+            else -> false
+        }
+        if (shouldUseLogicalSetBounds) {
+            val effectiveInsets = resolveEffectiveScreenInsets(
+                screenBounds = screenBounds,
+                awtInsets = awtInsets,
+                monitorRect = targetMonitor?.monitorRect,
+                workRect = targetMonitor?.workRect,
+                scaleX = gcScaleX,
+                scaleY = gcScaleY,
+            )
+            val expectedLogical = calculateFloatingToastBounds(
+                screenBounds = screenBounds,
+                insets = effectiveInsets,
+                stackIndex = stackIndex,
+                supportsTranslucency = entry.supportsTranslucency,
+            )
+            if (dialog.bounds != expectedLogical) {
+                dialog.setBounds(expectedLogical)
+                entry.lastProgrammaticLogicalRect = Rectangle(expectedLogical)
+                calledLogicalSetBounds = true
+            }
+        }
+
+        // Windows 物理级复核：直接按目标显示器（已通过 EnumDisplayMonitors 校验归属）的实时 rcWork 与 DPI 纠偏，
+        // 避免副屏漂移时被误吸附到主屏，也避免 AWT 陈旧缓存导致越界或压任务栏。
+        val mon = targetMonitor ?: return
+        val expected = expectedPhysical ?: return
+        if (calledLogicalSetBounds) {
+            currentPhysical = WindowsNativeWindowOps.getPhysicalWindowRect(dialog)
+        }
+        val actualPhysical = currentPhysical ?: return
+        val needPhysicalCorrection =
+            !onTargetPhysicalMonitor || shouldCorrectPhysicalBounds(actualPhysical, expected, mon.workRect)
+        if (!needPhysicalCorrection) {
+            entry.consecutiveNoProgressCorrections = 0
+            entry.lastProgrammaticLogicalRect = Rectangle(dialog.bounds)
+            return
+        }
+
+        val sizeMatches =
+            abs(actualPhysical.width - expected.width) <= PHYSICAL_BOUNDS_TOLERANCE_PX &&
+                abs(actualPhysical.height - expected.height) <= PHYSICAL_BOUNDS_TOLERANCE_PX
+        val movedOk = if (sizeMatches) {
+            WindowsNativeWindowOps.movePhysicalWindow(dialog, expected.x, expected.y)
+        } else {
+            WindowsNativeWindowOps.setPhysicalWindowBounds(
+                dialog,
+                expected.x,
+                expected.y,
+                expected.width,
+                expected.height,
+            ).also {
+                if (it) {
+                    dialog.invalidate()
+                    dialog.validate()
+                    dialog.repaint()
+                }
+            }
+        }
+        val afterPhysical = if (movedOk) WindowsNativeWindowOps.getPhysicalWindowRect(dialog) else actualPhysical
+        val madeProgress = movedOk && afterPhysical != null && afterPhysical != actualPhysical
+        if (madeProgress) {
+            entry.consecutiveNoProgressCorrections = 0
+            entry.lastProgrammaticLogicalRect = Rectangle(dialog.bounds)
+        } else {
+            entry.consecutiveNoProgressCorrections++
+            if (entry.consecutiveNoProgressCorrections >= MAX_CONSECUTIVE_NO_PROGRESS_CORRECTIONS) {
+                entry.pausedSignature = targetSignature
             }
         }
     }
@@ -382,6 +1035,30 @@ object LiveAlertPopupManager {
     }
 
     /**
+     * 按主播 ID 批量静默撤下开播弹窗（用于下播、开录、改设置或删除主播时自动清理），
+     * 不会写入用户手动关闭记账，即使该主播已被从监控列表删除也能安全撤窗。
+     */
+    fun dismissByIds(streamerIds: Collection<String>) {
+        if (streamerIds.isEmpty()) return
+        val ids = streamerIds.toList()
+        SwingUtilities.invokeLater {
+            var anyRemoved = false
+            for (id in ids) {
+                if (beginDismissOnEdt(id)) {
+                    anyRemoved = true
+                }
+            }
+            if (anyRemoved) {
+                if (activePopups.isEmpty) {
+                    stopDisplayWatchdogOnEdt()
+                } else {
+                    relayoutAllOnEdt()
+                }
+            }
+        }
+    }
+
+    /**
      * 关闭指定主播在所有屏幕上的弹窗，先触发轻落淡出动画再销毁窗口句柄。
      *
      * @param liveStartAtMillis 传非空表示用户点 × 或操作关闭，本场直播将记入已关闭集合。
@@ -391,28 +1068,33 @@ object LiveAlertPopupManager {
             if (liveStartAtMillis != null) {
                 dismissedLiveKeys.add("$streamerId:$liveStartAtMillis")
             }
-            val group = activePopups[streamerId] ?: return@invokeLater
-            if (group.dismissing.value) return@invokeLater
-
-            group.dismissing.value = true
-            group.disposeTimer?.stop()
-            val timer = Timer(135) {
-                val current = activePopups[streamerId]
-                if (current === group) {
-                    activePopups.remove(streamerId)
+            if (beginDismissOnEdt(streamerId)) {
+                if (activePopups.isEmpty) {
+                    stopDisplayWatchdogOnEdt()
+                } else {
+                    relayoutAllOnEdt()
                 }
-                group.dialogs.forEach { dialog ->
-                    runCatching {
-                        dialog.isVisible = false
-                        dialog.dispose()
-                    }
-                }
-            }.apply {
-                isRepeats = false
             }
-            group.disposeTimer = timer
-            timer.start()
         }
+    }
+
+    private fun beginDismissOnEdt(streamerId: String): Boolean {
+        val group = activePopups.remove(streamerId) ?: return false
+        if (group.dismissing.value) return false
+
+        group.dismissing.value = true
+        dismissingPopups.add(group)
+        group.disposeTimer?.stop()
+        val timer = Timer(135) {
+            dismissingPopups.remove(group)
+            group.entries.forEach(::disposeEntry)
+            group.entries.clear()
+        }.apply {
+            isRepeats = false
+        }
+        group.disposeTimer = timer
+        timer.start()
+        return true
     }
 
     /**
@@ -420,16 +1102,19 @@ object LiveAlertPopupManager {
      */
     fun dismissAll() {
         SwingUtilities.invokeLater {
-            activePopups.values.forEach { group ->
+            stopDisplayWatchdogOnEdt()
+            activePopups.values().forEach { group ->
                 group.disposeTimer?.stop()
-                group.dialogs.forEach { dialog ->
-                    runCatching {
-                        dialog.isVisible = false
-                        dialog.dispose()
-                    }
-                }
+                group.entries.forEach(::disposeEntry)
+                group.entries.clear()
             }
             activePopups.clear()
+            dismissingPopups.forEach { group ->
+                group.disposeTimer?.stop()
+                group.entries.forEach(::disposeEntry)
+                group.entries.clear()
+            }
+            dismissingPopups.clear()
         }
     }
 }

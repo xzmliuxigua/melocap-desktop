@@ -2,7 +2,9 @@ package com.liverec.desktop.ui.components
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.ui.WindowsWindowTheme
+import com.sun.jna.Function
 import com.sun.jna.Native
+import com.sun.jna.NativeLibrary
 import com.sun.jna.Platform
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.User32
@@ -51,10 +53,25 @@ internal object WindowsNativeWindowOps {
     private const val SM_SWAPBUTTON = 23
     private const val VK_LBUTTON = 0x01
     private const val VK_RBUTTON = 0x02
+    private const val SWP_NOSIZE = 0x0001
     private const val SWP_NOZORDER = 0x0004
     private const val SWP_NOACTIVATE = 0x0010
     private const val CANCEL_TIMEOUT_MS = 100
     private const val MAX_TRAVERSED_HWNDS = 64
+
+    private val getDpiForWindowFn: Function? by lazy {
+        if (!Platform.isWindows()) null
+        else runCatching {
+            NativeLibrary.getInstance("user32").getFunction("GetDpiForWindow", Function.ALT_CONVENTION)
+        }.getOrNull()
+    }
+
+    private val getDpiForMonitorFn: Function? by lazy {
+        if (!Platform.isWindows()) null
+        else runCatching {
+            NativeLibrary.getInstance("shcore").getFunction("GetDpiForMonitor", Function.ALT_CONVENTION)
+        }.getOrNull()
+    }
 
     internal const val WS_EX_DLGMODALFRAME = 0x00000001
     internal const val WS_EX_TOPMOST = 0x00000008
@@ -425,6 +442,120 @@ internal object WindowsNativeWindowOps {
         }.getOrNull()
     }
 
+    /** Win32 显示器物理像素边界与可用工作区（已扣除任务栏区域）。 */
+    internal data class PhysicalMonitorMetrics(
+        val monitorRect: Rectangle,
+        val workRect: Rectangle,
+    )
+
+    /** 枚举到的 Win32 显示器完整信息（含设备名与按显示器实测的 DPI 缩放，0.0 表示未知）。 */
+    internal data class PhysicalMonitorInfo(
+        val deviceName: String,
+        val monitorRect: Rectangle,
+        val workRect: Rectangle,
+        val scaleX: Double = 0.0,
+        val scaleY: Double = 0.0,
+    )
+
+    /** 枚举当前系统全部活跃的 Win32 物理显示器及其工作区与实时 DPI。 */
+    fun enumeratePhysicalMonitors(): List<PhysicalMonitorInfo> {
+        if (!Platform.isWindows()) return emptyList()
+        val results = ArrayList<PhysicalMonitorInfo>()
+        runCatching {
+            val callback = WinUser.MONITORENUMPROC { hMonitor, _, _, _ ->
+                runCatching {
+                    val info = WinUser.MONITORINFOEX().apply { cbSize = size() }
+                    if (!User32.INSTANCE.GetMonitorInfo(hMonitor, info).booleanValue()) return@runCatching
+                    val mon = info.rcMonitor
+                    val work = info.rcWork
+                    val monW = mon.right - mon.left
+                    val monH = mon.bottom - mon.top
+                    val workW = work.right - work.left
+                    val workH = work.bottom - work.top
+                    if (monW <= 0 || monH <= 0 || workW <= 0 || workH <= 0) return@runCatching
+                    val (sx, sy) = queryMonitorDpiScale(hMonitor)
+                    results += PhysicalMonitorInfo(
+                        deviceName = Native.toString(info.szDevice),
+                        monitorRect = Rectangle(mon.left, mon.top, monW, monH),
+                        workRect = Rectangle(work.left, work.top, workW, workH),
+                        scaleX = sx,
+                        scaleY = sy,
+                    )
+                }
+                1
+            }
+            User32.INSTANCE.EnumDisplayMonitors(null, null, callback, WinDef.LPARAM(0L))
+        }
+        return results
+    }
+
+    /** 读取窗口当前重叠面积最大显示器对应的 Win32 设备名（如 `\\.\DISPLAY1`）。 */
+    fun getWindowMonitorDeviceName(window: Window): String? {
+        if (!Platform.isWindows() || !window.isDisplayable) return null
+        return runCatching {
+            val hwnd = resolveHwnd(window) ?: return@runCatching null
+            val hMonitor = User32.INSTANCE.MonitorFromWindow(hwnd, WinUser.MONITOR_DEFAULTTONEAREST)
+                ?: return@runCatching null
+            val info = WinUser.MONITORINFOEX().apply { cbSize = size() }
+            if (!User32.INSTANCE.GetMonitorInfo(hMonitor, info).booleanValue()) return@runCatching null
+            Native.toString(info.szDevice).takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    private fun queryMonitorDpiScale(hMonitor: WinUser.HMONITOR): Pair<Double, Double> {
+        val fn = getDpiForMonitorFn ?: return 0.0 to 0.0
+        return runCatching {
+            val dpiX = IntByReference()
+            val dpiY = IntByReference()
+            val hr = fn.invokeInt(arrayOf(hMonitor, 0, dpiX, dpiY))
+            if (hr == 0 && dpiX.value in 48..960 && dpiY.value in 48..960) {
+                (dpiX.value / 96.0) to (dpiY.value / 96.0)
+            } else {
+                0.0 to 0.0
+            }
+        }.getOrDefault(0.0 to 0.0)
+    }
+
+    /** 读取窗口所在显示器的 Win32 实时物理边界与可用工作区（自动扣除任务栏）。 */
+    fun getPhysicalMonitorMetrics(window: Window): PhysicalMonitorMetrics? {
+        if (!Platform.isWindows() || !window.isDisplayable) return null
+        return runCatching {
+            val hwnd = resolveHwnd(window) ?: return@runCatching null
+            val hMonitor = User32.INSTANCE.MonitorFromWindow(hwnd, WinUser.MONITOR_DEFAULTTONEAREST)
+                ?: return@runCatching null
+            val info = WinUser.MONITORINFO().apply { cbSize = size() }
+            if (!User32.INSTANCE.GetMonitorInfo(hMonitor, info).booleanValue()) return@runCatching null
+            val mon = info.rcMonitor
+            val work = info.rcWork
+            val monW = mon.right - mon.left
+            val monH = mon.bottom - mon.top
+            val workW = work.right - work.left
+            val workH = work.bottom - work.top
+            if (monW <= 0 || monH <= 0 || workW <= 0 || workH <= 0) return@runCatching null
+            PhysicalMonitorMetrics(
+                monitorRect = Rectangle(mon.left, mon.top, monW, monH),
+                workRect = Rectangle(work.left, work.top, workW, workH),
+            )
+        }.getOrNull()
+    }
+
+    /** 仅移动窗口的 Win32 物理左上角坐标，不改写尺寸，避免干扰 AWT 内部逻辑宽高核算。 */
+    fun movePhysicalWindow(window: Window, x: Int, y: Int): Boolean {
+        if (!Platform.isWindows() || !window.isDisplayable) return false
+        return runCatching {
+            val frameHwnd = resolveHwnd(window) ?: return@runCatching false
+            User32.INSTANCE.SetWindowPos(
+                frameHwnd,
+                null,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE,
+            )
+        }.getOrDefault(false)
+    }
+
     /** 直接以 Win32 物理像素设置窗口位置与尺寸，避免 125%/150% DPI 左/顶边缩放对侧 1px 抖动。 */
     fun setPhysicalWindowBounds(window: Window, x: Int, y: Int, width: Int, height: Int): Boolean {
         if (!Platform.isWindows() || !window.isDisplayable) return false
@@ -440,6 +571,21 @@ internal object WindowsNativeWindowOps {
                 SWP_NOZORDER or SWP_NOACTIVATE,
             )
         }.getOrDefault(false)
+    }
+
+    /** 优先通过 Win32 `GetDpiForWindow` 读取窗口实时 DPI 缩放因子，不可用时回退 AWT 变换。 */
+    fun getWindowDpiScale(window: Window): Pair<Double, Double> {
+        if (Platform.isWindows() && window.isDisplayable) {
+            val dpi = runCatching {
+                val hwnd = resolveHwnd(window) ?: return@runCatching 0
+                getDpiForWindowFn?.invokeInt(arrayOf(hwnd)) ?: 0
+            }.getOrDefault(0)
+            if (dpi in 48..960) {
+                val scale = dpi / 96.0
+                return scale to scale
+            }
+        }
+        return getDpiScale(window)
     }
 
     /** 读取窗口所在显示器的 DPI 缩放因子（1.0 / 1.25 / 1.5 / 2.0 等）。 */
