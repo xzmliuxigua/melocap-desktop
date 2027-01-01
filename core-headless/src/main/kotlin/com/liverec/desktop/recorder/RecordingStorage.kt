@@ -66,6 +66,16 @@ object RecordingStorage {
         }
     }
 
+    fun customRootDirectoryForTest(): File? = customRoot
+
+    fun setRootDirectoryForTest(dir: File?) {
+        val prev = customRoot?.absolutePath
+        customRoot = dir
+        if (prev != dir?.absolutePath) {
+            notifyChanged()
+        }
+    }
+
     fun root(override: File? = null): File {
         if (override != null) return override
         customRoot?.let { return it }

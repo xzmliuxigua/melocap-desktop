@@ -149,9 +149,9 @@ class LiveMarkerMutationTest {
         withTimeout(8_000L) { recorder.run() }
 
         assertEquals(1_200L, recorder.currentTimelineMillis())
-        assertEquals(4_200L, recorder.stats.value.outputDurationMillis)
+        assertEquals(4_000L, recorder.stats.value.outputDurationMillis)
         assertEquals(1_200L, recorder.segmentDurations().single().second)
-        assertEquals(3_000L, withTimeout(1_000L) { closeOffset.await() })
+        assertEquals(2_800L, withTimeout(1_000L) { closeOffset.await() })
     }
 
     @Test

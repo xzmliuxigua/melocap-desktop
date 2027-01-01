@@ -526,7 +526,15 @@ class Batch1AuditFixesTest {
 
     @Test
     fun `MonitorHost shutdown prevents combine collector restart and RecordingController beginShutdown blocks new starts`() = runBlocking {
-        MonitorHost.init()
+        val prevRoot = com.liverec.desktop.recorder.RecordingStorage.customRootDirectoryForTest()
+        val isolatedDir = tempFolder.newFolder("monitor_host_shutdown")
+        val recDir = File(isolatedDir, "recordings").apply { mkdirs() }
+        val isolatedStore = MonitorStore(File(isolatedDir, "monitor.json"))
+        val isolatedDirFile = File(isolatedDir, "room_directory.json")
+        isolatedStore.updateConfig { it.copy(recordingRootPath = recDir.absolutePath) }
+        isolatedStore.flush()
+        com.liverec.desktop.recorder.RecordingStorage.setRootDirectory(recDir)
+        MonitorHost.initWithStoreForTest(isolatedStore, directoryStoreFile = isolatedDirFile)
         try {
             MonitorHost.shutdown()
             MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = 45) }
@@ -542,15 +550,15 @@ class Batch1AuditFixesTest {
             )
         } finally {
             com.liverec.desktop.recorder.RecordingController.resetShutdownForTest()
-            MonitorHost.clearShutdownForTest()
-            MonitorHost.store.updateConfig { it.copy(pollIntervalSeconds = MonitorConfig.DEFAULT_POLL_SECONDS) }
+            MonitorHost.resetForTest()
+            com.liverec.desktop.recorder.RecordingStorage.setRootDirectoryForTest(prevRoot)
         }
     }
 
     @Test
     fun `Douyin requests attach configured Cookie and pullTsOnce preserves FFmpeg exit error`() = runBlocking {
-        com.liverec.desktop.data.Credentials.init()
-        val prevCookie = com.liverec.desktop.data.Credentials.cookieFor(PlatformId.DOUYIN)
+        val credsFile = File(tempFolder.newFolder("douyin_creds"), "credentials.json")
+        com.liverec.desktop.data.Credentials.initForTest(credsFile)
         try {
             com.liverec.desktop.data.Credentials.set(PlatformId.DOUYIN, "sessionid=test_cookie_xyz")
             var capturedCookie: String? = null
@@ -574,11 +582,7 @@ class Batch1AuditFixesTest {
             com.liverec.desktop.platform.douyin.douyinGetText(mockClient, "https://webcast.amemv.com/test")
             assertEquals("sessionid=test_cookie_xyz", capturedCookie)
         } finally {
-            if (prevCookie != null) {
-                com.liverec.desktop.data.Credentials.set(PlatformId.DOUYIN, prevCookie)
-            } else {
-                com.liverec.desktop.data.Credentials.clear(PlatformId.DOUYIN)
-            }
+            com.liverec.desktop.data.Credentials.resetForTest()
         }
 
         // 验证 pullTsOnce 在管道进程非零立即退出时保留退出码与 stderr，而不只报 "读不到 FLV 文件头"

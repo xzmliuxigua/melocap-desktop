@@ -1353,5 +1353,9 @@
   "开源免费 · 6~8G 显存可跑 · 网盘直导或 Ollama 拉取": "Código abierto y gratis · Funciona con 6-8 GB VRAM · Pack u Ollama",
   "强术语约束字幕、中英日韩长句润色、家用 3060/4060 显卡批量翻录播": "Subtítulos con glosario estricto, pulido de frases largas CJK/EN, lotes en GPU 3060/4060",
   "阿里通义千问 3 代 8B 开源模型，中英日韩理解、上下文润色与严格遵循术语表能力显著强于 Qwen2.5-7B；支持网盘一键导入或 Ollama 直接拉取。": "Modelo abierto Qwen3 8B de Alibaba con mejor comprensión CJK/EN, contexto y seguimiento de glosario que Qwen2.5-7B. Admite importación en un clic u Ollama.",
-  "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run qwen3:8b": "Descomprime el paquete de PC y ejecuta el .bat de Ollama, o ejecuta ollama run qwen3:8b en la terminal"
+  "解压电脑版网盘包双击「一键导入Ollama.bat」，或在终端执行 ollama run qwen3:8b": "Descomprime el paquete de PC y ejecuta el .bat de Ollama, o ejecuta ollama run qwen3:8b en la terminal",
+  "录制引擎模式": "Modo del motor de grabación",
+  "轻后台模式可在退出界面后低内存挂机盯开播/录制/弹幕；若遇兼容问题可切回进程内录制": "El modo ligero en segundo plano mantiene la detección, grabación y danmaku con bajo uso de memoria tras cerrar la interfaz; cambia a grabación en proceso si hay problemas de compatibilidad",
+  "进程内录制（回退）": "Grabación en proceso (alternativa)",
+  "轻后台挂机（推荐）": "Segundo plano ligero (recomendado)"
 }

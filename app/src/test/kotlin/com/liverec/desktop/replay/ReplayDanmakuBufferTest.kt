@@ -3,6 +3,7 @@ package com.liverec.desktop.replay
 import com.liverec.desktop.danmaku.DanmakuItem
 import com.liverec.desktop.danmaku.DanmakuKind
 import com.liverec.desktop.danmaku.GiftMeta
+import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.platform.PlatformId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -93,12 +94,12 @@ class ReplayDanmakuBufferTest {
     fun `ASS export emits rebased dialogue and clipped super chat cards but skips empty ranges`() {
         val buffer = ReplayDanmakuBuffer(10_000)
         val output = File(temp.root, "replay.ass")
-        assertFalse(buffer.exportAss(1_000, 4_000, output))
+        assertFalse(buffer.exportAss(1_000, 4_000, output, style = DanmakuStyleConfig()))
         assertFalse(output.exists())
         buffer.append(item(100, "outside"))
         buffer.append(item(1_500, "replay chat"))
         buffer.append(item(500, "highlight message", DanmakuKind.SUPER_CHAT, 2_000))
-        assertTrue(buffer.exportAss(1_000, 4_000, output))
+        assertTrue(buffer.exportAss(1_000, 4_000, output, style = DanmakuStyleConfig()))
         val ass = output.readText()
         assertTrue(ass.contains("[Events]"))
         assertTrue(ass.lineSequence().any { it.startsWith("Dialogue: 0,0:00:00.50,") && it.endsWith("replay chat") })
@@ -119,7 +120,7 @@ class ReplayDanmakuBufferTest {
         ))
         val output = File(temp.root, "gift-replay.ass")
 
-        assertTrue(buffer.exportAss(1_000, 4_000, output))
+        assertTrue(buffer.exportAss(1_000, 4_000, output, style = DanmakuStyleConfig()))
 
         val dialogues = output.readLines().filter { it.startsWith("Dialogue: ") }
         assertTrue(dialogues.any { it.contains(",Danmaku,") && it.endsWith("replay chat") })
@@ -140,7 +141,7 @@ class ReplayDanmakuBufferTest {
         buffer.append(item(2_000, "旧礼物", DanmakuKind.GIFT).copy(price = DanmakuItem.PRICE_UNKNOWN))
         val output = File(temp.root, "legacy-gift-replay.ass")
 
-        assertTrue(buffer.exportAss(1_000, 4_000, output))
+        assertTrue(buffer.exportAss(1_000, 4_000, output, style = DanmakuStyleConfig()))
 
         val dialogues = output.readLines().filter { it.startsWith("Dialogue: ") }
         assertTrue(dialogues.any {

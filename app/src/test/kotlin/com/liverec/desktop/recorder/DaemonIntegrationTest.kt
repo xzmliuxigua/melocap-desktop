@@ -42,6 +42,7 @@ class DaemonIntegrationTest {
     val temp = TemporaryFolder()
 
     private lateinit var recRoot: File
+    private var previousRecRoot: File? = null
     private lateinit var stateFile: File
     private lateinit var logFile: File
     private lateinit var flvServer: ServerSocket
@@ -49,6 +50,7 @@ class DaemonIntegrationTest {
 
     @Before
     fun setUp() {
+        previousRecRoot = RecordingStorage.customRootDirectoryForTest()
         recRoot = temp.newFolder("recordings")
         stateFile = File(temp.root, "daemon.json")
         logFile = File(temp.root, "daemon.log")
@@ -65,6 +67,7 @@ class DaemonIntegrationTest {
         flvRunning.set(false)
         runCatching { flvServer.close() }
         runCatching { DaemonRuntime.shutdown() }
+        RecordingController.removeSessionForTest("bilibili:888")
         DaemonRuntime.stateFileOverrideForTest = null
         DaemonRuntime.logFileOverrideForTest = null
         DaemonRuntime.javaExeOverrideForTest = null
@@ -73,6 +76,7 @@ class DaemonIntegrationTest {
         Credentials.inMemoryOverrideProvider = null
         RecordingController.resetShutdownForTest()
         RecordingController.setRecordingBackendModeProviderForTest { MonitorConfig.RECORDING_BACKEND_AUTO }
+        RecordingStorage.setRootDirectoryForTest(previousRecRoot)
     }
 
     private fun startSyntheticFlvServer() {
@@ -111,7 +115,7 @@ class DaemonIntegrationTest {
 
     private fun requireDaemonBuilt() {
         val pair = DaemonRuntime.discoverLaunchPair()
-        assertNotNull("Expected built daemon runtime & jar (run :daemon-headless:buildDaemonRuntime first)", pair)
+        assertNotNull("Expected built daemon jar/runtime (run :daemon-headless:daemonFatJar or :daemon-headless:buildDaemonRuntime first)", pair)
     }
 
     @Test
@@ -187,14 +191,18 @@ class DaemonIntegrationTest {
             override suspend fun run() = Unit
             override fun stop() { stopCalls.incrementAndGet() }
         }
-        RecordingController.attachBackendForTest("bilibili:888", fakeGuardBackend)
-
-        // 验证 detachShuttingDown 阻止 stop()
-        assertTrue(RecordingController.beginDetachShutdown())
-        RecordingController.stop("bilibili:888")
-        assertEquals("detachShuttingDown must block stop on detachable sessions", 0, stopCalls.get())
-        RecordingController.removeSessionForTest("bilibili:888")
-        RecordingController.resetShutdownForTest()
+        val fakeGuardJob = kotlinx.coroutines.Job()
+        RecordingController.attachBackendForTest("bilibili:888", fakeGuardBackend, job = fakeGuardJob)
+        try {
+            // 验证 detachShuttingDown 阻止 stop()
+            assertTrue(RecordingController.beginDetachShutdown())
+            RecordingController.stop("bilibili:888")
+            assertEquals("detachShuttingDown must block stop on detachable sessions", 0, stopCalls.get())
+        } finally {
+            fakeGuardJob.cancel()
+            RecordingController.removeSessionForTest("bilibili:888")
+            RecordingController.resetShutdownForTest()
+        }
 
         // 验证真实后台会话启动 & detach
         val startRes = DaemonRuntime.startSession(
@@ -218,7 +226,17 @@ class DaemonIntegrationTest {
                 ),
         )
         assertTrue("Expected daemon start success: ${startRes.exceptionOrNull()}", startRes.isSuccess)
-        Thread.sleep(600L)
+        val dataDeadline = System.currentTimeMillis() + 5_000L
+        var hasRecordedData = false
+        while (System.currentTimeMillis() < dataDeadline) {
+            val active = DaemonRuntime.querySessions(conn)?.firstOrNull { it.sessionId == "it-session-888" }
+            if (active != null && active.outputDurationMillis > 0L && active.bytesTotal > 0L) {
+                hasRecordedData = true
+                break
+            }
+            Thread.sleep(50L)
+        }
+        assertTrue("Expected daemon session to record non-empty data before stop", hasRecordedData)
 
         // 验证关注名单与 Cookie 同步、脱敏与保留
         Credentials.inMemoryOverrideProvider = { p -> if (p == PlatformId.BILIBILI) "SESSDATA=handoff_secret" else null }

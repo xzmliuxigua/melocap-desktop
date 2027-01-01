@@ -57,6 +57,10 @@ object ReplayExporter {
         recordingsRoot: File = RecordingStorage.root(),
         workRoot: File = ReplayStorage.root(),
         zone: TimeZone = TimeZone.getDefault(),
+        danmakuStyle: com.liverec.desktop.data.DanmakuStyleConfig = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
+            ?: com.liverec.desktop.data.DanmakuStyleConfig(),
+        sessionDirTemplate: String = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.sessionDirNameTemplate
+            ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE,
     ): Result<ReplayExportOutcome> {
         var workDir: File? = null
         return runCatching {
@@ -131,14 +135,12 @@ object ReplayExporter {
 
                     val assTmp = File(dir, "${RecordingStorage.DANMAKU_ASS_NAME}.tmp")
                     runCatching {
-                        val assStyle = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.danmakuStyle
-                            ?: com.liverec.desktop.data.DanmakuStyleConfig()
                         val ass = DanmakuExport.toCombinedAss(
                             items = exportItems,
                             width = 1920,
                             height = 1080,
                             title = metadata.displayName ?: metadata.anchorName,
-                            style = assStyle,
+                            style = danmakuStyle,
                             includeNormal = true,
                             includeSuperChat = true,
                             includeGiftBanners = true,
@@ -208,8 +210,6 @@ object ReplayExporter {
                     replayPeakBurstCount = metadata.replayPeakBurstCount,
                     replayHighlightScore = metadata.replayHighlightScore?.takeIf { it.isFinite() },
                 )
-                val sessionDirTemplate = com.liverec.desktop.monitor.MonitorHost.currentConfigOrNull()?.sessionDirNameTemplate
-                    ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_SESSION_DIR_TEMPLATE
                 val sessionDir = RecordingStorage.importReplaySession(
                     mp4Source = outTmp,
                     meta = meta,
