@@ -1,6 +1,8 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.ContextMenuArea
+import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -77,6 +79,7 @@ import com.liverec.desktop.sniffer.SnifferImageRepository
 import com.liverec.desktop.sniffer.SnifferPreviewSession
 import com.liverec.desktop.sniffer.SnifferResourceKind
 import com.liverec.desktop.sniffer.SnifferSizeFilter
+import com.liverec.desktop.sniffer.SnifferSortMode
 import com.liverec.desktop.sniffer.WebPageSnifferEngine
 import com.liverec.desktop.sniffer.WebPageSnifferService
 import com.liverec.desktop.sniffer.WebPageSnifferUiState
@@ -157,12 +160,14 @@ fun ResourceSnifferDialog(
     var webPageUrlInput by remember { mutableStateOf(webPageState.activeUrl) }
     var webSelectedKind by remember { mutableStateOf<SnifferResourceKind?>(null) }
     var webSizeFilter by remember { mutableStateOf(SnifferSizeFilter.KB_20) }
+    var webSortMode by remember { mutableStateOf(SnifferSortMode.DEFAULT) }
     var webSearchQuery by remember { mutableStateOf("") }
     var webSelectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // --- 实时代理嗅探过滤与勾选状态 ---
     var liveSelectedKind by remember { mutableStateOf<SnifferResourceKind?>(null) }
     var liveSizeFilter by remember { mutableStateOf(SnifferSizeFilter.KB_20) }
+    var liveSortMode by remember { mutableStateOf(SnifferSortMode.DEFAULT) }
     var liveSearchQuery by remember { mutableStateOf("") }
     var liveSelectedKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
 
@@ -737,6 +742,8 @@ fun ResourceSnifferDialog(
                             onSelectKind = { webSelectedKind = it },
                             sizeFilter = webSizeFilter,
                             onSelectSizeFilter = { webSizeFilter = it },
+                            sortMode = webSortMode,
+                            onSelectSortMode = { webSortMode = it },
                             searchQuery = webSearchQuery,
                             onSearchQueryChange = { webSearchQuery = it },
                             selectedKeys = webSelectedKeys,
@@ -748,6 +755,9 @@ fun ResourceSnifferDialog(
                                 WebPageSnifferService.clearCaptured()
                                 webSelectedKeys = emptySet()
                             },
+                            onSizeResolved = { key, bytes ->
+                                WebPageSnifferService.updateResourceSize(key, bytes, overwriteExisting = false)
+                            },
                             onRecordLive = ::handleRecordLive,
                             onDownloadResource = { resource, jumpToQueue ->
                                 downloadManager.enqueue(resource)
@@ -755,7 +765,8 @@ fun ResourceSnifferDialog(
                                 if (jumpToQueue) activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
                             },
                             onBatchDownload = { batch ->
-                                handleBatchDownload(batch) { webSelectedKeys = emptySet() }
+                                val batchKeys = batch.mapTo(HashSet()) { it.dedupKey }
+                                handleBatchDownload(batch) { webSelectedKeys = webSelectedKeys - batchKeys }
                             },
                             onCopyUrl = { copyResourceUrl(it) },
                             onOpenDownloadedDir = ::handleOpenDownloadedDir,
@@ -777,6 +788,8 @@ fun ResourceSnifferDialog(
                             onSelectKind = { liveSelectedKind = it },
                             sizeFilter = liveSizeFilter,
                             onSelectSizeFilter = { liveSizeFilter = it },
+                            sortMode = liveSortMode,
+                            onSelectSortMode = { liveSortMode = it },
                             searchQuery = liveSearchQuery,
                             onSearchQueryChange = { liveSearchQuery = it },
                             selectedKeys = liveSelectedKeys,
@@ -788,6 +801,9 @@ fun ResourceSnifferDialog(
                                 ChannelsSnifferService.clearCaptured()
                                 liveSelectedKeys = emptySet()
                             },
+                            onSizeResolved = { key, bytes ->
+                                ChannelsSnifferService.updateResourceSize(key, bytes, overwriteExisting = false)
+                            },
                             onRecordLive = ::handleRecordLive,
                             onDownloadResource = { resource, jumpToQueue ->
                                 if (resource.kind == SnifferResourceKind.LIVE) {
@@ -798,7 +814,8 @@ fun ResourceSnifferDialog(
                                 if (jumpToQueue) activeTab = SnifferDialogTab.DOWNLOAD_QUEUE
                             },
                             onBatchDownload = { batch ->
-                                handleBatchDownload(batch) { liveSelectedKeys = emptySet() }
+                                val batchKeys = batch.mapTo(HashSet()) { it.dedupKey }
+                                handleBatchDownload(batch) { liveSelectedKeys = liveSelectedKeys - batchKeys }
                             },
                             onCopyUrl = { copyResourceUrl(it) },
                             onOpenDownloadedDir = ::handleOpenDownloadedDir,
@@ -1036,6 +1053,8 @@ private fun ColumnScope.WebPageSnifferTabBody(
     onSelectKind: (SnifferResourceKind?) -> Unit,
     sizeFilter: SnifferSizeFilter,
     onSelectSizeFilter: (SnifferSizeFilter) -> Unit,
+    sortMode: SnifferSortMode,
+    onSelectSortMode: (SnifferSortMode) -> Unit,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     selectedKeys: Set<String>,
@@ -1044,6 +1063,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
     onAnchorNameChange: (String) -> Unit,
     toastFeedback: String?,
     onClearList: () -> Unit,
+    onSizeResolved: (String, Long) -> Unit,
     onRecordLive: (CapturedResource) -> Unit,
     onDownloadResource: (CapturedResource, Boolean) -> Unit,
     onBatchDownload: (List<CapturedResource>) -> Unit,
@@ -1135,6 +1155,8 @@ private fun ColumnScope.WebPageSnifferTabBody(
         onSelectKind = onSelectKind,
         sizeFilter = sizeFilter,
         onSelectSizeFilter = onSelectSizeFilter,
+        sortMode = sortMode,
+        onSelectSortMode = onSelectSortMode,
         searchQuery = searchQuery,
         onSearchQueryChange = onSearchQueryChange,
         selectedKeys = selectedKeys,
@@ -1156,6 +1178,7 @@ private fun ColumnScope.WebPageSnifferTabBody(
         listMinHeight = if (authHint != null) 170.dp else 190.dp,
         listMaxHeight = 290.dp,
         onClearList = onClearList,
+        onSizeResolved = onSizeResolved,
         onRecordLive = onRecordLive,
         onDownloadResource = onDownloadResource,
         onBatchDownload = onBatchDownload,
@@ -1175,6 +1198,8 @@ private fun ColumnScope.LiveSnifferTabBody(
     onSelectKind: (SnifferResourceKind?) -> Unit,
     sizeFilter: SnifferSizeFilter,
     onSelectSizeFilter: (SnifferSizeFilter) -> Unit,
+    sortMode: SnifferSortMode,
+    onSelectSortMode: (SnifferSortMode) -> Unit,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     selectedKeys: Set<String>,
@@ -1183,6 +1208,7 @@ private fun ColumnScope.LiveSnifferTabBody(
     onAnchorNameChange: (String) -> Unit,
     toastFeedback: String?,
     onClearList: () -> Unit,
+    onSizeResolved: (String, Long) -> Unit,
     onRecordLive: (CapturedResource) -> Unit,
     onDownloadResource: (CapturedResource, Boolean) -> Unit,
     onBatchDownload: (List<CapturedResource>) -> Unit,
@@ -1193,8 +1219,8 @@ private fun ColumnScope.LiveSnifferTabBody(
 ) {
     val language = LocalAppLanguage.current
     val bannerText = when {
-        state.errorMessage != null -> localizeSnifferDynamicMessage(language, state.errorMessage)
         toastFeedback != null -> toastFeedback
+        state.errorMessage != null -> localizeSnifferDynamicMessage(language, state.errorMessage)
         !state.caInstalled -> tr("首次嗅探 HTTPS 资源（视频号、桌面客户端媒体）请先点右上角「安装本机证书」；网银/微信聊天/支付默认自动直通跳过")
         !state.statusMessage.isNullOrBlank() -> buildString {
             append(localizeSnifferDynamicMessage(language, state.statusMessage))
@@ -1206,9 +1232,9 @@ private fun ColumnScope.LiveSnifferTabBody(
     }
     SnifferStatusBanner(
         text = bannerText,
-        isError = state.errorMessage != null,
-        isToast = state.errorMessage == null && toastFeedback != null,
-        isWarn = state.errorMessage == null && toastFeedback == null && !state.caInstalled,
+        isError = toastFeedback == null && state.errorMessage != null,
+        isToast = toastFeedback != null,
+        isWarn = toastFeedback == null && state.errorMessage == null && !state.caInstalled,
     )
 
     val showLiveNoteBar = state.captureScope == SnifferCaptureScope.CHANNELS_ONLY ||
@@ -1222,6 +1248,8 @@ private fun ColumnScope.LiveSnifferTabBody(
         onSelectKind = onSelectKind,
         sizeFilter = sizeFilter,
         onSelectSizeFilter = onSelectSizeFilter,
+        sortMode = sortMode,
+        onSelectSortMode = onSelectSortMode,
         searchQuery = searchQuery,
         onSearchQueryChange = onSearchQueryChange,
         selectedKeys = selectedKeys,
@@ -1239,6 +1267,7 @@ private fun ColumnScope.LiveSnifferTabBody(
         listMinHeight = 210.dp,
         listMaxHeight = 330.dp,
         onClearList = onClearList,
+        onSizeResolved = onSizeResolved,
         onRecordLive = onRecordLive,
         onDownloadResource = onDownloadResource,
         onBatchDownload = onBatchDownload,
@@ -1375,6 +1404,24 @@ private fun SnifferStatusBanner(
     }
 }
 
+internal fun resolveSnifferEffectiveSize(
+    resource: CapturedResource,
+    task: SnifferDownloadTask?,
+): Long {
+    if (resource.kind == SnifferResourceKind.LIVE) return -1L
+    if (resource.contentLength > 0L) return resource.contentLength
+    if (task != null) {
+        if (task.phase == SnifferDownloadPhase.COMPLETED) {
+            val doneLen = task.downloadedBytes.takeIf { it > 0L }
+                ?: task.outputFile?.takeIf { it.isFile }?.length()?.takeIf { it > 0L }
+            if (doneLen != null) return doneLen
+        }
+        if (task.totalBytes > 0L) return task.totalBytes
+    }
+    return -1L
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ColumnScope.CapturedResourceWorkspace(
     resources: List<CapturedResource>,
@@ -1384,6 +1431,8 @@ private fun ColumnScope.CapturedResourceWorkspace(
     onSelectKind: (SnifferResourceKind?) -> Unit,
     sizeFilter: SnifferSizeFilter,
     onSelectSizeFilter: (SnifferSizeFilter) -> Unit,
+    sortMode: SnifferSortMode,
+    onSelectSortMode: (SnifferSortMode) -> Unit,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     selectedKeys: Set<String>,
@@ -1401,6 +1450,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
     listMinHeight: androidx.compose.ui.unit.Dp,
     listMaxHeight: androidx.compose.ui.unit.Dp,
     onClearList: () -> Unit,
+    onSizeResolved: (String, Long) -> Unit,
     onRecordLive: (CapturedResource) -> Unit,
     onDownloadResource: (CapturedResource, Boolean) -> Unit,
     onBatchDownload: (List<CapturedResource>) -> Unit,
@@ -1414,8 +1464,14 @@ private fun ColumnScope.CapturedResourceWorkspace(
     val countsByKind = remember(resources) {
         SnifferResourceKind.entries.associateWith { kind -> resources.count { it.kind == kind } }
     }
-    val filteredResources = remember(resources, selectedKind, sizeFilter, searchQuery) {
-        resources.filter { SnifferClassifier.matchesFilter(it, selectedKind, sizeFilter, searchQuery) }
+    val filteredResources = remember(resources, taskByDedupKey, selectedKind, sizeFilter, sortMode, searchQuery) {
+        val matched = resources.filter { res ->
+            val effectiveSize = resolveSnifferEffectiveSize(res, taskByDedupKey[res.dedupKey])
+            SnifferClassifier.matchesFilter(res, selectedKind, sizeFilter, searchQuery, effectiveSize = effectiveSize)
+        }
+        SnifferClassifier.sortResources(matched, sortMode) { res ->
+            resolveSnifferEffectiveSize(res, taskByDedupKey[res.dedupKey])
+        }
     }
     val filteredImages = remember(filteredResources) {
         filteredResources.filter { it.kind == SnifferResourceKind.IMAGE }
@@ -1428,28 +1484,41 @@ private fun ColumnScope.CapturedResourceWorkspace(
             .ifEmpty { filteredResources }
     }
 
-    // 1. 分类计数胶囊栏
+    // 1. 分类计数胶囊栏 + 右侧文件大小排序选择器
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        DesktopFilterPill(
-            selected = selectedKind == null,
-            onClick = { onSelectKind(null) },
-            label = tr("全部 ({0})", resources.size),
-        )
-        SnifferResourceKind.entries.forEach { kind ->
-            val count = countsByKind[kind] ?: 0
-            val kindLabel = localizeSnifferKind(language, kind)
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             DesktopFilterPill(
-                selected = selectedKind == kind,
-                onClick = { onSelectKind(kind) },
-                label = if (count > 0) "$kindLabel ($count)" else kindLabel,
-                leadingIcon = iconForKind(kind),
-                leadingColor = if (selectedKind == kind) AppleColors.Accent else tintForKind(kind),
+                selected = selectedKind == null,
+                onClick = { onSelectKind(null) },
+                label = tr("全部 ({0})", resources.size),
             )
+            SnifferResourceKind.entries.forEach { kind ->
+                val count = countsByKind[kind] ?: 0
+                val kindLabel = localizeSnifferKind(language, kind)
+                DesktopFilterPill(
+                    selected = selectedKind == kind,
+                    onClick = { onSelectKind(kind) },
+                    label = if (count > 0) "$kindLabel ($count)" else kindLabel,
+                    leadingIcon = iconForKind(kind),
+                    leadingColor = if (selectedKind == kind) AppleColors.Accent else tintForKind(kind),
+                )
+            }
         }
+        DesktopDropdown(
+            options = SnifferSortMode.entries,
+            selected = sortMode,
+            labelFor = { localizeSnifferSortMode(language, it) },
+            onSelect = onSelectSortMode,
+            modifier = Modifier.widthIn(min = 132.dp, max = 200.dp),
+        )
     }
 
     // 2. 搜索 + 体积降噪 + 勾选与批量操作栏
@@ -1502,7 +1571,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             selected = sizeFilter,
             labelFor = { if (it == SnifferSizeFilter.ANY) I18nCatalog.tr(language, "全部大小") else it.label },
             onSelect = onSelectSizeFilter,
-            modifier = Modifier.width(114.dp),
+            modifier = Modifier.widthIn(min = 104.dp, max = 148.dp),
         )
 
         if (selectedVisible.isNotEmpty()) {
@@ -1513,7 +1582,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(tr("下载已选 ({0})", selectedVisible.size), fontSize = 12.sp)
+                Text(tr("下载已选 ({0})", selectedVisible.size), fontSize = 12.sp, style = TabularNumberStyle)
             }
         } else {
             DesktopSecondaryButton(
@@ -1524,17 +1593,19 @@ private fun ColumnScope.CapturedResourceWorkspace(
             ) {
                 Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                 Spacer(Modifier.width(4.dp))
-                Text(tr("下载全部 ({0})", batchAllCandidates.size), fontSize = 12.sp)
+                Text(tr("下载全部 ({0})", batchAllCandidates.size), fontSize = 12.sp, style = TabularNumberStyle)
             }
         }
 
-        DesktopGhostButton(
-            onClick = onClearList,
-            enabled = resources.isNotEmpty(),
-            modifier = Modifier.height(34.dp),
-            contentPadding = PaddingValues(horizontal = 8.dp),
-        ) {
-            Text(tr("清空"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+        AppTooltip(tr("清空当前标签下已捕获的全部资源")) {
+            DesktopGhostButton(
+                onClick = onClearList,
+                enabled = resources.isNotEmpty(),
+                modifier = Modifier.height(34.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp),
+            ) {
+                Text(tr("清空"), fontSize = 12.sp, color = AppleColors.LabelSecondary)
+            }
         }
     }
 
@@ -1562,6 +1633,11 @@ private fun ColumnScope.CapturedResourceWorkspace(
 
     // 3. 捕获资源列表
     val listState = rememberLazyListState()
+    LaunchedEffect(sortMode, selectedKind, sizeFilter, searchQuery) {
+        if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+            listState.scrollToItem(0)
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -1608,6 +1684,20 @@ private fun ColumnScope.CapturedResourceWorkspace(
                     color = AppleColors.LabelSecondary,
                     lineHeight = 16.sp,
                 )
+                if (resources.isNotEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    DesktopSecondaryButton(
+                        onClick = {
+                            onSelectKind(null)
+                            onSelectSizeFilter(SnifferSizeFilter.ANY)
+                            onSearchQueryChange("")
+                        },
+                        modifier = Modifier.height(30.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp),
+                    ) {
+                        Text(tr("重置筛选"), fontSize = 12.sp)
+                    }
+                }
             }
         } else {
             val timeFmt = remember { SimpleDateFormat("HH:mm:ss", Locale.ROOT) }
@@ -1641,6 +1731,7 @@ private fun ColumnScope.CapturedResourceWorkspace(
                         onDownload = { jump -> onDownloadResource(resource, jump) },
                         onRecordLive = { onRecordLive(resource) },
                         onOpenDir = onOpenDownloadedDir,
+                        onSizeResolved = { bytes -> onSizeResolved(resource.dedupKey, bytes) },
                     )
                 }
             }
@@ -1669,7 +1760,9 @@ private fun CapturedResourceRow(
     onDownload: (jumpToQueue: Boolean) -> Unit,
     onRecordLive: () -> Unit,
     onOpenDir: (File) -> Unit,
+    onSizeResolved: (Long) -> Unit,
 ) {
+    val language = LocalAppLanguage.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val rowShape = RoundedCornerShape(10.dp)
@@ -1684,6 +1777,9 @@ private fun CapturedResourceRow(
     val existingDoneFile = remember(completedOutputFile?.absolutePath, downloadTask?.phase) {
         completedOutputFile?.takeIf { it.isFile }
     }
+    val effectiveSize = remember(resource.kind, resource.contentLength, downloadTask?.phase, downloadTask?.downloadedBytes, downloadTask?.totalBytes, existingDoneFile?.absolutePath) {
+        resolveSnifferEffectiveSize(resource, downloadTask)
+    }
 
     var resolvedThumb by remember(resource.dedupKey, thumbnail) { mutableStateOf(thumbnail) }
     LaunchedEffect(
@@ -1697,17 +1793,58 @@ private fun CapturedResourceRow(
         if (thumbnail != null) {
             resolvedThumb = thumbnail
         } else if (isImage) {
-            val localBmp = existingDoneFile?.let { file ->
-                SnifferImageRepository.shared.loadLocalImage(file, maxEdgePx = 160).getOrNull()?.bitmap
+            val localLoaded = existingDoneFile?.let { file ->
+                SnifferImageRepository.shared.loadLocalImage(file, maxEdgePx = 160).getOrNull()
             }
-            resolvedThumb = localBmp ?: SnifferImageRepository.shared.loadThumbnail(
-                resource = resource,
-                preCaptured = null,
-                maxEdgePx = 160,
-            )
+            if (localLoaded != null) {
+                if (localLoaded.byteSize > 0L && resource.contentLength <= 0L) {
+                    onSizeResolved(localLoaded.byteSize)
+                }
+                resolvedThumb = localLoaded.bitmap
+            } else {
+                resolvedThumb = SnifferImageRepository.shared.loadThumbnail(
+                    resource = resource,
+                    preCaptured = null,
+                    maxEdgePx = 160,
+                    onSizeResolved = { bytes ->
+                        if (resource.contentLength <= 0L) onSizeResolved(bytes)
+                    },
+                )
+            }
         }
     }
 
+    val isBusy = downloadTask?.phase == SnifferDownloadPhase.RUNNING ||
+        downloadTask?.phase == SnifferDownloadPhase.QUEUED
+
+    // 在右键点击时懒构建菜单项，始终捕获最新的 resource / 筛选图片列表 / 回调闭包
+    ContextMenuArea(
+        items = {
+            buildList {
+                if (isPreviewable) {
+                    add(
+                        ContextMenuItem(
+                            I18nCatalog.tr(language, if (isImage) "放大预览图片" else "内置预览播放"),
+                            onPreview,
+                        ),
+                    )
+                }
+                add(ContextMenuItem(I18nCatalog.tr(language, "复制资源直链"), onCopy))
+                if (resource.kind == SnifferResourceKind.LIVE) {
+                    if (allowChannelsDirectRecord) {
+                        add(ContextMenuItem(I18nCatalog.tr(language, "立即录制"), onRecordLive))
+                        add(ContextMenuItem(I18nCatalog.tr(language, "存为 MP4")) { onDownload(true) })
+                    } else {
+                        add(ContextMenuItem(I18nCatalog.tr(language, "录为 MP4")) { onDownload(true) })
+                    }
+                } else if (completedOutputFile != null) {
+                    add(ContextMenuItem(I18nCatalog.tr(language, "打开位置")) { onOpenDir(completedOutputFile) })
+                } else if (!isBusy) {
+                    add(ContextMenuItem(I18nCatalog.tr(language, "下载到本地")) { onDownload(false) })
+                }
+            }
+        },
+    ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1808,7 +1945,6 @@ private fun CapturedResourceRow(
                 }
             }
         }
-        val language = LocalAppLanguage.current
         if (isPreviewable) {
             AppTooltip(if (isImage) tr("点击放大预览图片") else tr("点击内置预览播放")) {
                 thumbContent()
@@ -1851,26 +1987,40 @@ private fun CapturedResourceRow(
                     color = AppleColors.LabelPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
+                    modifier = Modifier.weight(1f),
                 )
                 val sizeLabel = when {
-                    resource.contentLength > 0L -> Format.formatBytes(resource.contentLength)
+                    effectiveSize > 0L -> Format.formatBytes(effectiveSize)
                     resource.kind == SnifferResourceKind.LIVE -> tr("实时流")
                     else -> tr("未知大小")
                 }
-                Text(
-                    text = "$sizeLabel · $timeText",
-                    fontSize = 12.sp,
-                    style = TabularNumberStyle,
-                    color = AppleColors.LabelSecondary,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = sizeLabel,
+                        fontSize = 12.sp,
+                        fontWeight = if (effectiveSize > 0L) FontWeight.Medium else FontWeight.Normal,
+                        style = TabularNumberStyle,
+                        color = if (effectiveSize > 0L) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "· $timeText",
+                        fontSize = 11.5.sp,
+                        style = TabularNumberStyle,
+                        color = AppleColors.LabelSecondary,
+                        maxLines = 1,
+                    )
+                }
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "${resource.host}  ${resource.url}",
+                    text = resource.url,
                     fontSize = 12.sp,
                     color = AppleColors.LabelSecondary,
                     maxLines = 1,
@@ -1952,8 +2102,6 @@ private fun CapturedResourceRow(
                         Text(tr("打开位置"), fontSize = 12.sp)
                     }
                 } else {
-                    val isBusy = downloadTask?.phase == SnifferDownloadPhase.RUNNING ||
-                        downloadTask?.phase == SnifferDownloadPhase.QUEUED
                     DesktopPrimaryButton(
                         onClick = { onDownload(false) },
                         enabled = !isBusy,
@@ -1967,6 +2115,7 @@ private fun CapturedResourceRow(
                 }
             }
         }
+    }
     }
 }
 
@@ -2537,6 +2686,12 @@ private fun localizeSnifferPhase(language: AppLanguage, phase: SnifferDownloadPh
     SnifferDownloadPhase.COMPLETED -> I18nCatalog.tr(language, "已完成")
     SnifferDownloadPhase.FAILED -> I18nCatalog.tr(language, "失败")
     SnifferDownloadPhase.CANCELLED -> I18nCatalog.tr(language, "已取消")
+}
+
+internal fun localizeSnifferSortMode(language: AppLanguage, mode: SnifferSortMode): String = when (mode) {
+    SnifferSortMode.DEFAULT -> I18nCatalog.tr(language, "默认顺序")
+    SnifferSortMode.SIZE_DESC -> I18nCatalog.tr(language, "文件从大到小")
+    SnifferSortMode.SIZE_ASC -> I18nCatalog.tr(language, "文件从小到大")
 }
 
 internal fun localizeSnifferBadge(language: AppLanguage, badge: String): String {

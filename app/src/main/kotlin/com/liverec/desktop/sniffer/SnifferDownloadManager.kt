@@ -71,13 +71,14 @@ class SnifferDownloadManager(
     },
     private val defaultBaseDirProvider: () -> File = { defaultSnifferRoot() },
     maxConcurrent: Int = 3,
+    private val onResourceSizeResolved: (dedupKey: String, sizeBytes: Long) -> Unit = { _, _ -> },
 ) {
     private val httpClient = SnifferHttpTransport.createDirectClient(httpClient)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val semaphore = Semaphore(maxConcurrent.coerceIn(1, 8))
     private val runningJobs = ConcurrentHashMap<String, Job>()
-    private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val activeCalls = ConcurrentHashMap<String, MutableSet<Call>>()
     private val activeProcesses = ConcurrentHashMap<String, Process>()
     private val gracefulStopFlags = ConcurrentHashMap<String, AtomicBoolean>()
     private val cancelledTaskIds = ConcurrentHashMap.newKeySet<String>()
@@ -133,7 +134,7 @@ class SnifferDownloadManager(
                     finalUrl = resp.request.url.toString(),
                     contentType = resp.header("Content-Type"),
                     contentDisposition = resp.header("Content-Disposition"),
-                    contentLength = resp.header("Content-Length")?.toLongOrNull() ?: -1L,
+                    contentLength = resp.header("Content-Length")?.trim()?.toLongOrNull()?.takeIf { it > 0L } ?: -1L,
                 )
             }
         } catch (ce: CancellationException) {
@@ -142,7 +143,10 @@ class SnifferDownloadManager(
             null
         }
 
-        val finalMeta = if (headAttempt == null || headAttempt.code in setOf(403, 405, 501)) {
+        val needsRangeFallback = headAttempt == null ||
+            headAttempt.code in setOf(400, 403, 405, 406, 501) ||
+            (headAttempt.code in 200..299 && headAttempt.contentLength <= 0L)
+        val finalMeta = if (needsRangeFallback) {
             try {
                 openForDownload(context, rangeHeader = "bytes=0-0").use { resp ->
                     val rangeTotal = resp.header("Content-Range")
@@ -153,15 +157,19 @@ class SnifferDownloadManager(
                     val length = if (resp.code == 206) {
                         rangeTotal ?: -1L
                     } else {
-                        rangeTotal ?: resp.header("Content-Length")?.toLongOrNull() ?: -1L
+                        rangeTotal ?: resp.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0L } ?: -1L
                     }
-                    ProbeMeta(
-                        code = resp.code,
-                        finalUrl = resp.request.url.toString(),
-                        contentType = resp.header("Content-Type"),
-                        contentDisposition = resp.header("Content-Disposition"),
-                        contentLength = length,
-                    )
+                    if (resp.code in 200..299 || headAttempt == null || headAttempt.code !in 200..299) {
+                        ProbeMeta(
+                            code = resp.code,
+                            finalUrl = resp.request.url.toString(),
+                            contentType = resp.header("Content-Type") ?: headAttempt?.contentType,
+                            contentDisposition = resp.header("Content-Disposition") ?: headAttempt?.contentDisposition,
+                            contentLength = if (length > 0L) length else headAttempt?.contentLength ?: -1L,
+                        )
+                    } else {
+                        headAttempt
+                    }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -239,7 +247,7 @@ class SnifferDownloadManager(
     fun cancel(taskId: String) {
         cancelledTaskIds.add(taskId)
         gracefulStopFlags[taskId]?.set(false)
-        activeCalls.remove(taskId)?.cancel()
+        activeCalls.remove(taskId)?.forEach { runCatching { it.cancel() } }
         activeProcesses.remove(taskId)?.let { proc ->
             if (proc.isAlive) proc.destroyForcibly()
         }
@@ -341,25 +349,20 @@ class SnifferDownloadManager(
     private suspend fun executeDashMuxDownload(task: SnifferDownloadTask) {
         val video = task.resource.toVideoRequestContext()
         val audio = task.resource.toCompanionAudioRequestContext() ?: throw IOException("缺少伴随音轨地址")
-        var openedVideo = false
         val finalFile = SnifferDashMuxer.executeDashMuxDownload(
             task = task,
-            audioUrl = audio.url,
             ffmpegBin = ffmpegResolver(),
-            openStream = { streamUrl ->
-                val context = when {
-                    // 合流器依次下载视频和音频；即使两轨 URL 相同，也不混用鉴权头。
-                    streamUrl == video.url && (!openedVideo || video.url != audio.url) -> {
-                        openedVideo = true
-                        video
-                    }
-                    streamUrl == audio.url -> audio
-                    else -> throw IOException("未登记的音视频轨道")
+            openVideoStream = {
+                val referer = video.referer?.takeUnless {
+                    it.startsWith("https://", true) && video.url.startsWith("http://", true)
                 }
-                val referer = context.referer?.takeUnless {
-                    it.startsWith("https://", true) && streamUrl.startsWith("http://", true)
+                openForDownload(video.copy(referer = referer), taskId = task.id)
+            },
+            openAudioStream = {
+                val referer = audio.referer?.takeUnless {
+                    it.startsWith("https://", true) && audio.url.startsWith("http://", true)
                 }
-                openForDownload(context.copy(referer = referer), taskId = task.id)
+                openForDownload(audio.copy(referer = referer), taskId = task.id)
             },
             onProgress = { downloaded, total, speed ->
                 updateTask(task.id) {
@@ -376,6 +379,9 @@ class SnifferDownloadManager(
         )
 
         val finalSize = finalFile.length()
+        if (finalSize > 0L) {
+            runCatching { onResourceSizeResolved(task.resource.dedupKey, finalSize) }
+        }
         updateTask(task.id) {
             it.copy(
                 phase = SnifferDownloadPhase.COMPLETED,
@@ -403,6 +409,9 @@ class SnifferDownloadManager(
                     ?: body.contentLength().takeIf { it > 0L }
                     ?: task.totalBytes
                 updateTask(task.id) { it.copy(totalBytes = total) }
+                if (total > 0L && task.resource.contentLength <= 0L) {
+                    runCatching { onResourceSizeResolved(task.resource.dedupKey, total) }
+                }
 
                 val buf = ByteArray(32 * 1024)
                 var downloaded = 0L
@@ -437,11 +446,15 @@ class SnifferDownloadManager(
                 val finalFile = AtomicFiles.moveUnique(tmpFile, task.outputDir, baseName, dotExt)
                     ?: throw IOException("无法落盘保存目标文件")
 
+                val resolvedSize = finalFile.length().takeIf { it > 0L } ?: downloaded
+                if (resolvedSize > 0L) {
+                    runCatching { onResourceSizeResolved(task.resource.dedupKey, resolvedSize) }
+                }
                 updateTask(task.id) {
                     it.copy(
                         phase = SnifferDownloadPhase.COMPLETED,
                         downloadedBytes = downloaded,
-                        totalBytes = if (total > 0L) total else downloaded,
+                        totalBytes = resolvedSize,
                         speedBytesPerSec = 0L,
                         outputFile = finalFile,
                         targetFileName = finalFile.name,
@@ -467,9 +480,10 @@ class SnifferDownloadManager(
         maxRedirects = MAX_REDIRECT_HOPS,
         onCallCreated = taskId?.let { id ->
             { call: Call ->
-                activeCalls[id] = call
+                val calls = activeCalls.computeIfAbsent(id) { ConcurrentHashMap.newKeySet() }
+                calls.add(call)
                 if (id in cancelledTaskIds) {
-                    activeCalls.remove(id, call)
+                    calls.remove(call)
                     throw CancellationException()
                 }
             }
@@ -531,7 +545,7 @@ class SnifferDownloadManager(
             }
 
             val exitCode = try {
-                startedProc.waitFor()
+                kotlinx.coroutines.runInterruptible { startedProc.waitFor() }
             } finally {
                 progressJob.cancel()
             }
@@ -592,7 +606,14 @@ class SnifferDownloadManager(
         private const val MAX_REDIRECT_HOPS = 5
         private val LIVE_PROXY_ENV = setOf("http_proxy", "https_proxy", "all_proxy")
 
-        val shared: SnifferDownloadManager by lazy { SnifferDownloadManager() }
+        val shared: SnifferDownloadManager by lazy {
+            SnifferDownloadManager(
+                onResourceSizeResolved = { dedupKey, sizeBytes ->
+                    WebPageSnifferService.updateResourceSize(dedupKey, sizeBytes, overwriteExisting = true)
+                    ChannelsSnifferService.updateResourceSize(dedupKey, sizeBytes, overwriteExisting = true)
+                },
+            )
+        }
 
         fun defaultSnifferRoot(recordingsRoot: File = RecordingStorage.root()): File {
             val abs = recordingsRoot.absoluteFile

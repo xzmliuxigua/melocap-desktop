@@ -77,7 +77,7 @@ class WebPageSnifferEngine(
                 targetUrl, fallbackHttpClient, Http.DESKTOP_UA,
             )
             if (err != null && items.isEmpty()) throw IllegalStateException(err)
-            items.forEach { onResourceCaptured(it, null) }
+            items.asReversed().forEach { onResourceCaptured(it, null) }
             return@withContext "静态解析完成，发现 ${items.size} 条媒体/文件链接（安装 Edge 或 Chrome 可支持动态网页抓包）"
         }
 
@@ -211,8 +211,9 @@ class WebPageSnifferEngine(
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            val snapshotDescendants = runCatching { process.toHandle().descendants().toList() }
-                .getOrDefault(emptyList())
+            val snapshotDescendants = runCatching {
+                process.toHandle().descendants().use { it.toList() }
+            }.getOrDefault(emptyList())
             runCatching { eventScope.cancel() }
             withContext(NonCancellable) { runCatching { cdpClient?.gracefulCloseBrowser() } }
             runCatching { cdpClient?.closeSocket() }

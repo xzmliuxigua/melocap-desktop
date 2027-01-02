@@ -5,11 +5,15 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import okhttp3.Response
@@ -144,9 +148,9 @@ internal object SnifferDashMuxer {
 
     suspend fun executeDashMuxDownload(
         task: SnifferDownloadTask,
-        audioUrl: String,
         ffmpegBin: String,
-        openStream: suspend (String) -> Response,
+        openVideoStream: suspend () -> Response,
+        openAudioStream: suspend () -> Response,
         onProgress: (downloadedBytes: Long, totalBytes: Long, speedBytesPerSec: Long) -> Unit,
         onProcessStarted: (Process) -> Unit,
         onProcessEnded: (Process) -> Unit,
@@ -154,56 +158,84 @@ internal object SnifferDashMuxer {
     ): File = withContext(Dispatchers.IO) {
         task.outputDir.mkdirs()
         val (baseName, _) = SnifferDownloadManager.splitBaseAndDotExt(task.targetFileName, "mp4")
+        val progressLock = Any()
         var lastProgressNanos = System.nanoTime()
         var lastProgressBytes = 0L
+        val videoDownloadedRef = AtomicLong(0L)
+        val audioDownloadedRef = AtomicLong(0L)
+        val videoTotalRef = AtomicLong(-1L)
+        val audioTotalRef = AtomicLong(-1L)
+
+        fun reportCombinedProgress() {
+            val now = System.nanoTime()
+            val downloaded = videoDownloadedRef.get() + audioDownloadedRef.get()
+            val vTotal = videoTotalRef.get()
+            val aTotal = audioTotalRef.get()
+            val combinedTotal = when {
+                vTotal > 0L && aTotal > 0L -> vTotal + aTotal
+                vTotal > 0L -> maxOf(vTotal, task.totalBytes)
+                aTotal > 0L -> maxOf(aTotal, task.totalBytes)
+                else -> task.totalBytes
+            }
+            var shouldEmit = false
+            var speed = 0L
+            synchronized(progressLock) {
+                val elapsedNanos = now - lastProgressNanos
+                if (elapsedNanos >= 300_000_000L) {
+                    speed = ((downloaded - lastProgressBytes).coerceAtLeast(0L) * 1_000_000_000.0 / elapsedNanos).toLong()
+                    lastProgressNanos = now
+                    lastProgressBytes = downloaded
+                    shouldEmit = true
+                }
+            }
+            if (shouldEmit) {
+                onProgress(downloaded, combinedTotal, speed)
+            }
+        }
 
         suspend fun downloadTrack(
-            url: String,
+            open: suspend () -> Response,
             dest: File,
-            baseDownloaded: Long,
-            knownTotal: Long,
-        ): Pair<Long, Long> {
+            downloadedRef: AtomicLong,
+            totalRef: AtomicLong,
+        ): Long {
             if (!isActive || isCancelled()) throw CancellationException()
 
-            return openStream(url).use { resp ->
-                if (!resp.isSuccessful) throw IOException("服务器返回 HTTP ${resp.code}")
-                val body = resp.body ?: throw IOException("响应体为空")
-                val trackLen = resp.header("Content-Length")?.toLongOrNull()
-                    ?: body.contentLength().takeIf { it > 0L }
-                    ?: -1L
-                val totalBytes = if (knownTotal < 0L) {
-                    trackLen.takeIf { it > 0L }?.let { maxOf(it, task.totalBytes) } ?: task.totalBytes
-                } else {
-                    if (trackLen >= 0L) knownTotal + trackLen else -1L
+            return open().use { resp ->
+                val closeOnCancel = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+                    if (cause != null) runCatching { resp.close() }
                 }
+                try {
+                    if (!resp.isSuccessful) throw IOException("服务器返回 HTTP ${resp.code}")
+                    val body = resp.body ?: throw IOException("响应体为空")
+                    val trackLen = resp.header("Content-Length")?.toLongOrNull()
+                        ?: body.contentLength().takeIf { it > 0L }
+                        ?: -1L
+                    if (trackLen > 0L) totalRef.set(trackLen)
 
-                val buffer = ByteArray(32 * 1024)
-                var bytesRead = 0L
-                body.byteStream().use { input ->
-                    FileOutputStream(dest).use { output ->
-                        while (true) {
-                            if (!isActive || isCancelled()) throw CancellationException()
-                            val count = input.read(buffer)
-                            if (count < 0) break
+                    val buffer = ByteArray(32 * 1024)
+                    var bytesRead = 0L
+                    body.byteStream().use { input ->
+                        FileOutputStream(dest).use { output ->
+                            while (true) {
+                                if (!isActive || isCancelled()) throw CancellationException()
+                                val count = input.read(buffer)
+                                if (count < 0) break
 
-                            output.write(buffer, 0, count)
-                            bytesRead += count
-
-                            val now = System.nanoTime()
-                            val elapsedNanos = now - lastProgressNanos
-                            if (elapsedNanos >= 300_000_000L) {
-                                val downloaded = baseDownloaded + bytesRead
-                                val speed = (downloaded - lastProgressBytes) * 1_000_000_000.0 / elapsedNanos
-                                onProgress(downloaded, totalBytes, speed.toLong())
-                                lastProgressNanos = now
-                                lastProgressBytes = downloaded
+                                output.write(buffer, 0, count)
+                                bytesRead += count
+                                downloadedRef.set(bytesRead)
+                                reportCombinedProgress()
                             }
                         }
                     }
-                }
 
-                if (bytesRead == 0L) throw IOException("下载轨道为空（0 字节）")
-                bytesRead to trackLen
+                    if (bytesRead == 0L) throw IOException("下载轨道为空（0 字节）")
+                    if (totalRef.get() <= 0L) totalRef.set(bytesRead)
+                    bytesRead
+                } finally {
+                    closeOnCancel?.dispose()
+                }
             }
         }
 
@@ -216,9 +248,11 @@ internal object SnifferDashMuxer {
             val muxTmp = File.createTempFile(".sniffer_dash_mux_", ".mp4.tmp", task.outputDir)
                 .also { tempFiles.add(it) }
 
-            val (videoDownloaded, videoTrackLen) = downloadTrack(task.resource.url, videoTmp, 0L, -1L)
-            val videoTotal = videoTrackLen.takeIf { it > 0L } ?: videoDownloaded
-            val (audioDownloaded, _) = downloadTrack(audioUrl, audioTmp, videoDownloaded, videoTotal)
+            val (videoDownloaded, audioDownloaded) = coroutineScope {
+                val videoJob = async { downloadTrack(openVideoStream, videoTmp, videoDownloadedRef, videoTotalRef) }
+                val audioJob = async { downloadTrack(openAudioStream, audioTmp, audioDownloadedRef, audioTotalRef) }
+                videoJob.await() to audioJob.await()
+            }
             val combinedDownloaded = videoDownloaded + audioDownloaded
 
             if (!isActive || isCancelled()) throw CancellationException()
