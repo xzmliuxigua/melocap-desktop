@@ -15,7 +15,6 @@ import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
 import kotlinx.coroutines.*
 import java.io.File
-import javax.swing.JFileChooser
 
 /** Analysis starts only after an explicit click; opening the panel sends nothing. */
 @Composable
@@ -59,19 +58,18 @@ fun HighlightAnalysisDialog(
             )
             Text(tr("开始分析会将摘要及最多 {0} 张抽帧发送到所选接口。模型可在设置→AI 模型配置。", config.aiFrameCount), style = MaterialTheme.typography.bodySmall)
             DesktopSecondaryButton(enabled = !busy && !importing, onClick = {
-                val chooser = JFileChooser().apply {
-                    dialogTitle = I18nCatalog.tr(language, "导入字幕")
-                    fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "SRT 字幕"), "srt")
-                }
-                if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                    importing = true
-                    scope.launch {
-                        try {
-                            val cues = withContext(Dispatchers.IO) { parseHighlightSrt(chooser.selectedFile.readText(Charsets.UTF_8)) }
-                            if (cues.isEmpty()) error = I18nCatalog.tr(language, "字幕没有有效时间轴") else { imported = cues; error = "" }
-                        } catch (e: Exception) { error = I18nCatalog.tr(language, "字幕读取失败") }
-                        finally { importing = false }
-                    }
+                val picked = DesktopNativeFileDialog.pickOpenFile(
+                    title = I18nCatalog.tr(language, "导入字幕"),
+                    extensions = listOf("srt"),
+                    filterDescription = I18nCatalog.tr(language, "SRT 字幕"),
+                ) ?: return@DesktopSecondaryButton
+                importing = true
+                scope.launch {
+                    try {
+                        val cues = withContext(Dispatchers.IO) { parseHighlightSrt(picked.readText(Charsets.UTF_8)) }
+                        if (cues.isEmpty()) error = I18nCatalog.tr(language, "字幕没有有效时间轴") else { imported = cues; error = "" }
+                    } catch (e: Exception) { error = I18nCatalog.tr(language, "字幕读取失败") }
+                    finally { importing = false }
                 }
             }) { Text(imported?.let { tr("已导入 {0} 句字幕", it.size) } ?: tr("导入 SRT")) }
             if (busy) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(progress) }

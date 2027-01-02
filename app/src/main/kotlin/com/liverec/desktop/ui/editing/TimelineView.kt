@@ -60,8 +60,7 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.liverec.desktop.ui.components.DesktopSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -1381,16 +1380,13 @@ private fun TimelineToolbar(
                     onClick = { onStepZoom(1f / 1.25f) },
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
                 onValueChange = onZoomChange,
                 valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = EditorColors.Accent,
-                    activeTrackColor = EditorColors.Accent,
-                    inactiveTrackColor = EditorColors.Raised,
-                ),
-                modifier = Modifier.width(96.dp),
+                activeTrackColor = EditorColors.Accent,
+                inactiveTrackColor = EditorColors.Raised,
+                modifier = Modifier.width(96.dp).height(24.dp),
             )
             if (onStepZoom != null) {
                 ToolIcon(
@@ -1445,35 +1441,47 @@ internal fun TimelineToolChip(
     action: Boolean = false,
     tooltip: String? = null,
 ) {
+    var focused by remember { mutableStateOf(false) }
     val background = when {
-        checked -> EditorColors.Accent
+        checked -> EditorColors.AccentSoft
         else -> EditorColors.Raised
     }
     val textColor = when {
-        checked -> EditorColors.OnAccent
-        action -> EditorColors.Accent
+        checked -> EditorColors.Accent
+        action -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
-    var focused by remember { mutableStateOf(false) }
+    val borderColor = when {
+        focused -> EditorColors.TextPrimary
+        checked -> EditorColors.Accent.copy(alpha = 0.48f)
+        action -> EditorColors.Divider
+        else -> EditorColors.Divider.copy(alpha = 0.7f)
+    }
     val control = if (action) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
     else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
     val chipContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .height(24.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(7.dp))
                 .background(background)
                 .border(
-                    width = if (focused) 1.5.dp else if (action && !checked) 1.dp else 0.dp,
-                    color = if (focused) EditorColors.TextPrimary else if (action && !checked) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
+                    width = if (focused) 1.4.dp else 0.75.dp,
+                    color = borderColor,
+                    shape = RoundedCornerShape(7.dp),
                 )
                 .onFocusChanged { focused = it.isFocused }
                 .then(control)
                 .padding(horizontal = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.62f), fontSize = 12.sp, lineHeight = 16.sp)
+            Text(
+                label,
+                color = if (enabled) textColor else textColor.copy(alpha = 0.62f),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Medium,
+            )
         }
     }
     if (tooltip != null) {

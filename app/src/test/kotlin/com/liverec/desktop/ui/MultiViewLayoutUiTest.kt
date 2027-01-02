@@ -137,9 +137,9 @@ class MultiViewLayoutUiTest {
             }
         }
 
-        // 顶部 38dp 专属标题拖动栏 + 0.7dp 分割线 + 40dp 独立功能条 + 0.7dp 分割线 + 6dp 内边距 → 画布高度约 700 - 79.4 - 12 = 608.6px，宽度 1000 - 12 = 988px
+        // 顶部 56dp 专属标题拖动栏（与侧栏对齐） + 0.7dp 分割线 + 40dp 独立功能条 + 0.7dp 分割线 + 6dp 内边距 → 画布高度约 700 - 97.4 - 12 = 590.6px，宽度 1000 - 12 = 988px
         val expectedCanvasW = sceneW - 12f
-        val expectedCanvasH = sceneH - 79.4f - 12f
+        val expectedCanvasH = sceneH - 97.4f - 12f
         val gap = 5f
 
         // 1) SINGLE: 单格铺满 100% 画布
@@ -290,8 +290,8 @@ class MultiViewLayoutUiTest {
                     "Expected wide unobstructed drag span (>= 450px) on title bar at 784dp, got $titleDragGap",
                     titleDragGap >= 450f,
                 )
-                assertTrue("Title drag bar must sit strictly above controls bar", titleNode.boundsInRoot.bottom <= 39f)
-                assertTrue("Controls bar must sit strictly below title drag bar", soloNode!!.boundsInRoot.top >= 38f)
+                assertTrue("Title drag bar must sit strictly above controls bar", titleNode.boundsInRoot.bottom <= 57f)
+                assertTrue("Controls bar must sit strictly below title drag bar", soloNode!!.boundsInRoot.top >= 56f)
 
                 val soloLeft = soloNode.boundsInRoot.left
                 for ((name, node) in listOf(

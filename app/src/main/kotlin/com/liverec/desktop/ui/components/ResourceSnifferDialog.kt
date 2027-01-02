@@ -98,7 +98,6 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import javax.swing.JFileChooser
 import javax.swing.SwingUtilities
 
 enum class SnifferDialogTab(val label: String) {
@@ -305,21 +304,19 @@ fun ResourceSnifferDialog(
         val lang = latestLanguage
         SwingUtilities.invokeLater {
             val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(lang, "选择嗅探资源保存目录")
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                isAcceptAllFileFilterUsed = false
-                if (curDir.exists()) {
-                    currentDirectory = curDir
-                } else if (curDir.parentFile?.exists() == true) {
-                    currentDirectory = curDir.parentFile
-                }
+            val initialDir = when {
+                curDir.exists() -> curDir
+                curDir.parentFile?.exists() == true -> curDir.parentFile
+                else -> null
             }
-            if (chooser.showOpenDialog(owner) == JFileChooser.APPROVE_OPTION) {
-                chooser.selectedFile?.let { picked ->
-                    downloadManager.setCustomSaveDir(picked)
-                    toastFeedback = I18nCatalog.format(lang, "保存目录已设为：{0}", picked.absolutePath)
-                }
+            val picked = DesktopNativeFileDialog.pickDirectory(
+                title = I18nCatalog.tr(lang, "选择嗅探资源保存目录"),
+                initialDirectory = initialDir,
+                owner = owner,
+            )
+            if (picked != null) {
+                downloadManager.setCustomSaveDir(picked)
+                toastFeedback = I18nCatalog.format(lang, "保存目录已设为：{0}", picked.absolutePath)
             }
         }
     }

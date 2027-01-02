@@ -52,7 +52,8 @@ fun DesktopTopBar(
         chromeActions.isMaximized -> 6.dp
         else -> 14.dp
     }
-    Column(modifier = modifier.fillMaxWidth().background(AppleColors.CardBackground)) {
+    val topBarBg = if (AppleColors.isDark) AppleColors.SidebarBackground else Color(0xFFFAFBFD)
+    Column(modifier = modifier.fillMaxWidth().background(topBarBg)) {
         WindowDragHandleArea(
             modifier = Modifier.fillMaxWidth().height(56.dp),
             onDoubleClick = chromeActions?.onToggleMaximize,

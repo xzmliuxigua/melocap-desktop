@@ -51,8 +51,7 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.liverec.desktop.ui.components.DesktopSlider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -657,9 +656,10 @@ private fun InspectorTabPill(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val hoverWash = animateHoverWash(hovered = !selected && hovered, darkAlpha = 0.07f)
-    val bg = if (selected) EditorColors.Accent else hoverWash
+    val bg = if (selected) EditorColors.Raised else hoverWash
+    val borderColor = if (selected) EditorColors.Accent.copy(alpha = 0.42f) else androidx.compose.ui.graphics.Color.Transparent
     val textColor = when {
-        selected -> EditorColors.OnAccent
+        selected -> EditorColors.Accent
         hovered -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
@@ -668,6 +668,7 @@ private fun InspectorTabPill(
             .desktopPressScale(interaction, targetScale = 0.97f)
             .clip(RoundedCornerShape(7.dp))
             .background(bg)
+            .border(0.75.dp, borderColor, RoundedCornerShape(7.dp))
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .semantics { this.selected = selected }
@@ -1483,7 +1484,7 @@ private fun SegmentDetails(
                             }
                         }
                     }
-                    Slider(
+                    DesktopSlider(
                         value = effectiveVolume.coerceIn(0f, 2f),
                         onValueChange = { nextVol ->
                             val snapped = ((nextVol * 20f).roundToInt() / 20f).coerceIn(0f, 2f)
@@ -1508,12 +1509,9 @@ private fun SegmentDetails(
                             }
                         },
                         valueRange = 0f..2f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = if (shownMuted) EditorColors.TextSecondary else EditorColors.Accent,
-                            activeTrackColor = if (shownMuted) EditorColors.TextSecondary else EditorColors.Accent,
-                            inactiveTrackColor = EditorColors.Raised,
-                        ),
-                        modifier = Modifier.fillMaxWidth().height(20.dp),
+                        activeTrackColor = if (shownMuted) EditorColors.TextSecondary else EditorColors.Accent,
+                        inactiveTrackColor = EditorColors.Raised,
+                        modifier = Modifier.fillMaxWidth().height(24.dp),
                     )
                 }
 

@@ -272,6 +272,7 @@ import com.liverec.desktop.ui.editing.MaterialLibraryPanel
 import com.liverec.desktop.ui.editing.MaterialLibrarySessionState
 import com.liverec.desktop.ui.editing.MaterialTab
 import com.liverec.desktop.ui.editing.EmptyPreviewImageFlow
+import com.liverec.desktop.ui.components.DesktopNativeFileDialog
 import com.liverec.desktop.ui.editing.PreviewPanel
 import com.liverec.desktop.ui.editing.PreviewPlayer
 import com.liverec.desktop.ui.editing.slicesDifferOnlyByAudio
@@ -329,8 +330,6 @@ import java.io.IOException
 import java.nio.file.Path
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -2126,28 +2125,25 @@ fun ClipEditorScreen(
             return
         }
         val lang = latestLanguage
-        val filter = when (tab) {
-            MaterialTab.IMAGE -> FileNameExtensionFilter(I18nCatalog.tr(lang, "图片文件"), *SUPPORTED_IMAGE_EXTENSIONS.toTypedArray())
-            else -> FileNameExtensionFilter(I18nCatalog.tr(lang, "视频文件"), *SUPPORTED_VIDEO_EXTENSIONS.toTypedArray())
-        }
-        val chooser = JFileChooser().apply {
-            dialogTitle = if (tab == MaterialTab.IMAGE) {
+        val picked = DesktopNativeFileDialog.pickOpenFiles(
+            title = if (tab == MaterialTab.IMAGE) {
                 I18nCatalog.tr(lang, "选择图片（可多选）")
             } else {
                 I18nCatalog.tr(lang, "选择视频（可多选）")
-            }
-            fileSelectionMode = JFileChooser.FILES_ONLY
-            isMultiSelectionEnabled = true
-            fileFilter = filter
-            isAcceptAllFileFilterUsed = false
-        }
-        if (chooser.showOpenDialog(parentWindow) != JFileChooser.APPROVE_OPTION) {
-            if (!textEditing) runCatching { editorFocus.requestFocus() }
-            return
-        }
+            },
+            extensions = if (tab == MaterialTab.IMAGE) {
+                SUPPORTED_IMAGE_EXTENSIONS.toList()
+            } else {
+                SUPPORTED_VIDEO_EXTENSIONS.toList()
+            },
+            filterDescription = if (tab == MaterialTab.IMAGE) {
+                I18nCatalog.tr(lang, "图片文件")
+            } else {
+                I18nCatalog.tr(lang, "视频文件")
+            },
+            owner = parentWindow,
+        )
         if (!textEditing) runCatching { editorFocus.requestFocus() }
-        val picked = chooser.selectedFiles?.toList()?.takeIf { it.isNotEmpty() }
-            ?: listOfNotNull(chooser.selectedFile)
         if (picked.isEmpty()) return
         importExternalFiles(picked)
     }
@@ -3063,13 +3059,11 @@ fun ClipEditorScreen(
             feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(latestLanguage, "字幕轨已锁定，请先解锁后再编辑"))
             return
         }
-        val chooser = JFileChooser().apply {
-            dialogTitle = I18nCatalog.tr(latestLanguage, "导入 SRT 字幕")
-            fileSelectionMode = JFileChooser.FILES_ONLY
-            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("SRT (*.srt)", "srt")
-        }
-        if (chooser.showOpenDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val file = chooser.selectedFile ?: return
+        val file = DesktopNativeFileDialog.pickOpenFile(
+            title = I18nCatalog.tr(latestLanguage, "导入 SRT 字幕"),
+            extensions = listOf("srt"),
+            filterDescription = "SRT (*.srt)",
+        ) ?: return
         val imported = runCatching {
             importSrtToEditorItems(file.readText(Charsets.UTF_8))
         }.getOrElse { err ->
@@ -3098,13 +3092,12 @@ fun ClipEditorScreen(
             return
         }
         val defaultName = ((project?.name ?: "subtitles").replace(Regex("""[\\/:*?"<>|]"""), "_")) + ".srt"
-        val chooser = JFileChooser().apply {
-            dialogTitle = I18nCatalog.tr(latestLanguage, "导出 SRT 字幕")
-            selectedFile = File(defaultName)
-            fileFilter = javax.swing.filechooser.FileNameExtensionFilter("SRT (*.srt)", "srt")
-        }
-        if (chooser.showSaveDialog(null) != JFileChooser.APPROVE_OPTION) return
-        val rawTarget = chooser.selectedFile ?: return
+        val rawTarget = DesktopNativeFileDialog.pickSaveFile(
+            title = I18nCatalog.tr(latestLanguage, "导出 SRT 字幕"),
+            defaultFileName = defaultName,
+            extensions = listOf("srt"),
+            filterDescription = "SRT (*.srt)",
+        ) ?: return
         val target = if (rawTarget.name.lowercase().endsWith(".srt")) rawTarget else File(rawTarget.parentFile, rawTarget.name + ".srt")
         runCatching {
             target.writeText(exportEditorItemsToSrt(subtitleItems), Charsets.UTF_8)
@@ -4918,11 +4911,11 @@ internal fun ClipEditorTopBar(
 ) {
     val editorChromeActions = LocalWindowChromeActions.current
     WindowDragHandleArea(
-        modifier = Modifier.fillMaxWidth().height(54.dp),
+        modifier = Modifier.fillMaxWidth().height(56.dp),
         onDoubleClick = editorChromeActions?.onToggleMaximize,
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth().height(54.dp).padding(horizontal = 14.dp),
+            modifier = Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {

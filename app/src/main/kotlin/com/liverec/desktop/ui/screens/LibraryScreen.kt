@@ -1917,12 +1917,12 @@ internal fun RoomGroupRow(
                         Modifier.graphicsLayer {
                             val hover = hoverState.hoverAlpha.value
                             if (hover > 0.002f) {
-                                rotationX = -hoverState.normY() * 7.5f * hover
-                                rotationY = hoverState.normX() * 9.5f * hover
-                                translationY = -hover * 5.dp.toPx()
-                                scaleX = 1f + 0.022f * hover
-                                scaleY = 1f + 0.022f * hover
-                                cameraDistance = 8.5f * density
+                                rotationX = -hoverState.normY() * 3.4f * hover
+                                rotationY = hoverState.normX() * 4.4f * hover
+                                translationY = -hover * 3.dp.toPx()
+                                scaleX = 1f + 0.012f * hover
+                                scaleY = 1f + 0.012f * hover
+                                cameraDistance = 12.5f * density
                             }
                         }
                     } else {
@@ -1933,52 +1933,53 @@ internal fun RoomGroupRow(
                     if (isWindowResizing) {
                         mod
                     } else {
-                            val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
-                            if (isDark) {
-                                val darkGlow = lerp(haloColor, avatarColor, 0.25f)
-                                mod.softCardShadow(
-                                    shape = LibraryRoomCardShape,
-                                    ambientColor = darkGlow.copy(alpha = if (isLive) 0.46f else 0.30f),
-                                    ambientBlur = 14.dp,
-                                    ambientOffsetY = 5.5.dp,
-                                    contactColor = Color.Black.copy(alpha = 0.76f),
-                                    contactBlur = 5.2.dp,
-                                    contactOffsetY = 5.0.dp,
-                                )
-                            } else {
-                                val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.56f)
-                                mod.softCardShadow(
-                                    shape = LibraryRoomCardShape,
-                                    ambientColor = shadowAccent.copy(alpha = if (isLive) 0.28f else 0.19f),
-                                    ambientBlur = 13.dp,
-                                    ambientOffsetY = 7.0.dp,
-                                    contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.15f),
-                                    contactBlur = 2.6.dp,
-                                    contactOffsetY = 2.6.dp,
-                                )
-                            }
+                        val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
+                        if (isDark) {
+                            val causticTint = lerp(Color.Black, lerp(haloColor, avatarColor, 0.30f), if (isLive) 0.28f else 0.14f)
+                            mod.softCardShadow(
+                                shape = LibraryRoomCardShape,
+                                ambientColor = causticTint.copy(alpha = if (isLive) 0.62f else 0.50f),
+                                ambientBlur = 18.dp,
+                                ambientOffsetY = 8.dp,
+                                contactColor = Color.Black.copy(alpha = 0.68f),
+                                contactBlur = 4.5.dp,
+                                contactOffsetY = 3.5.dp,
+                            )
+                        } else {
+                            val shadowTone = lerp(Color(0xFF0F172A), haloColor, if (isLive) 0.24f else 0.12f)
+                            mod.softCardShadow(
+                                shape = LibraryRoomCardShape,
+                                ambientColor = shadowTone.copy(alpha = if (isLive) 0.19f else 0.12f),
+                                ambientBlur = 16.dp,
+                                ambientOffsetY = 8.dp,
+                                contactColor = Color(0xFF0F172A).copy(alpha = if (isLive) 0.11f else 0.075f),
+                                contactBlur = 2.4.dp,
+                                contactOffsetY = 2.dp,
+                            )
+                        }
                     }
                 }
                 .clip(LibraryRoomCardShape)
                 .background(AppleColors.CardBackground)
                 .border(
-                    width = if (isLive) 1.35.dp else 1.05.dp,
+                    width = if (isLive) 1.25.dp else 0.95.dp,
                     brush = if (isDark) {
-                        val lead = if (isLive) lerp(Color.White, AppleColors.SystemRed, 0.55f).copy(alpha = 0.82f)
-                        else lerp(Color.White, avatarColor, 0.38f).copy(alpha = 0.46f)
-                        val tail = if (isLive) AppleColors.SystemRed.copy(alpha = 0.68f)
-                        else (platformSecondary ?: platformAccent).copy(alpha = 0.54f)
+                        val lead = if (isLive) lerp(Color.White, AppleColors.SystemRed, 0.48f).copy(alpha = 0.68f)
+                        else Color.White.copy(alpha = 0.16f)
+                        val mid = if (isLive) AppleColors.SystemRed.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.06f)
+                        val tail = if (isLive) AppleColors.SystemRed.copy(alpha = 0.48f)
+                        else lerp(AppleColors.HairlineBorder, platformSecondary ?: platformAccent, 0.28f)
                         Brush.linearGradient(
                             0.0f to lead,
-                            0.45f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = if (isLive) 0.56f else 0.30f),
+                            0.48f to mid,
                             1.0f to tail,
                         )
                     } else {
                         val edgeAccent = if (isLive) AppleColors.SystemRed else platformAccent
-                        val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.68f)
-                        else lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
-                        val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.58f)
-                        else lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.44f)
+                        val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.56f)
+                        else lerp(Color(0xFFC5D0E0), edgeAccent, 0.16f)
+                        val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.44f)
+                        else lerp(Color(0xFFC9D4E3), platformSecondary ?: edgeAccent, 0.22f)
                         Brush.linearGradient(
                             0.0f to topEdge,
                             0.55f to lerp(topEdge, bottomEdge, 0.5f),
@@ -2116,8 +2117,8 @@ internal fun RoomGroupRow(
                                         return@drawWithCache onDrawBehind {}
                                     }
                                     val cornerPx = AppDimens.RoomCardRadius.toPx()
-                                    val outerBorderPx = (if (isLive) 1.35.dp else 1.05.dp).toPx()
-                                    val rimStroke = Stroke(width = 1.1.dp.toPx())
+                                    val outerBorderPx = (if (isLive) 1.25.dp else 0.95.dp).toPx()
+                                    val rimStroke = Stroke(width = 0.95.dp.toPx())
                                     val rimInset = outerBorderPx + rimStroke.width * 0.5f
                                     val innerSize = androidx.compose.ui.geometry.Size(
                                         (size.width - rimInset * 2f).coerceAtLeast(1f),
@@ -2125,56 +2126,35 @@ internal fun RoomGroupRow(
                                     )
                                     val innerRadius = CornerRadius((cornerPx - rimInset).coerceAtLeast(1f), (cornerPx - rimInset).coerceAtLeast(1f))
                                     val rimBrush = Brush.linearGradient(
-                                        0.00f to Color.White.copy(alpha = if (isDark) 0.42f else 0.90f),
-                                        0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.24f else 0.45f),
-                                        0.62f to Color.Transparent,
-                                        1.00f to endColor.copy(alpha = if (isDark) 0.30f else 0.22f),
+                                        0.00f to Color.White.copy(alpha = if (isDark) 0.16f else 0.78f),
+                                        0.38f to Color.White.copy(alpha = if (isDark) 0.06f else 0.28f),
+                                        0.68f to Color.Transparent,
+                                        1.00f to endColor.copy(alpha = if (isDark) 0.10f else 0.08f),
                                         start = Offset(size.width * 0.15f, 0f),
                                         end = Offset(size.width * 0.85f, size.height),
                                     )
                                     val staticGlassSheen = Brush.linearGradient(
                                         0.00f to Color.Transparent,
-                                        0.34f to Color.Transparent,
-                                        0.48f to Color.White.copy(alpha = if (isDark) 0.085f else 0.28f),
-                                        0.56f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = if (isDark) 0.065f else 0.12f),
-                                        0.68f to Color.Transparent,
-                                        0.84f to endColor.copy(alpha = if (isDark) 0.07f else 0.06f),
+                                        0.38f to Color.Transparent,
+                                        0.52f to Color.White.copy(alpha = if (isDark) 0.035f else 0.10f),
+                                        0.66f to Color.Transparent,
                                         1.00f to Color.Transparent,
-                                        start = Offset(size.width * 0.24f, 0f),
-                                        end = Offset(size.width * 1.02f, size.height),
-                                    )
-                                    val bottomThickness = Brush.verticalGradient(
-                                        0.0f to Color.Transparent,
-                                        0.82f to Color.Transparent,
-                                        0.96f to if (isDark) Color.Black.copy(alpha = 0.42f) else lerp(Color(0xFF0F172A), platformAccent, 0.30f).copy(alpha = 0.10f),
-                                        1.0f to if (isDark) Color.Black.copy(alpha = 0.60f) else lerp(Color(0xFF0F172A), platformAccent, 0.35f).copy(alpha = 0.16f),
+                                        start = Offset(size.width * 0.28f, 0f),
+                                        end = Offset(size.width * 1.00f, size.height),
                                     )
                                     val rimY = rimInset
                                     val bandL = size.width * 0.44f
                                     val bandR = (size.width - cornerPx * 0.7f).coerceAtLeast(bandL + 24f)
                                     val topRibbon = Brush.horizontalGradient(
                                         0.00f to Color.Transparent,
-                                        0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
-                                        0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
-                                        0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                        0.26f to Color.White.copy(alpha = if (isDark) 0.14f else 0.42f),
+                                        0.56f to Color.White.copy(alpha = if (isDark) 0.34f else 0.78f),
+                                        0.80f to lerp(Color.White, platformAccent, 0.25f).copy(alpha = if (isDark) 0.18f else 0.38f),
                                         1.00f to Color.Transparent,
                                         startX = bandL,
                                         endX = bandR,
                                     )
-                                    val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
-                                    val starY = rimY + 0.6.dp.toPx()
-                                    val starCoreR = 4.0.dp.toPx()
-                                    val starArmH = 9.dp.toPx()
-                                    val starArmV = 5.dp.toPx()
-                                    val starCoreBrush = Brush.radialGradient(
-                                        0.0f to Color.White.copy(alpha = if (isDark) 0.96f else 0.98f),
-                                        0.45f to lerp(Color.White, platformAccent, 0.40f).copy(alpha = if (isDark) 0.42f else 0.34f),
-                                        1.0f to Color.Transparent,
-                                        center = Offset(starX, starY),
-                                        radius = starCoreR,
-                                    )
-                                    val glowStroke = Stroke(width = (if (isDark) 2.0.dp else 1.65.dp).toPx())
-                                    val auraStroke = Stroke(width = (if (isDark) 4.4.dp else 3.4.dp).toPx())
+                                    val glowStroke = Stroke(width = 1.45.dp.toPx())
                                     val glowInset = outerBorderPx + glowStroke.width * 0.5f
                                     val glowTopLeft = Offset(glowInset, glowInset)
                                     val glowSize = androidx.compose.ui.geometry.Size(
@@ -2182,10 +2162,9 @@ internal fun RoomGroupRow(
                                         (size.height - glowInset * 2f).coerceAtLeast(1f),
                                     )
                                     val glowRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(1f), (cornerPx - glowInset).coerceAtLeast(1f))
-                                    val sheenRadius = 215.dp.toPx()
+                                    val sheenRadius = 195.dp.toPx()
                                     onDrawBehind {
                                         drawRect(brush = staticGlassSheen)
-                                        drawRect(brush = bottomThickness)
                                         drawRoundRect(
                                             brush = rimBrush,
                                             topLeft = Offset(rimInset, rimInset),
@@ -2197,7 +2176,7 @@ internal fun RoomGroupRow(
                                             brush = topRibbon,
                                             start = Offset(bandL, rimY),
                                             end = Offset(bandR, rimY),
-                                            strokeWidth = 1.5.dp.toPx(),
+                                            strokeWidth = 1.1.dp.toPx(),
                                             cap = StrokeCap.Round,
                                         )
                                         val hover = if (hoverMotionEnabled) hoverState.hoverAlpha.value else 0f
@@ -2213,67 +2192,31 @@ internal fun RoomGroupRow(
                                                 rimSize = glowSize,
                                                 rimCornerRadius = glowRadius,
                                                 rimStroke = glowStroke,
-                                                auraStroke = auraStroke,
                                                 bevelStartX = bandL,
                                                 bevelEndX = bandR,
                                                 bevelY = rimY,
-                                                starCenter = Offset(starX, starY),
-                                                starCoreR = starCoreR,
-                                                starArmH = starArmH,
-                                                starArmV = starArmV,
-                                                starStrokePx = 1.05.dp.toPx(),
-                                            )
-                                        } else {
-                                            drawCircle(brush = starCoreBrush, radius = starCoreR, center = Offset(starX, starY))
-                                            drawLine(
-                                                brush = Brush.horizontalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.5f to Color.White.copy(alpha = if (isDark) 0.88f else 0.94f),
-                                                    1f to Color.Transparent,
-                                                    startX = starX - starArmH,
-                                                    endX = starX + starArmH,
-                                                ),
-                                                start = Offset(starX - starArmH, starY),
-                                                end = Offset(starX + starArmH, starY),
-                                                strokeWidth = 1.05.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                            )
-                                            drawLine(
-                                                brush = Brush.verticalGradient(
-                                                    0f to Color.Transparent,
-                                                    0.5f to Color.White.copy(alpha = if (isDark) 0.72f else 0.80f),
-                                                    1f to Color.Transparent,
-                                                    startY = starY - starArmV * 0.5f,
-                                                    endY = starY + starArmV,
-                                                ),
-                                                start = Offset(starX, starY - starArmV * 0.5f),
-                                                end = Offset(starX, starY + starArmV),
-                                                strokeWidth = 0.85.dp.toPx(),
-                                                cap = StrokeCap.Round,
                                             )
                                         }
                                         if (hover > 0.01f) {
                                             val cursor = Offset(hoverState.pointerX, hoverState.pointerY)
                                             val nx = hoverState.normX()
                                             val ny = hoverState.normY()
-                                            val shift = nx * size.width * 0.28f + ny * size.height * 0.12f
+                                            val shift = nx * size.width * 0.24f + ny * size.height * 0.10f
                                             drawRect(
                                                 brush = Brush.linearGradient(
                                                     0.00f to Color.Transparent,
-                                                    0.28f to avatarColor.copy(alpha = (if (isDark) 0.13f else 0.08f) * hover),
-                                                    0.46f to Color.White.copy(alpha = (if (isDark) 0.22f else 0.42f) * hover),
-                                                    0.62f to endColor.copy(alpha = (if (isDark) 0.18f else 0.11f) * hover),
+                                                    0.30f to avatarColor.copy(alpha = (if (isDark) 0.055f else 0.035f) * hover),
+                                                    0.48f to Color.White.copy(alpha = (if (isDark) 0.10f else 0.24f) * hover),
+                                                    0.66f to endColor.copy(alpha = (if (isDark) 0.065f else 0.045f) * hover),
                                                     1.00f to Color.Transparent,
-                                                    start = Offset(size.width * 0.18f + shift, 0f),
-                                                    end = Offset(size.width * 0.86f + shift, size.height),
+                                                    start = Offset(size.width * 0.20f + shift, 0f),
+                                                    end = Offset(size.width * 0.84f + shift, size.height),
                                                 ),
                                             )
-                                            val sheenColor = if (isDark) Color.White.copy(alpha = 0.24f * hover) else Color.White.copy(alpha = 0.46f * hover)
-                                            val haloColor = platformAccent.copy(alpha = (if (isDark) 0.26f else 0.12f) * hover)
                                             drawRect(
                                                 brush = Brush.radialGradient(
-                                                    0.0f to sheenColor,
-                                                    0.38f to haloColor,
+                                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.095f else 0.22f) * hover),
+                                                    0.42f to platformAccent.copy(alpha = (if (isDark) 0.09f else 0.055f) * hover),
                                                     1.0f to Color.Transparent,
                                                     center = cursor,
                                                     radius = sheenRadius,
@@ -2281,22 +2224,9 @@ internal fun RoomGroupRow(
                                             )
                                             drawRoundRect(
                                                 brush = Brush.radialGradient(
-                                                    0.0f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = (if (isDark) 0.44f else 0.28f) * hover),
-                                                    0.55f to endColor.copy(alpha = (if (isDark) 0.24f else 0.14f) * hover),
-                                                    1.0f to Color.Transparent,
-                                                    center = cursor,
-                                                    radius = sheenRadius,
-                                                ),
-                                                topLeft = glowTopLeft,
-                                                size = glowSize,
-                                                cornerRadius = glowRadius,
-                                                style = auraStroke,
-                                            )
-                                            drawRoundRect(
-                                                brush = Brush.radialGradient(
-                                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.96f else 0.90f) * hover),
-                                                    0.28f to avatarColor.copy(alpha = (if (isDark) 0.95f else 0.72f) * hover),
-                                                    0.60f to endColor.copy(alpha = (if (isDark) 0.92f else 0.48f) * hover),
+                                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.62f else 0.72f) * hover),
+                                                    0.34f to lerp(Color.White, platformAccent, 0.55f).copy(alpha = (if (isDark) 0.48f else 0.42f) * hover),
+                                                    0.70f to endColor.copy(alpha = (if (isDark) 0.24f else 0.20f) * hover),
                                                     1.0f to Color.Transparent,
                                                     center = cursor,
                                                     radius = sheenRadius,
@@ -3123,17 +3053,20 @@ private fun SessionGridCard(
                         } else {
                             Text(
                                 text = ls.cardViewDetailsShort,
-                                fontSize = 11.5.sp,
-                                color = if (bm != null) Color.White else AppleColors.LabelPrimary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (bm != null) Color.White.copy(alpha = 0.92f) else AppleColors.LabelPrimary,
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .padding(8.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(if (bm != null) Color.Black.copy(alpha = 0.58f) else AppleColors.CardBackground)
-                                    .then(
-                                        if (bm == null) Modifier.border(0.7.dp, AppleColors.HairlineBorder, RoundedCornerShape(5.dp)) else Modifier,
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (bm != null) Color(0x9E0E1118) else AppleColors.CardBackground)
+                                    .border(
+                                        width = 0.7.dp,
+                                        color = if (bm != null) Color.White.copy(alpha = 0.16f) else AppleColors.HairlineBorder,
+                                        shape = RoundedCornerShape(6.dp),
                                     )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
                             )
                         }
 
@@ -3277,19 +3210,20 @@ private fun SessionGridCard(
 
 @Composable
 private fun GridBadge(text: String, tone: Color, isDark: Boolean) {
-    // 封面叠层使用深底高对比胶囊确保明暗底封面均满足清晰可读性
-    val bg = lerp(tone, Color.Black, if (isDark) 0.44f else 0.50f).copy(alpha = 0.90f)
+    // 烟熏磨砂玻璃封面角标：低噪高对比，不喧宾夺主遮挡封面视觉
+    val bg = lerp(Color(0xFF0E1118), tone, if (isDark) 0.34f else 0.38f).copy(alpha = 0.84f)
+    val rim = lerp(Color.White, tone, 0.45f).copy(alpha = 0.26f)
     Text(
         text = text,
-        fontSize = 11.5.sp,
+        fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
-        color = Color.White,
+        color = Color.White.copy(alpha = 0.96f),
         maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(bg)
-            .border(0.6.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .border(0.65.dp, rim, RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.5.dp, vertical = 2.dp),
     )
 }
 

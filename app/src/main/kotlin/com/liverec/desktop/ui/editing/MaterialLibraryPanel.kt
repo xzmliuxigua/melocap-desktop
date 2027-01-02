@@ -143,12 +143,13 @@ fun EditorLeftPanelModeSwitch(
             val interaction = remember(entry) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
             val bg = when {
-                selected -> EditorColors.Accent
+                selected -> EditorColors.Raised
                 hovered -> EditorColors.Hover
                 else -> Color.Transparent
             }
+            val borderColor = if (selected) EditorColors.Accent.copy(alpha = 0.42f) else Color.Transparent
             val ink = when {
-                selected -> EditorColors.OnAccent
+                selected -> EditorColors.Accent
                 hovered -> EditorColors.TextPrimary
                 else -> EditorColors.TextSecondary
             }
@@ -169,6 +170,7 @@ fun EditorLeftPanelModeSwitch(
                             .desktopPressScale(interaction, targetScale = 0.97f)
                             .clip(RoundedCornerShape(7.dp))
                             .background(bg)
+                            .border(0.75.dp, borderColor, RoundedCornerShape(7.dp))
                             .hoverable(interaction)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(

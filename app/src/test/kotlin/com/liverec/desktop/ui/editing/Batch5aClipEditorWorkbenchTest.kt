@@ -504,13 +504,13 @@ class Batch5aClipEditorWorkbenchTest {
             }
         }
 
-        // TimelineToolChip 在 action=true 且 checked=true 时激活态必须正常渲染
-        var expectedAccent = androidx.compose.ui.graphics.Color.Transparent
+        // TimelineToolChip 在 action=true 且 checked=true 时激活态必须使用克制的高亮底色 AccentSoft（而非 Raised）
+        var expectedAccentSoft = androidx.compose.ui.graphics.Color.Transparent
         SwingUtilities.invokeAndWait {
             TypographyScene(IntSize(200, 80), 1f) {
                 LiveRecDesktopTheme(isDark = true) {
                     EditorTheme {
-                        expectedAccent = EditorColors.Accent
+                        expectedAccentSoft = EditorColors.AccentSoft
                         Box(modifier = Modifier.background(EditorColors.Panel)) {
                             TimelineToolChip(
                                 label = "设入点",
@@ -535,8 +535,8 @@ class Batch5aClipEditorWorkbenchTest {
                     ),
                 )
                 assertTrue(
-                    "已设入点处于 checked=true 且 action=true 时，背景应高亮 Accent($expectedAccent) 而非 Raised($cornerColor)",
-                    colorNear(cornerColor, expectedAccent),
+                    "已设入点处于 checked=true 且 action=true 时，背景应高亮 AccentSoft($expectedAccentSoft) 而非 Raised($cornerColor)",
+                    colorNear(cornerColor, expectedAccentSoft),
                 )
             }
         }

@@ -29,8 +29,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -59,6 +57,7 @@ import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
+import com.liverec.desktop.ui.components.DesktopSlider
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -129,33 +128,33 @@ private fun resolveSubtitleFieldPalette(useEditorPalette: Boolean): SubtitleFiel
     return remember(isDark, lightAccent, lightAccentSoft) {
         if (isDark) {
             SubtitleFieldPalette(
-                panelBg = Color(0xFF0F1219),
-                panelBorder = Color(0xFF30394C),
-                accent = Color(0xFF56E38B),
-                accentSoft = Color(0xFF153825),
-                chipSelectedBorder = Color(0xFF3FD97A).copy(alpha = 0.72f),
-                chipBg = Color(0xFF252C3C),
-                chipHover = Color(0xFF2F384C),
-                chipBorder = Color(0xFF3B455C),
-                chipText = Color(0xFFF2F5FB),
-                sliderInactive = Color(0xFF2E3648),
-                textPrimary = Color(0xFFF7F9FC),
-                textSecondary = Color(0xFFC2CAD8),
+                panelBg = Color(0xFF0D1017),
+                panelBorder = Color(0xFF28303F),
+                accent = lightAccent,
+                accentSoft = lightAccentSoft,
+                chipSelectedBorder = lightAccent.copy(alpha = 0.44f),
+                chipBg = Color(0xFF202634),
+                chipHover = Color(0xFF2A3244),
+                chipBorder = Color(0xFF323B4E),
+                chipText = Color(0xFFEFF3FA),
+                sliderInactive = Color(0xFF2A3243),
+                textPrimary = Color(0xFFF4F6FA),
+                textSecondary = Color(0xFFB6C0D1),
             )
         } else {
             SubtitleFieldPalette(
                 panelBg = Color(0xFFFFFFFF),
-                panelBorder = Color(0xFFC9D2E0),
+                panelBorder = Color(0xFFD6DDE7),
                 accent = lightAccent,
                 accentSoft = lightAccentSoft,
-                chipSelectedBorder = lightAccent.copy(alpha = 0.55f),
-                chipBg = Color(0xFFEBF0F7),
-                chipHover = Color(0xFFDFE7F2),
-                chipBorder = Color(0xFFC4CEDE),
-                chipText = Color(0xFF141A24),
+                chipSelectedBorder = lightAccent.copy(alpha = 0.42f),
+                chipBg = Color(0xFFEDF1F7),
+                chipHover = Color(0xFFE1E8F2),
+                chipBorder = Color(0xFFCFD7E4),
+                chipText = Color(0xFF141B24),
                 sliderInactive = Color(0xFFD7DFEB),
-                textPrimary = Color(0xFF111620),
-                textSecondary = Color(0xFF475266),
+                textPrimary = Color(0xFF141B24),
+                textSecondary = Color(0xFF475264),
             )
         }
     }
@@ -309,11 +308,6 @@ fun SubtitlePositionFields(
     val language = LocalAppLanguage.current
     val clean = style.sanitized()
     val palette = resolveSubtitleFieldPalette(useEditorPalette)
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = palette.accent,
-        activeTrackColor = palette.accent,
-        inactiveTrackColor = palette.sliderInactive,
-    )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 1. 垂直位置 Y 轴
@@ -348,12 +342,13 @@ fun SubtitlePositionFields(
                     }
                 }
             }
-            Slider(
+            DesktopSlider(
                 value = clean.posYPercent.toFloat(),
                 onValueChange = { onChange(clean.copy(posYPercent = it.toInt())) },
                 valueRange = 0f..100f,
-                colors = sliderColors,
-                modifier = Modifier.height(28.dp),
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.sliderInactive,
+                modifier = Modifier.fillMaxWidth().height(26.dp),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SUBTITLE_Y_PRESETS.forEach { (presetY, label) ->
@@ -440,11 +435,6 @@ fun SubtitleAppearanceFields(
     val language = LocalAppLanguage.current
     val clean = style.sanitized()
     val palette = resolveSubtitleFieldPalette(useEditorPalette)
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = palette.accent,
-        activeTrackColor = palette.accent,
-        inactiveTrackColor = palette.sliderInactive,
-    )
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // 3. 字号
@@ -479,12 +469,13 @@ fun SubtitleAppearanceFields(
                     }
                 }
             }
-            Slider(
+            DesktopSlider(
                 value = clean.fontSizeSp.toFloat(),
                 onValueChange = { onChange(clean.copy(fontSizeSp = it.toInt())) },
                 valueRange = 12f..28f,
-                colors = sliderColors,
-                modifier = Modifier.height(28.dp),
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.sliderInactive,
+                modifier = Modifier.fillMaxWidth().height(26.dp),
             )
         }
 
@@ -546,12 +537,13 @@ fun SubtitleAppearanceFields(
                     fontWeight = FontWeight.Bold,
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = clean.bgOpacityPercent.toFloat(),
                 onValueChange = { onChange(clean.copy(bgOpacityPercent = it.toInt())) },
                 valueRange = 0f..100f,
-                colors = sliderColors,
-                modifier = Modifier.height(28.dp),
+                activeTrackColor = palette.accent,
+                inactiveTrackColor = palette.sliderInactive,
+                modifier = Modifier.fillMaxWidth().height(26.dp),
             )
         }
 
