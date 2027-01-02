@@ -957,15 +957,41 @@ enum class MultiViewLayout(val id: String, val slotCount: Int, val hasHeroSlot: 
     ONE_PLUS_TWO("one_plus_two", 3, hasHeroSlot = true),
     GRID_2X2("grid_2x2", 4, hasHeroSlot = false),
     ONE_PLUS_FIVE("one_plus_five", 6, hasHeroSlot = true),
-    GRID_3X3("grid_3x3", 9, hasHeroSlot = false);
+    GRID_3X3("grid_3x3", 9, hasHeroSlot = false),
+    STRIP_1X3("strip_1x3", 3, hasHeroSlot = false),
+    STRIP_1X4("strip_1x4", 4, hasHeroSlot = false),
+    FREEFORM("freeform", 9, hasHeroSlot = false);
 
-    /** 仅 1+2 / 1+5 这类带副屏的主画面布局支持「导播切台」；单画面（1 格）无副格可切。 */
+    /** 仅 1+2 / 1+5 这类带副屏的主画面布局支持「导播切台」；单画面（1 格）与自由窗口无固定主副格。 */
     val supportsDirectorCut: Boolean
         get() = hasHeroSlot && slotCount > 1
 
     companion object {
         fun fromId(id: String?): MultiViewLayout =
             entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: GRID_2X2
+    }
+}
+
+/**
+ * 自由窗口布局中单个子窗口的归一化画布矩形（0f..1f），适配任意窗口缩放并可持久化。
+ */
+data class MultiViewWindowRect(
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val zIndex: Int = 0,
+) {
+    fun sanitized(): MultiViewWindowRect {
+        val w = (if (width.isFinite()) width else 0.46f).coerceIn(MIN_SIZE, 1f)
+        val h = (if (height.isFinite()) height else 0.46f).coerceIn(MIN_SIZE, 1f)
+        val cx = (if (x.isFinite()) x else 0f).coerceIn(0f, (1f - w).coerceAtLeast(0f))
+        val cy = (if (y.isFinite()) y else 0f).coerceIn(0f, (1f - h).coerceAtLeast(0f))
+        return copy(x = cx, y = cy, width = w, height = h, zIndex = zIndex.coerceIn(0, 10_000))
+    }
+
+    companion object {
+        const val MIN_SIZE = 0.16f
     }
 }
 
@@ -999,6 +1025,29 @@ enum class MultiViewScaleMode(val id: String) {
 }
 
 /**
+ * 单格画面增强参数（Compose/Skia 渲染层实现，libmpv 与 FFmpeg 双引擎一致生效）。
+ */
+data class MultiViewTileVisualTransform(
+    val rotationDegrees: Int = 0,
+    val mirrored: Boolean = false,
+    val zoom: Float = 1f,
+    val nightDimmed: Boolean = false,
+) {
+    val isDefault: Boolean
+        get() = rotationDegrees == 0 && !mirrored && zoom <= 1.001f && !nightDimmed
+
+    fun sanitized(): MultiViewTileVisualTransform {
+        val normRot = ((rotationDegrees % 360) + 360) % 360
+        val cleanRot = when (normRot) {
+            90, 180, 270 -> normRot
+            else -> 0
+        }
+        val cleanZoom = (if (zoom.isFinite()) zoom else 1f).coerceIn(1f, 3f)
+        return copy(rotationDegrees = cleanRot, zoom = cleanZoom)
+    }
+}
+
+/**
  * 监控室命名场景预设（一键切换多套布局与上墙主播）。
  */
 data class MultiViewScenePreset(
@@ -1007,6 +1056,9 @@ data class MultiViewScenePreset(
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val slotStreamerIds: List<String> = emptyList(),
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
+    val tileScaleOverrides: Map<String, MultiViewScaleMode> = emptyMap(),
+    val tileQualityPresetOverrides: Map<String, MultiViewQualityPreset> = emptyMap(),
+    val danmakuStreamerIds: Set<String> = emptySet(),
 ) {
     fun sanitized(): MultiViewScenePreset {
         val seen = HashSet<String>()
@@ -1014,10 +1066,24 @@ data class MultiViewScenePreset(
             val t = raw.trim()
             if (t.isEmpty() || !seen.add(t)) "" else t
         }.dropLastWhile { it.isEmpty() }
+        val cleanScales = LinkedHashMap<String, MultiViewScaleMode>()
+        tileScaleOverrides.entries.take(MultiViewPrefs.MAX_SLOTS).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) cleanScales[key] = v
+        }
+        val cleanQuality = LinkedHashMap<String, MultiViewQualityPreset>()
+        tileQualityPresetOverrides.entries.take(MultiViewPrefs.MAX_SLOTS).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) cleanQuality[key] = v
+        }
+        val cleanDm = danmakuStreamerIds.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.take(MultiViewPrefs.MAX_SLOTS).toSet()
         return copy(
             id = id.trim().ifEmpty { java.util.UUID.randomUUID().toString() },
             name = name.trim().take(32).ifEmpty { "场景" },
             slotStreamerIds = cleanSlots,
+            tileScaleOverrides = cleanScales,
+            tileQualityPresetOverrides = cleanQuality,
+            danmakuStreamerIds = cleanDm,
         )
     }
 }
@@ -1030,12 +1096,29 @@ data class MultiViewPrefs(
     val layout: MultiViewLayout = MultiViewLayout.GRID_2X2,
     val slotStreamerIds: List<String> = emptyList(),
     val qualityPreset: MultiViewQualityPreset = MultiViewQualityPreset.BALANCED,
+    val tileQualityPresetOverrides: Map<String, MultiViewQualityPreset> = emptyMap(),
+    val tileStreamQualityOverrides: Map<String, Int> = emptyMap(),
     val scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     val tileScaleOverrides: Map<String, MultiViewScaleMode> = emptyMap(),
+    val tileVisualTransforms: Map<String, MultiViewTileVisualTransform> = emptyMap(),
+    val danmakuStreamerIds: Set<String> = emptySet(),
+    val danmakuDisplayModeOverride: DanmakuDisplayMode? = null,
+    val tileDanmakuModeOverrides: Map<String, DanmakuDisplayMode> = emptyMap(),
+    val danmakuStyleOverride: DanmakuStyleConfig? = null,
+    val danmakuFilterOverride: DanmakuFilterConfig? = null,
+    val alertKeywords: List<String> = emptyList(),
+    val gridSplitRatios: Map<String, Float> = emptyMap(),
+    val freeformRects: Map<Int, MultiViewWindowRect> = emptyMap(),
     val autoFillLive: Boolean = false,
     val autoReplaceOffline: Boolean = false,
     val directorCutMode: Boolean = true,
     val autoFocusOnSurge: Boolean = false,
+    val autoPeakMarkOnSurge: Boolean = false,
+    val autoCatchUpLatency: Boolean = false,
+    val showStreamHealthHud: Boolean = false,
+    val audioNormalizeEnabled: Boolean = false,
+    val multiListenDuckingEnabled: Boolean = false,
+    val multiListenDuckRatio: Float = 0.25f,
     val soloMode: Boolean = true,
     val muted: Boolean = false,
     val tileVolumes: Map<String, Float> = emptyMap(),
@@ -1043,6 +1126,19 @@ data class MultiViewPrefs(
     val popoutAlwaysOnTop: Boolean = false,
     val popoutWidthDp: Int = 1200,
     val popoutHeightDp: Int = 740,
+    val popoutX: Int? = null,
+    val popoutY: Int? = null,
+    val pipWidthDp: Int = 440,
+    val pipHeightDp: Int = 260,
+    val pipX: Int? = null,
+    val pipY: Int? = null,
+    val pipOpacity: Float = 0.94f,
+    val hotkeysEnabled: Boolean = false,
+    val hotkeyMute: String = DEFAULT_HOTKEY_MUTE,
+    val hotkeyNextAudio: String = DEFAULT_HOTKEY_NEXT_AUDIO,
+    val hotkeyMarker: String = DEFAULT_HOTKEY_MARKER,
+    val hotkeySnapshot: String = DEFAULT_HOTKEY_SNAPSHOT,
+    val hotkeyClickThrough: String = DEFAULT_HOTKEY_CLICK_THROUGH,
 ) {
     fun sanitized(): MultiViewPrefs {
         val seen = HashSet<String>()
@@ -1062,6 +1158,54 @@ data class MultiViewPrefs(
             val key = k.trim()
             if (key.isNotEmpty()) cleanScales[key] = v
         }
+        val cleanVisuals = LinkedHashMap<String, MultiViewTileVisualTransform>()
+        tileVisualTransforms.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            val cleaned = v.sanitized()
+            if (key.isNotEmpty() && !cleaned.isDefault) cleanVisuals[key] = cleaned
+        }
+        val cleanQualityPresets = LinkedHashMap<String, MultiViewQualityPreset>()
+        tileQualityPresetOverrides.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) cleanQualityPresets[key] = v
+        }
+        val cleanStreamQualities = LinkedHashMap<String, Int>()
+        tileStreamQualityOverrides.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty() && v > 0 && v != com.liverec.desktop.platform.QUALITY_AUTO) cleanStreamQualities[key] = v
+        }
+        val cleanDanmakuIds = LinkedHashSet<String>()
+        danmakuStreamerIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .take(64)
+            .forEach { cleanDanmakuIds.add(it) }
+        val cleanDanmakuModes = LinkedHashMap<String, DanmakuDisplayMode>()
+        tileDanmakuModeOverrides.entries.take(64).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty()) cleanDanmakuModes[key] = v
+        }
+        val cleanSplitRatios = LinkedHashMap<String, Float>()
+        gridSplitRatios.entries.take(16).forEach { (k, v) ->
+            val key = k.trim()
+            if (key.isNotEmpty() && v.isFinite()) {
+                cleanSplitRatios[key] = v.coerceIn(0.22f, 0.78f)
+            }
+        }
+        val cleanFreeform = LinkedHashMap<Int, MultiViewWindowRect>()
+        freeformRects.forEach { (slot, rect) ->
+            if (slot in 0 until MAX_SLOTS) {
+                cleanFreeform[slot] = rect.sanitized()
+            }
+        }
+        val cleanKeywords = alertKeywords.asSequence()
+            .map { it.trim().take(24) }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+            .take(24)
+            .toList()
+        val cleanDuckRatio = (if (multiListenDuckRatio.isFinite()) multiListenDuckRatio else 0.25f).coerceIn(0.10f, 0.70f)
+        val cleanPipOpacity = (if (pipOpacity.isFinite()) pipOpacity else 0.94f).coerceIn(0.25f, 1f)
         val cleanScenes = scenes
             .map { it.sanitized() }
             .distinctBy { it.id }
@@ -1069,11 +1213,34 @@ data class MultiViewPrefs(
         return copy(
             prefsVersion = prefsVersion.coerceAtLeast(CURRENT_PREFS_VERSION),
             slotStreamerIds = cleanSlots,
+            tileQualityPresetOverrides = cleanQualityPresets,
+            tileStreamQualityOverrides = cleanStreamQualities,
             tileVolumes = cleanVolumes,
             tileScaleOverrides = cleanScales,
+            tileVisualTransforms = cleanVisuals,
+            danmakuStreamerIds = cleanDanmakuIds,
+            tileDanmakuModeOverrides = cleanDanmakuModes,
+            danmakuStyleOverride = danmakuStyleOverride?.sanitized(),
+            danmakuFilterOverride = danmakuFilterOverride?.sanitized(),
+            alertKeywords = cleanKeywords,
+            gridSplitRatios = cleanSplitRatios,
+            freeformRects = cleanFreeform,
+            multiListenDuckRatio = cleanDuckRatio,
             scenes = cleanScenes,
             popoutWidthDp = popoutWidthDp.coerceIn(760, 3840),
             popoutHeightDp = popoutHeightDp.coerceIn(480, 2160),
+            popoutX = popoutX?.coerceIn(-10_000, 20_000),
+            popoutY = popoutY?.coerceIn(-10_000, 20_000),
+            pipWidthDp = pipWidthDp.coerceIn(280, 1920),
+            pipHeightDp = pipHeightDp.coerceIn(160, 1080),
+            pipX = pipX?.coerceIn(-10_000, 20_000),
+            pipY = pipY?.coerceIn(-10_000, 20_000),
+            pipOpacity = cleanPipOpacity,
+            hotkeyMute = hotkeyMute.trim().take(32),
+            hotkeyNextAudio = hotkeyNextAudio.trim().take(32),
+            hotkeyMarker = hotkeyMarker.trim().take(32),
+            hotkeySnapshot = hotkeySnapshot.trim().take(32),
+            hotkeyClickThrough = hotkeyClickThrough.trim().take(32),
         )
     }
 
@@ -1081,6 +1248,11 @@ data class MultiViewPrefs(
         const val MAX_SLOTS = 9
         const val MAX_SCENES = 16
         const val CURRENT_PREFS_VERSION = 2
+        const val DEFAULT_HOTKEY_MUTE = "Ctrl+Alt+M"
+        const val DEFAULT_HOTKEY_NEXT_AUDIO = "Ctrl+Alt+N"
+        const val DEFAULT_HOTKEY_MARKER = "Ctrl+Alt+B"
+        const val DEFAULT_HOTKEY_SNAPSHOT = "Ctrl+Alt+S"
+        const val DEFAULT_HOTKEY_CLICK_THROUGH = "Ctrl+Alt+P"
     }
 }
 

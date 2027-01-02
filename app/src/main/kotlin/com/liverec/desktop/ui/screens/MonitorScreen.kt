@@ -120,7 +120,7 @@ internal enum class MonitorRoomAction(val label: String) {
     Resume("设为「开播自动录制」"), Edit("编辑主播配置"), Remove("删除此主播"),
     SaveReplay("保存即时回放"), ForwardCaptureReplay("前瞻抓拍（续录）"), StartReplay("开启即时回放"), StopReplay("停止回放缓冲"),
     ToggleReplayPin("设为/取消热键目标"), SetModeReplay("设为「开播即时回放」"),
-    OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库");
+    OpenSavedReplay("打开最近保存的回放"), OpenLibrary("前往录播媒体库"), OpenInMultiView("在监控室观看");
 
     fun localizedLabel(ms: MonitorStrings): String = when (this) {
         Open -> ms.roomActionOpen
@@ -144,6 +144,7 @@ internal enum class MonitorRoomAction(val label: String) {
         SetModeReplay -> ms.roomActionSetReplayMode
         OpenSavedReplay -> ms.roomActionOpenSavedReplay
         OpenLibrary -> ms.roomActionOpenLibrary
+        OpenInMultiView -> ms.roomActionOpenInMultiView
     }
 }
 
@@ -308,6 +309,10 @@ fun MonitorScreen(
             onRoomAction = { streamer, action ->
                 when (action) {
                     MonitorRoomAction.Open -> DesktopUtils.openUrl(webUrlOf(streamer.platform, streamer.roomId))
+                    MonitorRoomAction.OpenInMultiView -> {
+                        com.liverec.desktop.multiview.MultiViewController.assignFirstAvailableSlot(streamer.id)
+                        com.liverec.desktop.ui.onOpenMultiViewRequested?.invoke()
+                    }
                     MonitorRoomAction.Copy -> {
                         try {
                             val url = webUrlOf(streamer.platform, streamer.roomId)
@@ -1816,6 +1821,7 @@ internal fun monitorActions(
     replaySession: ReplaySession? = null,
     isReplayPinned: Boolean = false,
 ): List<MonitorRoomAction> = buildList {
+    add(MonitorRoomAction.OpenInMultiView)
     add(MonitorRoomAction.Open)
     add(MonitorRoomAction.Copy)
     add(MonitorRoomAction.Check)

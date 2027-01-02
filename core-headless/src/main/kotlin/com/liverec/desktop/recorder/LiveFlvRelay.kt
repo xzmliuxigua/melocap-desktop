@@ -107,6 +107,7 @@ object LiveFlvRelayHub {
         private var seenVideo: Boolean = false
         private var awaitingGopStart: Boolean = false
         private var gopTruncated: Boolean = false
+        private var notifiedReady: Boolean = false
         private val currentGop = ArrayDeque<TimestampedTag>(64)
         private var currentGopBytes: Int = 0
 
@@ -141,6 +142,7 @@ object LiveFlvRelayHub {
             if (closed.get() || tag.isVideoSequenceEnd) return
             val entry = TimestampedTag(tag, outTs)
             var isHeaderUpdate = false
+            var becameReady = false
 
             synchronized(lock) {
                 if (closed.get()) return
@@ -153,6 +155,7 @@ object LiveFlvRelayHub {
                     awaitingGopStart = true
                     hasMedia = false
                     videoReady = videoConfig != null
+                    notifiedReady = false
                 }
                 when {
                     tag.isScript -> {
@@ -206,41 +209,49 @@ object LiveFlvRelayHub {
                     }
                 }
 
-                if (subscribers.isEmpty()) return
+                if (!notifiedReady && hasMedia && videoReady && !closed.get()) {
+                    notifiedReady = true
+                    becameReady = true
+                }
 
-                for (sub in subscribers) {
-                    if (sub.closed.get()) continue
-                    if (sub.awaitingKeyframe) {
-                        if (isHeaderUpdate) {
-                            // 序列头照常下发
-                        } else if ((seenVideo && tag.isVideo && tag.isKeyframe) || (!seenVideo && tag.isAudio)) {
-                            sub.awaitingKeyframe = false
-                        } else {
-                            continue
-                        }
-                    }
-                    val toOffer = if (!isHeaderUpdate && sub.pendingRebase) {
-                        entry.copy(rebaseTimestamp = true)
-                    } else {
-                        entry
-                    }
-                    if (!sub.queue.offer(toOffer)) {
-                        // 慢消费端背压保护：清空积压并等待下一关键帧恢复，重锚标记绑定到恢复后的首条媒体 Tag
-                        sub.queue.clear()
-                        sub.awaitingKeyframe = seenVideo
-                        sub.pendingRebase = true
-                        if (isHeaderUpdate) {
-                            sub.queue.offer(entry)
-                        } else if (!seenVideo || (tag.isVideo && tag.isKeyframe)) {
-                            if (sub.queue.offer(entry.copy(rebaseTimestamp = true))) {
-                                sub.pendingRebase = false
-                                if (tag.isVideo && tag.isKeyframe) sub.awaitingKeyframe = false
+                if (subscribers.isNotEmpty()) {
+                    for (sub in subscribers) {
+                        if (sub.closed.get()) continue
+                        if (sub.awaitingKeyframe) {
+                            if (isHeaderUpdate) {
+                                // 序列头照常下发
+                            } else if ((seenVideo && tag.isVideo && tag.isKeyframe) || (!seenVideo && tag.isAudio)) {
+                                sub.awaitingKeyframe = false
+                            } else {
+                                continue
                             }
                         }
-                    } else if (toOffer.rebaseTimestamp) {
-                        sub.pendingRebase = false
+                        val toOffer = if (!isHeaderUpdate && sub.pendingRebase) {
+                            entry.copy(rebaseTimestamp = true)
+                        } else {
+                            entry
+                        }
+                        if (!sub.queue.offer(toOffer)) {
+                            // 慢消费端背压保护：清空积压并等待下一关键帧恢复，重锚标记绑定到恢复后的首条媒体 Tag
+                            sub.queue.clear()
+                            sub.awaitingKeyframe = seenVideo
+                            sub.pendingRebase = true
+                            if (isHeaderUpdate) {
+                                sub.queue.offer(entry)
+                            } else if (!seenVideo || (tag.isVideo && tag.isKeyframe)) {
+                                if (sub.queue.offer(entry.copy(rebaseTimestamp = true))) {
+                                    sub.pendingRebase = false
+                                    if (tag.isVideo && tag.isKeyframe) sub.awaitingKeyframe = false
+                                }
+                            }
+                        } else if (toOffer.rebaseTimestamp) {
+                            sub.pendingRebase = false
+                        }
                     }
                 }
+            }
+            if (becameReady) {
+                notifyRelayReady(key)
             }
         }
 
@@ -363,9 +374,37 @@ object LiveFlvRelayHub {
         return channel
     }
 
+    private val readyListeners = CopyOnWriteArrayList<(String) -> Unit>()
+
+    fun addReadyListener(listener: (String) -> Unit) {
+        readyListeners.addIfAbsent(listener)
+    }
+
+    fun removeReadyListener(listener: (String) -> Unit) {
+        readyListeners.remove(listener)
+    }
+
+    private fun notifyRelayReady(key: String) {
+        for (listener in readyListeners) {
+            runCatching { listener(key) }
+        }
+    }
+
+    fun notifyExternalRelayReady(key: String) {
+        val clean = key.trim()
+        if (clean.isNotEmpty()) {
+            notifyRelayReady(clean)
+        }
+    }
+
     fun registerExternalRelay(key: String, provider: () -> StreamInfo?) {
         val clean = key.trim()
-        if (clean.isNotEmpty()) externalRelays[clean] = provider
+        if (clean.isNotEmpty()) {
+            externalRelays[clean] = provider
+            if (runCatching { provider() }.getOrNull() != null) {
+                notifyRelayReady(clean)
+            }
+        }
     }
 
     fun unregisterExternalRelay(key: String, provider: () -> StreamInfo?) {

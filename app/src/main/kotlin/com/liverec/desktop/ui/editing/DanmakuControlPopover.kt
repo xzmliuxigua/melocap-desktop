@@ -102,10 +102,13 @@ import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DarkAppColors
+import com.liverec.desktop.ui.theme.DarkEditorPalette
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.LightAppColors
+import com.liverec.desktop.ui.theme.LightEditorPalette
 import com.liverec.desktop.ui.theme.LocalAppColors
+import com.liverec.desktop.ui.theme.LocalEditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
 import kotlin.math.abs
@@ -221,6 +224,8 @@ fun DanmakuControlPopover(
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
+    subtitle: String? = null,
+    useDarkTheme: Boolean? = null,
 ) {
     if (!expanded) return
 
@@ -277,6 +282,8 @@ fun DanmakuControlPopover(
             },
             initialTab = initialTab,
             maxHeight = 528.dp,
+            subtitle = subtitle,
+            useDarkTheme = useDarkTheme,
         )
     }
 }
@@ -301,13 +308,15 @@ fun DanmakuControlPanel(
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
     maxHeight: androidx.compose.ui.unit.Dp = 560.dp,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    useDarkTheme: Boolean? = null,
 ) {
     val cleanStyle = remember(style) { style.sanitized() }
     val cleanFilter = remember(filter) { filter.sanitized() }
     var activeTab by remember { mutableStateOf(initialTab) }
     val activeFilterRules = remember(cleanFilter) { activeDanmakuFilterCount(cleanFilter) }
     val scrollState = rememberScrollState()
-    val isDark = EditorColors.isDark
+    val isDark = useDarkTheme ?: EditorColors.isDark
     val panelShape = RoundedCornerShape(14.dp)
 
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
@@ -315,7 +324,10 @@ fun DanmakuControlPanel(
         onDispose { currentOnTextEditingChange(false) }
     }
 
-    CompositionLocalProvider(LocalAppColors provides if (isDark) DarkAppColors else LightAppColors) {
+    CompositionLocalProvider(
+        LocalAppColors provides if (isDark) DarkAppColors else LightAppColors,
+        LocalEditorColors provides if (isDark) DarkEditorPalette else LightEditorPalette,
+    ) {
         Column(
             modifier = modifier
                 .width(348.dp)
@@ -346,7 +358,7 @@ fun DanmakuControlPanel(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = tr("与 1:1 预览及成片硬压制导出实时同步"),
+                        text = subtitle ?: tr("与 1:1 预览及成片硬压制导出实时同步"),
                         color = EditorColors.Accent,
                         fontSize = 12.sp,
                     )

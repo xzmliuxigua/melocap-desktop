@@ -235,6 +235,9 @@ private class OffsetHolder(var value: Offset? = null)
 
 var onNavRequested: ((NavItem) -> Unit)? = null
 var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
+var onOpenMultiViewRequested: (() -> Unit)? = null
+var onOpenPlaybackRequested: ((PlaybackRequest) -> Unit)? = null
+var onOpenEditorProjectRequested: ((String) -> Unit)? = null
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -433,6 +436,20 @@ fun MainWindow(
             usageOpen = false
             playback = null
             demoEditorSession = null
+        }
+        onOpenPlaybackRequested = { req ->
+            navChangedByKeyboard = false
+            usageOpen = false
+            demoEditorSession = null
+            playback = req
+        }
+        onOpenEditorProjectRequested = { projectId ->
+            navChangedByKeyboard = false
+            usageOpen = false
+            playback = null
+            demoEditorSession = null
+            editingProjectId = projectId
+            selectedNav = NavItem.EDITING
         }
     }
 
@@ -1144,6 +1161,16 @@ fun MainWindow(
                                                                     guideController.start(GuideTourId.CLIP_EDITOR_WORKBENCH, GuideStartSource.EMPTY_STATE)
                                                                 },
                                                             )
+                                                            NavItem.MULTIVIEW -> MultiViewScreen(
+                                                                isPopoutWindow = false,
+                                                                hostVisible = isActiveSlot && windowVisible && playback == null && !usageOpen,
+                                                                onRequestPlay = { playback = it },
+                                                                onOpenEditor = { projectId ->
+                                                                    editingProjectId = projectId
+                                                                    navChangedByKeyboard = false
+                                                                    selectedNav = NavItem.EDITING
+                                                                },
+                                                            )
                                                             else -> Unit
                                                         }
                                                     }
@@ -1200,16 +1227,6 @@ fun MainWindow(
                                                     when (nav) {
                                                         NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
                                                         NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
-                                                        NavItem.MULTIVIEW -> MultiViewScreen(
-                                                            isPopoutWindow = false,
-                                                            hostVisible = windowVisible && playback == null && !usageOpen,
-                                                            onRequestPlay = { playback = it },
-                                                            onOpenEditor = { projectId ->
-                                                                editingProjectId = projectId
-                                                                navChangedByKeyboard = false
-                                                                selectedNav = NavItem.EDITING
-                                                            },
-                                                        )
                                                         NavItem.SETTINGS -> SettingsScreen(
                                                             onOpenUsage = {
                                                                 navChangedByKeyboard = false
@@ -1527,6 +1544,7 @@ private val KEEP_ALIVE_TABS_ORDER = listOf(
     NavItem.MONITOR,
     NavItem.LIBRARY,
     NavItem.EDITING,
+    NavItem.MULTIVIEW,
 )
 private val KEEP_ALIVE_TABS = KEEP_ALIVE_TABS_ORDER.toSet()
 

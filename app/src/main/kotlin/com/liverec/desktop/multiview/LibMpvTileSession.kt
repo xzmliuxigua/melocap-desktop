@@ -52,7 +52,11 @@ internal class LibMpvTileSession(
     private val onFrame: (ManagedSkiaFrame) -> Unit,
     private val onFirstVideo: () -> Unit,
     private val onAudioOnly: () -> Unit,
+    private val onAudioLevel: ((Float) -> Unit)? = null,
+    private val onHealthChanged: ((MultiViewStreamHealth) -> Unit)? = null,
     initialRenderSuspended: Boolean = false,
+    initialAutoCatchUp: Boolean = false,
+    initialAudioNormalize: Boolean = false,
 ) {
     internal data class SessionResult(
         val gotAnyMedia: Boolean,
@@ -65,6 +69,8 @@ internal class LibMpvTileSession(
     private val gotFileLoaded = AtomicBoolean(false)
     private val enteredAudioOnly = AtomicBoolean(false)
     private val endFileReached = AtomicBoolean(false)
+    private val forceRedrawPending = AtomicBoolean(false)
+    private val expectedSeamlessStops = java.util.concurrent.atomic.AtomicInteger(0)
     private val lastActivityNanos = AtomicLong(System.nanoTime())
     private val finishedLatch = CountDownLatch(1)
 
@@ -75,6 +81,11 @@ internal class LibMpvTileSession(
     @Volatile private var scaleMode: MultiViewScaleMode = initialScaleMode
     @Volatile private var targetRenderSpec: MultiViewRenderSpec = renderSpec
     @Volatile private var renderSuspended: Boolean = initialRenderSuspended
+    @Volatile private var autoCatchUpEnabled: Boolean = initialAutoCatchUp
+    @Volatile private var audioNormalizeEnabled: Boolean = initialAudioNormalize
+    @Volatile private var manualCatchUpRequested: Boolean = false
+    @Volatile private var currentSpeed: Float = 1f
+    @Volatile private var seamlessRelayActive: Boolean = isLocalRelay
 
     private val renderWake = Semaphore(0)
 
@@ -83,23 +94,25 @@ internal class LibMpvTileSession(
         currentSlotIndex = newSlotIndex
     }
 
-    /** 运行中热更新输出分辨率与帧率上限（零重连、零重建渲染上下文）。 */
+    /** 运行中热更新输出分辨率与帧率上限（零重连、零重建渲染上下文，并立刻触发当前帧锐利重绘）。 */
     fun updateRenderSpec(spec: MultiViewRenderSpec) {
         if (targetRenderSpec == spec) return
         targetRenderSpec = spec
+        forceRedrawPending.set(true)
         renderWake.release()
     }
 
     /**
      * 暂停或恢复画面光栅化输出：
      * - 暂停态下以 `MPV_RENDER_PARAM_SKIP_RENDERING` 排空队列，几乎零 CPU/零像素拷贝，但保持拉流与音画时钟同步；
-     * - 恢复后下一帧立刻出图（< 33ms），用于单格聚焦保活其余格与切标签页 30 秒热待机。
+     * - 恢复后立即以非阻塞模式重绘当前缓存帧（<8ms 出图），彻底消除退聚焦/切页回跳的瞬时停顿。
      */
     fun setRenderSuspended(suspended: Boolean) {
         if (renderSuspended == suspended) return
         renderSuspended = suspended
         if (!suspended) {
             lastActivityNanos.set(System.nanoTime())
+            forceRedrawPending.set(true)
             renderWake.release()
         }
     }
@@ -123,6 +136,74 @@ internal class LibMpvTileSession(
             val h = mpvHandle ?: return
             if (stopRequested.get()) return
             applyScaleModeAsyncLocked(h, mode)
+        }
+    }
+
+    /** 开关响度均衡（防爆音）：采用带标签 `@dynaudnorm` 增删，绝不覆盖 `@astats` 电平采集滤镜。 */
+    fun setAudioNormalize(enabled: Boolean) {
+        if (audioNormalizeEnabled == enabled) return
+        audioNormalizeEnabled = enabled
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            if (stopRequested.get()) return
+            applyAudioNormalizeAsyncLocked(h, enabled)
+        }
+    }
+
+    /** 开关自动防延迟漂移（缓冲积压超阈值平滑加速追齐，回落后自动回 1.0x）。 */
+    fun setAutoCatchUp(enabled: Boolean) {
+        autoCatchUpEnabled = enabled
+        if (!enabled && !manualCatchUpRequested && currentSpeed > 1.001f) {
+            applySpeedAsync(1f)
+        }
+    }
+
+    /** 手动触发一次性低延迟无感追帧：不黑屏不重连，以 1.25x 平滑消化本地缓冲积压再自动回 1.0x。 */
+    fun triggerManualCatchUp() {
+        manualCatchUpRequested = true
+    }
+
+    /**
+     * 同句柄平滑切换至本地同源 FLV 中继流（开录/开回放就绪后自动降本省一半外网带宽，
+     * 保留上一帧不黑屏并精准吞掉 replace 触发的一次 MPV_END_FILE_REASON_STOP）。
+     */
+    fun switchUrlSeamless(newUrl: String, localRelay: Boolean): Boolean {
+        if (stopRequested.get() || endFileReached.get() || !gotFileLoaded.get()) return false
+        return handleRwLock.read {
+            val h = mpvHandle ?: return false
+            if (stopRequested.get() || endFileReached.get() || !gotFileLoaded.get()) return false
+            expectedSeamlessStops.incrementAndGet()
+            seamlessRelayActive = localRelay
+            val cacheStr = if (localRelay) "1.5" else "2.5"
+            runCatching {
+                api.mpv_command_async(h, 0L, arrayOf("set", "cache-secs", cacheStr, null))
+                api.mpv_command_async(h, 0L, arrayOf("set", "demuxer-readahead-secs", cacheStr, null))
+                val rc = api.mpv_command_async(h, 0L, arrayOf("loadfile", newUrl, "replace", null))
+                if (rc < 0) {
+                    expectedSeamlessStops.decrementAndGet()
+                    false
+                } else {
+                    lastActivityNanos.set(System.nanoTime())
+                    true
+                }
+            }.getOrElse {
+                expectedSeamlessStops.decrementAndGet()
+                false
+            }
+        }
+    }
+
+    private fun applySpeedAsync(speed: Float) {
+        val clamped = speed.coerceIn(1f, 1.35f)
+        if (kotlin.math.abs(currentSpeed - clamped) < 0.01f) return
+        currentSpeed = clamped
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            if (stopRequested.get()) return
+            val formatted = String.format(Locale.ROOT, "%.2f", clamped)
+            runCatching {
+                api.mpv_command_async(h, 0L, arrayOf("set", "speed", formatted, null))
+            }
         }
     }
 
@@ -189,8 +270,11 @@ internal class LibMpvTileSession(
                 false
             } else {
                 mpvHandle = handle
-                // 补写 mpv_initialize 期间可能到来的最新音量/静音/缩放变更，消除起播竞态丢状态
+                // 补写 mpv_initialize 期间可能到来的最新音量/静音/响度均衡/缩放变更，消除起播竞态丢状态
                 applyAudioAsyncLocked(handle, audioEnabled, volume)
+                if (audioNormalizeEnabled) {
+                    applyAudioNormalizeAsyncLocked(handle, true)
+                }
                 if (!audioOnlyHint) {
                     applyScaleModeAsyncLocked(handle, scaleMode)
                 }
@@ -242,12 +326,83 @@ internal class LibMpvTileSession(
             lastActivityNanos.set(startNanos)
             var fileLoadedAtNanos = 0L
             var lastAudioTimePos: String? = null
+            var smoothedVu = 0f
+            var lastEmittedVu = -1f
+            var vuQueryFailStreak = 0
+            var healthTickCounter = 0
 
             while (!stopRequested.get() && !endFileReached.get() && !isDisposed()) {
-                Thread.sleep(200L)
+                Thread.sleep(100L)
                 val now = System.nanoTime()
                 if (gotFileLoaded.get() && fileLoadedAtNanos == 0L) {
                     fileLoadedAtNanos = now
+                }
+
+                // 1Hz 采集流健康诊断与执行无感低延迟追帧滞回状态机
+                healthTickCounter++
+                if (healthTickCounter >= 10 && (gotVideoFrame.get() || enteredAudioOnly.get())) {
+                    healthTickCounter = 0
+                    val cacheDur = queryPropertyString(handle, "demuxer-cache-duration")?.toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+                    val nextSpeed = computeNextCatchUpSpeed(
+                        cacheDurationSec = cacheDur,
+                        currentSpeed = currentSpeed,
+                        autoEnabled = autoCatchUpEnabled,
+                        manualRequested = manualCatchUpRequested,
+                    )
+                    if (manualCatchUpRequested && nextSpeed <= 1.001f) {
+                        manualCatchUpRequested = false
+                    }
+                    applySpeedAsync(nextSpeed)
+
+                    val healthCb = onHealthChanged
+                    if (healthCb != null && !renderSuspended) {
+                        val fps = queryPropertyString(handle, "estimated-vf-fps")?.toFloatOrNull()?.coerceAtLeast(0f) ?: 0f
+                        val vBitrate = queryPropertyString(handle, "video-bitrate")?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        val aBitrate = queryPropertyString(handle, "audio-bitrate")?.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        val totalKbps = ((vBitrate + aBitrate) / 1000.0).roundToInt().coerceAtLeast(0)
+                        val vw = queryPropertyString(handle, "video-params/w")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                        val vh = queryPropertyString(handle, "video-params/h")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+                        val hwdec = queryPropertyString(handle, "hwdec-current").orEmpty().trim()
+                        healthCb(
+                            MultiViewStreamHealth(
+                                engine = "libmpv",
+                                cacheDurationSec = cacheDur,
+                                fps = fps,
+                                bitrateKbps = totalKbps,
+                                videoWidth = vw,
+                                videoHeight = vh,
+                                hwdec = if (hwdec.equals("no", ignoreCase = true)) "" else hwdec,
+                                speed = currentSpeed,
+                                catchUpActive = currentSpeed > 1.02f,
+                            ),
+                        )
+                    }
+                }
+
+                // libmpv 原生音频电平采样（10Hz 轻量查询 @astats 元数据；隐藏/热待机态自动跳过）
+                val vuCallback = onAudioLevel
+                if (vuCallback != null &&
+                    !renderSuspended &&
+                    (gotVideoFrame.get() || enteredAudioOnly.get()) &&
+                    vuQueryFailStreak < VU_MAX_FAIL_STREAK
+                ) {
+                    val rawDb = queryAudioRmsDb(handle)
+                    if (rawDb != null) {
+                        vuQueryFailStreak = 0
+                        val target = dbfsToVuLevel(rawDb)
+                        smoothedVu = if (target > smoothedVu) {
+                            smoothedVu * 0.35f + target * 0.65f
+                        } else {
+                            smoothedVu * 0.72f + target * 0.28f
+                        }
+                        if (smoothedVu < 0.015f) smoothedVu = 0f
+                        if (lastEmittedVu < 0f || kotlin.math.abs(smoothedVu - lastEmittedVu) >= 0.02f || (smoothedVu == 0f && lastEmittedVu != 0f)) {
+                            lastEmittedVu = smoothedVu
+                            vuCallback(smoothedVu)
+                        }
+                    } else {
+                        vuQueryFailStreak++
+                    }
                 }
 
                 // 若流加载完成超过 2.5s 仍无视频帧且存在音轨，自动识别为纯音频电台
@@ -365,6 +520,7 @@ internal class LibMpvTileSession(
         val fmtMem = Memory(8).apply { setString(0, "rgb0") }
         val strideMem = Memory(8).apply { setLong(0, curStride.toLong()) }
         val blockMem = Memory(4).apply { setInt(0, 1) }
+        val blockOffMem = Memory(4).apply { setInt(0, 0) }
         val skipOffMem = Memory(4).apply { setInt(0, 0) }
         val skipOnMem = Memory(4).apply { setInt(0, 1) }
 
@@ -378,6 +534,17 @@ internal class LibMpvTileSession(
         rArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; rArr[4].data = blockMem
         rArr[5].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; rArr[5].data = skipOffMem
         rArr[6].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; rArr[6].data = null
+
+        val immediateRenderParams = LibMpvApi.MpvRenderParam()
+        @Suppress("UNCHECKED_CAST")
+        val irArr = immediateRenderParams.toArray(7) as Array<LibMpvApi.MpvRenderParam>
+        irArr[0].type = LibMpvConst.MPV_RENDER_PARAM_SW_SIZE; irArr[0].data = sizeMem
+        irArr[1].type = LibMpvConst.MPV_RENDER_PARAM_SW_FORMAT; irArr[1].data = fmtMem
+        irArr[2].type = LibMpvConst.MPV_RENDER_PARAM_SW_STRIDE; irArr[2].data = strideMem
+        irArr[3].type = LibMpvConst.MPV_RENDER_PARAM_SW_POINTER; irArr[3].data = null
+        irArr[4].type = LibMpvConst.MPV_RENDER_PARAM_BLOCK_FOR_TARGET_TIME; irArr[4].data = blockOffMem
+        irArr[5].type = LibMpvConst.MPV_RENDER_PARAM_SKIP_RENDERING; irArr[5].data = skipOffMem
+        irArr[6].type = LibMpvConst.MPV_RENDER_PARAM_INVALID; irArr[6].data = null
 
         val skipParams = LibMpvApi.MpvRenderParam()
         @Suppress("UNCHECKED_CAST")
@@ -400,14 +567,24 @@ internal class LibMpvTileSession(
                 if (stopRequested.get() || endFileReached.get() || isDisposed()) break
 
                 val flags = api.mpv_render_context_update(rctx)
-                if ((flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) == 0L) continue
+                val hasNewFrame = (flags and LibMpvConst.MPV_RENDER_UPDATE_FRAME) != 0L
+                val immediateRedraw = !hasNewFrame &&
+                    gotVideoFrame.get() &&
+                    !renderSuspended &&
+                    forceRedrawPending.compareAndSet(true, false)
+                if (!hasNewFrame && !immediateRedraw) continue
+                if (hasNewFrame) {
+                    forceRedrawPending.set(false)
+                }
 
                 // 媒体文件真正加载完成前的初始清屏回调为全黑帧，直接 SKIP 排空不提前点亮黑底；
                 // 隐藏保活期（单格聚焦时的其余格 / 切页热待机）同样 SKIP 排空，零光栅化开销且保持流同步
                 val suspendedNow = renderSuspended
                 if (!gotFileLoaded.get() || suspendedNow) {
-                    api.mpv_render_context_render(rctx, skipParams)
-                    api.mpv_render_context_report_swap(rctx)
+                    if (hasNewFrame) {
+                        api.mpv_render_context_render(rctx, skipParams)
+                        api.mpv_render_context_report_swap(rctx)
+                    }
                     if (gotFileLoaded.get()) {
                         lastActivityNanos.set(System.nanoTime())
                         wasSuspended = true
@@ -448,7 +625,7 @@ internal class LibMpvTileSession(
                 // mpv_render_context_render(BLOCK_FOR_TARGET_TIME=1) 内部会阻塞等待目标 PTS，
                 // 若误用 afterRender 比对会减掉全部提前唤醒+渲染耗时，把 30fps 误砍成 15fps、60fps->30fps 误砍成 20fps。
                 val nowBeforeRender = System.nanoTime()
-                if (shouldSkipFrameForTargetFps(lastUploadStartNanos, nowBeforeRender, minUploadIntervalNanos)) {
+                if (!immediateRedraw && shouldSkipFrameForTargetFps(lastUploadStartNanos, nowBeforeRender, minUploadIntervalNanos)) {
                     api.mpv_render_context_render(rctx, skipParams)
                     api.mpv_render_context_report_swap(rctx)
                     lastActivityNanos.set(System.nanoTime())
@@ -463,14 +640,18 @@ internal class LibMpvTileSession(
                     val baseAddr = rawData.writableData()
                     val alignedAddr = (baseAddr + 63L) and 63L.inv()
                     val alignedOffset = (alignedAddr - baseAddr).toInt()
-                    rArr[3].data = Pointer(alignedAddr)
-                    rArr[3].writeField("data")
+                    val activeArr = if (immediateRedraw) irArr else rArr
+                    val activeParams = if (immediateRedraw) immediateRenderParams else renderParams
+                    activeArr[3].data = Pointer(alignedAddr)
+                    activeArr[3].writeField("data")
                     try {
-                        rc = api.mpv_render_context_render(rctx, renderParams)
-                        api.mpv_render_context_report_swap(rctx)
+                        rc = api.mpv_render_context_render(rctx, activeParams)
+                        if (hasNewFrame) {
+                            api.mpv_render_context_report_swap(rctx)
+                        }
                     } finally {
-                        rArr[3].data = null
-                        rArr[3].writeField("data")
+                        activeArr[3].data = null
+                        activeArr[3].writeField("data")
                         Reference.reachabilityFence(rawData)
                     }
                     if (rc >= 0 && !stopRequested.get() && !isDisposed()) {
@@ -553,6 +734,7 @@ internal class LibMpvTileSession(
             Reference.reachabilityFence(fmtMem)
             Reference.reachabilityFence(strideMem)
             Reference.reachabilityFence(blockMem)
+            Reference.reachabilityFence(blockOffMem)
             Reference.reachabilityFence(skipOffMem)
             Reference.reachabilityFence(skipOnMem)
             Reference.reachabilityFence(apiTypeMem)
@@ -582,6 +764,11 @@ internal class LibMpvTileSession(
                         val reason = endData?.getInt(0) ?: LibMpvConst.MPV_END_FILE_REASON_EOF
                         if (reason == LibMpvConst.MPV_END_FILE_REASON_REDIRECT) {
                             // 播放列表或 302 重定向自动续播下一条真实流，绝不误杀会话
+                            lastActivityNanos.set(System.nanoTime())
+                            continue
+                        }
+                        if (reason == LibMpvConst.MPV_END_FILE_REASON_STOP && expectedSeamlessStops.get() > 0) {
+                            expectedSeamlessStops.decrementAndGet()
                             lastActivityNanos.set(System.nanoTime())
                             continue
                         }
@@ -621,6 +808,14 @@ internal class LibMpvTileSession(
         opt("ao", "wasapi,null")
         opt("audio-client-name", "MeloCap")
         opt("audio-display", "no")
+        opt("audio-pitch-correction", "yes")
+        val afFilters = buildList {
+            if (onAudioLevel != null) add(AF_ASTATS)
+            if (audioNormalizeEnabled) add(AF_DYNAUDNORM)
+        }
+        if (afFilters.isNotEmpty()) {
+            opt("af", afFilters.joinToString(","))
+        }
         opt("mute", if (audioEnabled && volume > 0.001f) "no" else "yes")
         opt("volume", (volume * 100f).roundToInt().coerceIn(0, 100).toString())
 
@@ -670,6 +865,16 @@ internal class LibMpvTileSession(
         }
     }
 
+    private fun applyAudioNormalizeAsyncLocked(handle: Pointer, enabled: Boolean) {
+        runCatching {
+            if (enabled) {
+                api.mpv_command_async(handle, 0L, arrayOf("af", "add", AF_DYNAUDNORM, null))
+            } else {
+                api.mpv_command_async(handle, 0L, arrayOf("af", "remove", "@dynaudnorm", null))
+            }
+        }
+    }
+
     private fun queryPropertyString(handle: Pointer, name: String): String? = handleRwLock.read {
         if (mpvHandle !== handle || stopRequested.get()) return null
         val ptr = runCatching { api.mpv_get_property_string(handle, name) }.getOrNull() ?: return null
@@ -678,6 +883,16 @@ internal class LibMpvTileSession(
         } finally {
             runCatching { api.mpv_free(ptr) }
         }
+    }
+
+    private fun queryAudioRmsDb(handle: Pointer): Float? {
+        val direct = queryPropertyString(handle, "af-metadata/astats/lavfi.astats.Overall.RMS_level")
+        if (direct != null) {
+            return parseAudioDbValue(direct)
+        }
+        val raw = queryPropertyString(handle, "af-metadata/astats") ?: return null
+        val match = RMS_DB_REGEX.find(raw) ?: return null
+        return parseAudioDbValue(match.groupValues[1])
     }
 
     private fun destroyHandleSafely(handle: Pointer) {
@@ -719,6 +934,46 @@ internal class LibMpvTileSession(
         private const val AUDIO_ONLY_DETECT_NANOS = 2_500_000_000L
         private const val DIAG_LOG_INTERVAL_NANOS = 30_000_000_000L
         private const val SHUTDOWN_JOIN_TIMEOUT_MS = 4_000L
+        private const val VU_MAX_FAIL_STREAK = 40
+        private const val AF_ASTATS = "@astats:lavfi=[astats=metadata=1:reset=1:measure_overall=RMS_level:measure_perchannel=none]"
+        private const val AF_DYNAUDNORM = "@dynaudnorm:lavfi=[dynaudnorm=f=150:g=15]"
+        private val RMS_DB_REGEX = Regex("""RMS_level["'=:\s]+(-?\d+(?:\.\d+)?|-inf|inf)""", RegexOption.IGNORE_CASE)
+
+        internal fun parseAudioDbValue(raw: String): Float? {
+            val trimmed = raw.trim().lowercase(Locale.ROOT)
+            if (trimmed.isEmpty()) return null
+            if (trimmed == "-inf" || trimmed == "-infinity") return -100f
+            val parsed = trimmed.toFloatOrNull() ?: return null
+            return if (parsed.isFinite()) parsed else -100f
+        }
+
+        internal fun dbfsToVuLevel(db: Float): Float {
+            if (!db.isFinite() || db <= -56f) return 0f
+            return ((db + 56f) / 50f).coerceIn(0f, 1f)
+        }
+
+        /**
+         * 低延迟追帧滞回状态机：
+         * - 手动触发追帧：只要缓冲 > 1.3s 即以 1.25x 平滑追至 <= 1.1s 自动回落 1.0x；
+         * - 自动防漂移：缓冲超过 3.8s 启动 1.16x，回落至 <= 1.8s 恢复 1.0x，避免频繁变速震荡。
+         */
+        internal fun computeNextCatchUpSpeed(
+            cacheDurationSec: Float,
+            currentSpeed: Float,
+            autoEnabled: Boolean,
+            manualRequested: Boolean,
+        ): Float {
+            val dur = if (cacheDurationSec.isFinite()) cacheDurationSec.coerceAtLeast(0f) else 0f
+            if (manualRequested) {
+                return if (dur > 1.15f) 1.25f else 1.0f
+            }
+            if (!autoEnabled) return 1.0f
+            return if (currentSpeed > 1.02f) {
+                if (dur <= 1.8f) 1.0f else 1.16f
+            } else {
+                if (dur >= 3.8f) 1.16f else 1.0f
+            }
+        }
 
         internal fun align64(bytes: Int): Int = ((bytes + 63) / 64) * 64
 
