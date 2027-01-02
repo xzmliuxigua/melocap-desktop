@@ -1909,14 +1909,11 @@ private fun ToolbarCompactChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = when {
-            active -> AppleColors.AccentSoft
-            hovered -> AppleColors.CardHover
-            else -> AppleColors.SurfaceElevated
-        },
+        targetValue = if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated,
         animationSpec = AppMotion.quickTween(),
         label = "mv_chip_bg",
     )
+    val chipShape = RoundedCornerShape(6.dp)
     Row(
         modifier = Modifier
             .height(26.dp)
@@ -1926,12 +1923,20 @@ private fun ToolbarCompactChip(
                 pressScale = 0.95f,
                 dockScaleCap = 1.07f,
             )
-            .clip(RoundedCornerShape(6.dp))
+            .clip(chipShape)
             .background(bg)
+            .cursorRevealGlass(
+                shape = chipShape,
+                tintColor = if (active) AppleColors.Accent else null,
+                fillPeakAlpha = if (AppleColors.isDark) 0.13f else 0.07f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.42f,
+                minRadiusDp = 38.dp,
+                maxRadiusDp = 66.dp,
+            )
             .border(
                 0.7.dp,
-                if (active) AppleColors.Accent.copy(alpha = 0.55f) else if (hovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
-                RoundedCornerShape(6.dp),
+                if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                chipShape,
             )
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
@@ -1966,16 +1971,12 @@ private fun ToolbarCompactIconButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = when {
-            active -> AppleColors.AccentSoft
-            hovered -> AppleColors.CardHover
-            else -> AppleColors.SurfaceElevated
-        },
+        targetValue = if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated,
         animationSpec = AppMotion.quickTween(),
         label = "mv_compact_icon_bg",
     )
+    val iconShape = RoundedCornerShape(6.dp)
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
@@ -1986,12 +1987,20 @@ private fun ToolbarCompactIconButton(
                     pressScale = 0.92f,
                     dockScaleCap = 1.16f,
                 )
-                .clip(RoundedCornerShape(6.dp))
+                .clip(iconShape)
                 .background(bg)
+                .cursorRevealGlass(
+                    shape = iconShape,
+                    tintColor = if (active) AppleColors.Accent else null,
+                    fillPeakAlpha = if (AppleColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.42f,
+                    minRadiusDp = 28.dp,
+                    maxRadiusDp = 38.dp,
+                )
                 .border(
                     0.7.dp,
-                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else if (hovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
-                    RoundedCornerShape(6.dp),
+                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                    iconShape,
                 )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
@@ -2015,8 +2024,7 @@ private fun ToolbarIconAction(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val wash = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
+    val actionShape = RoundedCornerShape(7.dp)
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
@@ -2027,8 +2035,14 @@ private fun ToolbarIconAction(
                     pressScale = 0.92f,
                     dockScaleCap = 1.18f,
                 )
-                .clip(RoundedCornerShape(7.dp))
-                .background(wash)
+                .clip(actionShape)
+                .cursorRevealGlass(
+                    shape = actionShape,
+                    fillPeakAlpha = if (AppleColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (AppleColors.isDark) 0.54f else 0.40f,
+                    minRadiusDp = 28.dp,
+                    maxRadiusDp = 38.dp,
+                )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,

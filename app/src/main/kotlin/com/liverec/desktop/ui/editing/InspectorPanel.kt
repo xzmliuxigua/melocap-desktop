@@ -79,6 +79,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import com.liverec.desktop.ui.components.DockPreset
 import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.dockPointerTrack
 import kotlinx.coroutines.coroutineScope
@@ -615,18 +616,19 @@ fun InspectorPanel(
                     if (onCollapse != null) {
                         val collapseInteraction = remember { MutableInteractionSource() }
                         val collapseHovered by collapseInteraction.collectIsHoveredAsState()
-                        val collapseBg by animateColorAsState(
-                            targetValue = if (collapseHovered) EditorColors.Hover else Color.Transparent,
-                            animationSpec = AppMotion.quickTween(),
-                            label = "inspector_collapse_bg",
-                        )
                         AppTooltip(tr("折叠属性检视栏（扩大预览与时间线空间）")) {
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
                                     .desktopFluidScale(collapseInteraction, hoverScale = 1.13f, pressScale = 0.92f)
                                     .clip(EditorDimens.RadiusControl)
-                                    .background(collapseBg)
+                                    .cursorRevealGlass(
+                                        shape = EditorDimens.RadiusControl,
+                                        fillPeakAlpha = if (EditorColors.isDark) 0.14f else 0.08f,
+                                        borderPeakAlpha = if (EditorColors.isDark) 0.52f else 0.38f,
+                                        minRadiusDp = 26.dp,
+                                        maxRadiusDp = 36.dp,
+                                    )
                                     .hoverable(collapseInteraction)
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(
@@ -916,6 +918,16 @@ private fun InspectorTabPill(
                 pressScale = 0.96f,
                 liftDp = 0.dp,
                 dockScaleCap = 1.07f,
+            )
+            .clip(EditorDimens.RadiusControl)
+            .cursorRevealGlass(
+                shape = EditorDimens.RadiusControl,
+                enabled = !selected,
+                tintColor = EditorColors.Accent,
+                fillPeakAlpha = if (EditorColors.isDark) 0.11f else 0.06f,
+                borderPeakAlpha = if (EditorColors.isDark) 0.44f else 0.30f,
+                minRadiusDp = 34.dp,
+                maxRadiusDp = 58.dp,
             )
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)

@@ -64,6 +64,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import com.liverec.desktop.ui.components.DesktopSegmentedControl
+import com.liverec.desktop.ui.components.cursorRevealGlass
+import com.liverec.desktop.ui.components.desktopFluidScale
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -146,7 +148,6 @@ import com.liverec.desktop.ui.components.StreamerAvatar
 import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
-import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.I18nCatalog
@@ -819,18 +820,19 @@ internal fun SessionDetailSheet(
                         AppTooltip(ls.detailCloseTooltip) {
                             val closeInteraction = remember { MutableInteractionSource() }
                             val closeHovered by closeInteraction.collectIsHoveredAsState()
-                            val closeBg = animateHoverWash(
-                                hovered = closeHovered,
-                                lightAlpha = 0.08f,
-                                darkAlpha = 0.14f,
-                            )
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
-                                    .desktopPressScale(closeInteraction, targetScale = 0.94f)
+                                    .desktopFluidScale(closeInteraction, hoverScale = 1.10f, pressScale = 0.92f)
                                     .clip(CircleShape)
                                     .background(AppleColors.SubPanelBackground.copy(alpha = if (isDark) 0.7f else 0.9f))
-                                    .background(closeBg)
+                                    .cursorRevealGlass(
+                                        shape = CircleShape,
+                                        fillPeakAlpha = if (isDark) 0.16f else 0.085f,
+                                        borderPeakAlpha = if (isDark) 0.56f else 0.42f,
+                                        minRadiusDp = 30.dp,
+                                        maxRadiusDp = 42.dp,
+                                    )
                                     .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.8f), CircleShape)
                                     .hoverable(closeInteraction)
                                     .pointerHoverIcon(PointerIcon.Hand)
@@ -1209,12 +1211,7 @@ private fun SessionSegmentsExpandableSection(
         animationSpec = if (allowMotion) AppMotion.PressSpring else snap(),
         label = "segments_chevron",
     )
-    val headerBg by animateColorAsState(
-        targetValue = if (headerHovered) AppleColors.CardHover else insetBg,
-        animationSpec = if (allowMotion) AppMotion.quickTween() else snap(),
-        label = "segments_header_bg",
-    )
-
+    val headerShape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1223,12 +1220,21 @@ private fun SessionSegmentsExpandableSection(
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("session-detail-segments-toggle")
-                .clip(RoundedCornerShape(12.dp))
-                .background(headerBg)
+                .clip(headerShape)
+                .background(insetBg)
+                .cursorRevealGlass(
+                    shape = headerShape,
+                    enabled = allowMotion,
+                    fillPeakAlpha = if (isDark) 0.095f else 0.052f,
+                    borderPeakAlpha = if (isDark) 0.48f else 0.36f,
+                    minRadiusDp = 70.dp,
+                    maxRadiusDp = 128.dp,
+                    radiusFactor = 0.40f,
+                )
                 .border(
                     width = 0.6.dp,
-                    color = if (headerHovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder.copy(alpha = if (isDark) 0.55f else 0.78f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = AppleColors.HairlineBorder.copy(alpha = if (isDark) 0.55f else 0.78f),
+                    shape = headerShape,
                 )
                 .hoverable(headerInteraction)
                 .pointerHoverIcon(PointerIcon.Hand)
@@ -1289,17 +1295,22 @@ private fun SessionSegmentsExpandableSection(
                     key(file.absolutePath) {
                         val rowInteraction = remember { MutableInteractionSource() }
                         val rowHovered by rowInteraction.collectIsHoveredAsState()
-                        val rowBg by animateColorAsState(
-                            targetValue = if (rowHovered) AppleColors.CardHover else AppleColors.CardBackground.copy(alpha = if (isDark) 0.56f else 0.88f),
-                            animationSpec = if (allowMotion) AppMotion.quickTween() else snap(),
-                            label = "segment_row_bg",
-                        )
+                        val segShape = RoundedCornerShape(9.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("session-detail-segment:${file.name}")
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(rowBg)
+                                .clip(segShape)
+                                .background(AppleColors.CardBackground.copy(alpha = if (isDark) 0.56f else 0.88f))
+                                .cursorRevealGlass(
+                                    shape = segShape,
+                                    enabled = allowMotion,
+                                    fillPeakAlpha = if (isDark) 0.10f else 0.056f,
+                                    borderPeakAlpha = if (isDark) 0.48f else 0.34f,
+                                    minRadiusDp = 64.dp,
+                                    maxRadiusDp = 120.dp,
+                                    radiusFactor = 0.42f,
+                                )
                                 .hoverable(rowInteraction)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(
@@ -1505,17 +1516,21 @@ private fun SessionMarkerDetailRow(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val clock = Format.formatClock(marker.positionMillis)
-    val rowBg by animateColorAsState(
-        targetValue = if (hovered && !editing) AppleColors.CardHover else AppleColors.CardBackground.copy(alpha = if (isDark) 0.56f else 0.88f),
-        animationSpec = AppMotion.quickTween(),
-        label = "marker_row_bg",
-    )
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(rowShape)
-            .background(rowBg)
+            .background(AppleColors.CardBackground.copy(alpha = if (isDark) 0.56f else 0.88f))
+            .cursorRevealGlass(
+                shape = rowShape,
+                enabled = !editing,
+                fillPeakAlpha = if (isDark) 0.10f else 0.056f,
+                borderPeakAlpha = if (isDark) 0.48f else 0.34f,
+                minRadiusDp = 64.dp,
+                maxRadiusDp = 120.dp,
+                radiusFactor = 0.42f,
+            )
             .hoverable(interaction)
             .then(
                 if (!editing && playable) {

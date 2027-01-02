@@ -226,14 +226,39 @@ fun DesktopModalDialog(
                         spotColor = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
                     )
                     .clip(modalShape)
-                    .background(frostedBg)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                if (isDark) lerp(frostedBg, Color.White, 0.045f) else Color(0xFAFFFFFF),
+                                frostedBg,
+                            ),
+                        ),
+                    )
                     .drawWithContent {
                         drawContent()
                         val cornerPx = AppDimens.ModalRadius.toPx()
+                        val inset = 0.9.dp.toPx()
+                        val topSpanStart = size.width * 0.12f
+                        val topSpanEnd = (size.width * 0.88f).coerceAtLeast(topSpanStart + 16f)
                         drawRoundRect(
                             brush = Brush.verticalGradient(colors = listOf(rimTop, rimBottom)),
-                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                            topLeft = Offset(inset * 0.5f, inset * 0.5f),
+                            size = Size((size.width - inset).coerceAtLeast(1f), (size.height - inset).coerceAtLeast(1f)),
+                            cornerRadius = CornerRadius((cornerPx - inset * 0.5f).coerceAtLeast(1f), (cornerPx - inset * 0.5f).coerceAtLeast(1f)),
                             style = Stroke(width = 1.dp.toPx()),
+                        )
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                0f to Color.Transparent,
+                                0.5f to Color.White.copy(alpha = if (isDark) 0.42f else 0.92f),
+                                1f to Color.Transparent,
+                                startX = topSpanStart,
+                                endX = topSpanEnd,
+                            ),
+                            start = Offset(topSpanStart, inset),
+                            end = Offset(topSpanEnd, inset),
+                            strokeWidth = 1.25.dp.toPx(),
+                            cap = androidx.compose.ui.graphics.StrokeCap.Round,
                         )
                     }
                     .pointerInput(Unit) {
@@ -337,16 +362,21 @@ fun DesktopModalDialog(
 private fun ModalCloseButton(onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
     val ink = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary
     val strings = LocalAppStrings.current
     AppTooltip(text = strings.actionClose) {
         Box(
             modifier = Modifier
                 .size(28.dp)
-                .desktopPressScale(interaction, targetScale = 0.96f)
+                .desktopFluidScale(interaction, hoverScale = 1.12f, pressScale = 0.92f)
                 .clip(CircleShape)
-                .background(bg)
+                .cursorRevealGlass(
+                    shape = CircleShape,
+                    fillPeakAlpha = if (AppleColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.40f,
+                    minRadiusDp = 28.dp,
+                    maxRadiusDp = 38.dp,
+                )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,

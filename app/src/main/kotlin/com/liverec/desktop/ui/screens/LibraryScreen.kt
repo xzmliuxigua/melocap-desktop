@@ -1985,10 +1985,10 @@ internal fun RoomGroupRow(
                         )
                     } else {
                         val edgeAccent = if (isLive) AppleColors.SystemRed else platformAccent
-                        val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.68f)
-                        else lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
-                        val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.58f)
-                        else lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.44f)
+                        val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.72f)
+                        else lerp(Color.White, edgeAccent, 0.28f).copy(alpha = 0.92f)
+                        val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.62f)
+                        else lerp(Color(0xFFC2D0E3), platformSecondary ?: edgeAccent, 0.42f)
                         Brush.linearGradient(
                             0.0f to topEdge,
                             0.55f to lerp(topEdge, bottomEdge, 0.5f),
@@ -2057,7 +2057,7 @@ internal fun RoomGroupRow(
                                                 drawRect(
                                                     brush = Brush.radialGradient(
                                                         colors = listOf(
-                                                            endColor.copy(alpha = (if (isDark) 0.12f else 0.08f) * hover),
+                                                            endColor.copy(alpha = (if (isDark) 0.22f else 0.14f) * hover),
                                                             Color.Transparent,
                                                         ),
                                                         center = Offset(hoverState.pointerX, hoverState.pointerY),
@@ -2160,13 +2160,13 @@ internal fun RoomGroupRow(
                                         1.0f to if (isDark) Color.Black.copy(alpha = 0.60f) else lerp(Color(0xFF0F172A), platformAccent, 0.35f).copy(alpha = 0.16f),
                                     )
                                     val rimY = rimInset
-                                    val bandL = size.width * 0.44f
-                                    val bandR = (size.width - cornerPx * 0.7f).coerceAtLeast(bandL + 24f)
+                                    val bandL = size.width * 0.24f
+                                    val bandR = (size.width - cornerPx * 0.6f).coerceAtLeast(bandL + 24f)
                                     val topRibbon = Brush.horizontalGradient(
                                         0.00f to Color.Transparent,
-                                        0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
-                                        0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
-                                        0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                        0.22f to Color.White.copy(alpha = if (isDark) 0.16f else 0.44f),
+                                        0.56f to Color.White.copy(alpha = if (isDark) 0.82f else 0.96f),
+                                        0.80f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.52f else 0.64f),
                                         1.00f to Color.Transparent,
                                         startX = bandL,
                                         endX = bandR,
@@ -2316,6 +2316,28 @@ internal fun RoomGroupRow(
                                                 cornerRadius = glowRadius,
                                                 style = glowStroke,
                                             )
+                                            // 对齐主播卡：悬停时沿玻璃顶沿滑动的细长流光高光条
+                                            val trackSpan = 56.dp.toPx()
+                                            val trackX = hoverState.pointerX.coerceIn(cornerPx, (size.width - cornerPx).coerceAtLeast(cornerPx))
+                                            val tStart = (trackX - trackSpan).coerceAtLeast(cornerPx * 0.5f)
+                                            val tEnd = (trackX + trackSpan).coerceAtMost(size.width - cornerPx * 0.5f)
+                                            if (tEnd > tStart + 4f) {
+                                                drawLine(
+                                                    brush = Brush.horizontalGradient(
+                                                        0.0f to Color.Transparent,
+                                                        0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = 0.55f * hover),
+                                                        0.50f to Color.White.copy(alpha = 0.96f * hover),
+                                                        0.65f to lerp(Color.White, endColor, 0.30f).copy(alpha = 0.55f * hover),
+                                                        1.0f to Color.Transparent,
+                                                        startX = tStart,
+                                                        endX = tEnd,
+                                                    ),
+                                                    start = Offset(tStart, rimY),
+                                                    end = Offset(tEnd, rimY),
+                                                    strokeWidth = 2.0.dp.toPx(),
+                                                    cap = StrokeCap.Round,
+                                                )
+                                            }
                                         }
                                     }
                                 },
@@ -2931,15 +2953,6 @@ private fun SessionGridCard(
 
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
-    val cardBorderColor by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.Accent
-            cardHovered -> AppleColors.Accent.copy(alpha = 0.56f)
-            else -> AppleColors.HairlineBorder
-        },
-        animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "session_card_border",
-    )
     val coverScale by animateFloatAsState(
         targetValue = if (allowMotion && cardHovered && coverBitmap != null) 1.022f else 1f,
         animationSpec = AppMotion.quickTween(180),

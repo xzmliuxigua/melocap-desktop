@@ -124,6 +124,7 @@ import com.liverec.desktop.player.formatDanmakuStyleBrief
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
@@ -1288,15 +1289,12 @@ fun PlayerIconButton(
         else -> Color.White.copy(alpha = 0.88f)
     }
     val bg by animateColorAsState(
-        targetValue = when {
-            active -> EditorColors.Accent.copy(alpha = if (hovered) 0.24f else 0.16f)
-            hovered && enabled -> Color.White.copy(alpha = 0.12f)
-            else -> Color.Transparent
-        },
+        targetValue = if (active) EditorColors.Accent.copy(alpha = 0.16f) else Color.Transparent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "player_icon_bg",
     )
     var focused by remember { mutableStateOf(false) }
+    val btnShape = RoundedCornerShape(8.dp)
     AppTooltip(text = contentDescription.orEmpty()) {
         Box(
             modifier = modifier
@@ -1308,9 +1306,19 @@ fun PlayerIconButton(
                     pressScale = 0.92f,
                     dockScaleCap = 1.24f,
                 )
-                .clip(RoundedCornerShape(8.dp))
+                .clip(btnShape)
                 .background(bg)
-                .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, RoundedCornerShape(8.dp))
+                .cursorRevealGlass(
+                    shape = btnShape,
+                    enabled = enabled,
+                    isDarkOverride = true,
+                    tintColor = if (active) EditorColors.Accent else null,
+                    fillPeakAlpha = if (active) 0.22f else 0.18f,
+                    borderPeakAlpha = if (active) 0.68f else 0.56f,
+                    minRadiusDp = 28.dp,
+                    maxRadiusDp = 40.dp,
+                )
+                .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, btnShape)
                 .onFocusChanged { focused = it.isFocused }
                 .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                 .semantics { selected = active }
@@ -1511,13 +1519,8 @@ fun PlayerPillButton(
     tooltip: String? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = when {
-            active -> EditorColors.Accent.copy(alpha = if (hovered) 0.28f else 0.22f)
-            hovered && enabled -> Color.White.copy(alpha = 0.15f)
-            else -> Color.White.copy(alpha = 0.08f)
-        },
+        targetValue = if (active) EditorColors.Accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "player_pill_bg",
     )
@@ -1540,6 +1543,16 @@ fun PlayerPillButton(
                 )
                 .clip(pillShape)
                 .background(bg)
+                .cursorRevealGlass(
+                    shape = pillShape,
+                    enabled = enabled,
+                    isDarkOverride = true,
+                    tintColor = if (active) EditorColors.Accent else null,
+                    fillPeakAlpha = if (active) 0.20f else 0.17f,
+                    borderPeakAlpha = if (active) 0.66f else 0.54f,
+                    minRadiusDp = 34.dp,
+                    maxRadiusDp = 56.dp,
+                )
                 .border(
                     width = 0.6.dp,
                     color = if (active) EditorColors.Accent.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.14f),

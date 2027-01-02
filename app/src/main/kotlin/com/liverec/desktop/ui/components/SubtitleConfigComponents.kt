@@ -296,32 +296,33 @@ internal fun SubtitleEngineTile(
     statusPill: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val borderColor by animateColorAsState(
-        targetValue = when {
-            selected -> brandColor
-            hovered -> AppleColors.HairlineBorderLight
-            else -> AppleColors.HairlineBorder
-        },
+        targetValue = if (selected) brandColor else AppleColors.HairlineBorder,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "tile_border",
     )
     val bgColor by animateColorAsState(
-        targetValue = when {
-            selected -> brandColor.copy(alpha = 0.10f)
-            hovered -> if (AppleColors.isDark) Color(0xFF21232C) else Color(0xFFF8F9FC)
-            else -> AppleColors.CardBackground
-        },
+        targetValue = if (selected) brandColor.copy(alpha = 0.10f) else AppleColors.CardBackground,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "tile_bg",
     )
 
     Row(
         modifier = modifier
-            .desktopPressScale(interaction, targetScale = 0.985f)
+            .desktopFluidScale(interaction, hoverScale = 1.016f, pressScale = 0.985f, joinDock = false)
             .clip(AppDimens.RadiusCard)
             .background(bgColor)
-            .border(if (selected) 1.5.dp else 0.8.dp, borderColor, AppDimens.RadiusCard)
+            .cursorRevealGlass(
+                shape = AppDimens.RadiusCard,
+                tintColor = brandColor,
+                fillPeakAlpha = if (AppleColors.isDark) 0.10f else 0.055f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.54f else 0.42f,
+                minRadiusDp = 64.dp,
+                maxRadiusDp = 126.dp,
+                radiusFactor = 0.48f,
+                drawTopEdgeCatch = true,
+            )
+            .border(if (selected) 1.5.dp else 0.85.dp, borderColor, AppDimens.RadiusCard)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)

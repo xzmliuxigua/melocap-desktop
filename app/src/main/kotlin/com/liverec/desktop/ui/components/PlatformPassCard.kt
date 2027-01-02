@@ -623,14 +623,14 @@ internal fun PlatformPassCard(
                             } else {
                                 val edgeAccent = if (row.activeRecording) StatusColors.Recording else platformAccent
                                 val topEdge = when {
-                                    selected -> edgeAccent.copy(alpha = 0.82f)
-                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
-                                    else -> lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
+                                    selected -> edgeAccent.copy(alpha = 0.86f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.72f)
+                                    else -> lerp(Color.White, edgeAccent, 0.28f).copy(alpha = 0.92f)
                                 }
                                 val bottomEdge = when {
-                                    selected -> (platformSecondary ?: edgeAccent).copy(alpha = 0.78f)
-                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.58f)
-                                    else -> lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.44f)
+                                    selected -> (platformSecondary ?: edgeAccent).copy(alpha = 0.82f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.62f)
+                                    else -> lerp(Color(0xFFC2D0E3), platformSecondary ?: edgeAccent, 0.42f)
                                 }
                                 Brush.linearGradient(
                                     0.0f to topEdge,
@@ -777,13 +777,13 @@ internal fun PlatformPassCard(
                                         val lightBorderRadius = 205.dp.toPx()
                                         val rimY = innerInset
                                         val bevelStripH = 2.6.dp.toPx()
-                                        val sheenBandLeft = size.width * 0.44f
-                                        val sheenBandRight = (size.width - cornerPx * 0.7f).coerceAtLeast(sheenBandLeft + 24f)
+                                        val sheenBandLeft = size.width * 0.24f
+                                        val sheenBandRight = (size.width - cornerPx * 0.6f).coerceAtLeast(sheenBandLeft + 24f)
                                         val topGlassRibbonBrush = Brush.horizontalGradient(
                                             0.00f to Color.Transparent,
-                                            0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
-                                            0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
-                                            0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                            0.22f to Color.White.copy(alpha = if (isDark) 0.16f else 0.44f),
+                                            0.56f to Color.White.copy(alpha = if (isDark) 0.82f else 0.96f),
+                                            0.80f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.52f else 0.64f),
                                             1.00f to Color.Transparent,
                                             startX = sheenBandLeft,
                                             endX = sheenBandRight,

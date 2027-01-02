@@ -645,11 +645,6 @@ internal fun ExportGridCard(
 
     val cardInteraction = remember { MutableInteractionSource() }
     val cardHovered by cardInteraction.collectIsHoveredAsState()
-    val cardBorderColor by animateColorAsState(
-        targetValue = if (cardHovered && item.isPlayable) AppleColors.Accent.copy(alpha = 0.5f) else AppleColors.HairlineBorder,
-        animationSpec = tween(140),
-        label = "export_card_border",
-    )
 
     var showUploadDialog by remember(item.canonicalPath) { mutableStateOf(false) }
     if (showUploadDialog) {
