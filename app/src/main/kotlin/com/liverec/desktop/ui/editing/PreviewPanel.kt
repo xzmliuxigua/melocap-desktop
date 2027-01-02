@@ -9,6 +9,27 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.nativeCanvas
+import com.liverec.desktop.editing.ActiveTransitionState
+import com.liverec.desktop.editing.ClipBackgroundMode
+import com.liverec.desktop.editing.ClipColorAdjust
+import com.liverec.desktop.editing.ClipMaterial
+import com.liverec.desktop.editing.ClipPipOverlay
+import com.liverec.desktop.editing.ClipSource
+import com.liverec.desktop.editing.ClipTextOverlay
+import com.liverec.desktop.editing.ClipTransformSettings
+import com.liverec.desktop.editing.ClipTransitionType
+import com.liverec.desktop.editing.sanitizeClipColorAdjust
+import com.liverec.desktop.editing.sanitizeClipTransform
+import org.jetbrains.skia.ClipMode
+import org.jetbrains.skia.ColorFilter as SkiaColorFilter
+import org.jetbrains.skia.ColorMatrix as SkiaColorMatrix
+import org.jetbrains.skia.FilterTileMode
+import org.jetbrains.skia.ImageFilter as SkiaImageFilter
+import org.jetbrains.skia.Path as SkiaPath
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -24,9 +45,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
@@ -107,9 +129,9 @@ import com.liverec.desktop.ui.components.DanmakuChatAdjustOverlay
 import com.liverec.desktop.ui.components.DanmakuChatOverlay
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.player.WebSuperChatStack
-import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -259,6 +281,24 @@ fun PreviewPanel(
     onSuperChatAdjustDone: (() -> Unit)? = null,
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
+    videoFadeAlpha: Float = 0f,
+    lockCanvasAspect: Boolean = false,
+    videoTransform: ClipTransformSettings = ClipTransformSettings(),
+    videoColorAdjust: ClipColorAdjust = ClipColorAdjust(),
+    activeSegmentId: String? = null,
+    onTransformDragPreview: ((segmentId: String, offsetX: Float, offsetY: Float) -> Unit)? = null,
+    onTransformDragCommit: ((segmentId: String, offsetX: Float, offsetY: Float) -> Unit)? = null,
+    onTransformDragCancel: ((segmentId: String) -> Unit)? = null,
+    activeTransition: ActiveTransitionState? = null,
+    pipOverlays: List<ClipPipOverlay> = emptyList(),
+    textOverlays: List<ClipTextOverlay> = emptyList(),
+    selectedPipOverlayId: String? = null,
+    selectedTextOverlayId: String? = null,
+    resolveOverlayMaterial: ((ClipSource) -> ClipMaterial?)? = null,
+    onSelectPipOverlay: ((String) -> Unit)? = null,
+    onMovePipOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
+    onSelectTextOverlay: ((String) -> Unit)? = null,
+    onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -279,6 +319,9 @@ fun PreviewPanel(
         onDanmakuPopoverExpandedChange = onDanmakuPopoverExpandedChange,
         onStartChatAdjust = onStartChatAdjust,
         onStartSuperChatAdjust = onStartSuperChatAdjust,
+        lockCanvasAspect = lockCanvasAspect,
+        canvasWidth = canvasWidth,
+        canvasHeight = canvasHeight,
         modifier = modifier,
     ) {
         val frameState = frameFlow.collectAsState()
@@ -313,6 +356,24 @@ fun PreviewPanel(
             onSuperChatAdjustReset = onSuperChatAdjustReset,
             onSuperChatAdjustDone = onSuperChatAdjustDone,
             onTogglePlay = onTogglePlay,
+            videoFadeAlpha = videoFadeAlpha,
+            lockCanvasAspect = lockCanvasAspect,
+            videoTransform = videoTransform,
+            videoColorAdjust = videoColorAdjust,
+            activeSegmentId = activeSegmentId,
+            onTransformDragPreview = onTransformDragPreview,
+            onTransformDragCommit = onTransformDragCommit,
+            onTransformDragCancel = onTransformDragCancel,
+            activeTransition = activeTransition,
+            pipOverlays = pipOverlays,
+            textOverlays = textOverlays,
+            selectedPipOverlayId = selectedPipOverlayId,
+            selectedTextOverlayId = selectedTextOverlayId,
+            resolveOverlayMaterial = resolveOverlayMaterial,
+            onSelectPipOverlay = onSelectPipOverlay,
+            onMovePipOverlayPosition = onMovePipOverlayPosition,
+            onSelectTextOverlay = onSelectTextOverlay,
+            onMoveTextOverlayPosition = onMoveTextOverlayPosition,
         )
     }
 }
@@ -383,6 +444,8 @@ fun PreviewPanel(
         onDanmakuPopoverExpandedChange = onDanmakuPopoverExpandedChange,
         onStartChatAdjust = onStartChatAdjust,
         onStartSuperChatAdjust = onStartSuperChatAdjust,
+        canvasWidth = canvasWidth,
+        canvasHeight = canvasHeight,
         modifier = modifier,
     ) {
         PreviewVideoViewport(
@@ -449,15 +512,37 @@ private fun PreviewVideoViewport(
     onSuperChatAdjustDone: (() -> Unit)? = null,
     onTogglePlay: (() -> Unit)? = null,
     skiaFrameState: State<ManagedSkiaFrame?>? = null,
+    videoFadeAlpha: Float = 0f,
+    lockCanvasAspect: Boolean = false,
+    videoTransform: ClipTransformSettings = ClipTransformSettings(),
+    videoColorAdjust: ClipColorAdjust = ClipColorAdjust(),
+    activeSegmentId: String? = null,
+    onTransformDragPreview: ((segmentId: String, offsetX: Float, offsetY: Float) -> Unit)? = null,
+    onTransformDragCommit: ((segmentId: String, offsetX: Float, offsetY: Float) -> Unit)? = null,
+    onTransformDragCancel: ((segmentId: String) -> Unit)? = null,
+    activeTransition: ActiveTransitionState? = null,
+    pipOverlays: List<ClipPipOverlay> = emptyList(),
+    textOverlays: List<ClipTextOverlay> = emptyList(),
+    selectedPipOverlayId: String? = null,
+    selectedTextOverlayId: String? = null,
+    resolveOverlayMaterial: ((ClipSource) -> ClipMaterial?)? = null,
+    onSelectPipOverlay: ((String) -> Unit)? = null,
+    onMovePipOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
+    onSelectTextOverlay: ((String) -> Unit)? = null,
+    onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
-    val contentSize by remember(frameState, skiaFrameState, canvasWidth, canvasHeight) {
+    val contentSize by remember(frameState, skiaFrameState, canvasWidth, canvasHeight, lockCanvasAspect) {
         derivedStateOf {
-            val sf = skiaFrameState?.value
-            val f = frameState.value
-            val w = sf?.width?.takeIf { it > 0 } ?: f?.width?.takeIf { it > 0 } ?: canvasWidth
-            val h = sf?.height?.takeIf { it > 0 } ?: f?.height?.takeIf { it > 0 } ?: canvasHeight
-            IntSize(w, h)
+            if (lockCanvasAspect && canvasWidth > 0 && canvasHeight > 0) {
+                IntSize(canvasWidth, canvasHeight)
+            } else {
+                val sf = skiaFrameState?.value
+                val f = frameState.value
+                val w = sf?.width?.takeIf { it > 0 } ?: f?.width?.takeIf { it > 0 } ?: canvasWidth
+                val h = sf?.height?.takeIf { it > 0 } ?: f?.height?.takeIf { it > 0 } ?: canvasHeight
+                IntSize(w, h)
+            }
         }
     }
     val hasFrame by remember(frameState, skiaFrameState) {
@@ -465,20 +550,182 @@ private fun PreviewVideoViewport(
     }
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
+    val cleanTransform = remember(videoTransform) { sanitizeClipTransform(videoTransform) }
+    val cleanColorAdjust = remember(videoColorAdjust) { sanitizeClipColorAdjust(videoColorAdjust) }
+    val skiaColorMatrixValues = remember(cleanColorAdjust) { buildSkiaColorMatrix(cleanColorAdjust) }
+    val skiaColorFilter = remember(skiaColorMatrixValues) {
+        skiaColorMatrixValues?.let { SkiaColorFilter.makeMatrix(SkiaColorMatrix(*it)) }
+    }
+    DisposableEffect(skiaColorFilter) {
+        onDispose { skiaColorFilter?.close() }
+    }
+    val composeColorFilter = remember(skiaColorMatrixValues) {
+        skiaColorMatrixValues?.let { mat ->
+            val composeMat = mat.copyOf()
+            composeMat[4] *= 255f
+            composeMat[9] *= 255f
+            composeMat[14] *= 255f
+            composeMat[19] *= 255f
+            ColorFilter.colorMatrix(ColorMatrix(composeMat))
+        }
+    }
+    val skiaSharpenFilter = remember(cleanColorAdjust.sharpen) {
+        val sh = cleanColorAdjust.sharpen
+        if (sh < 0.001f) {
+            null
+        } else {
+            val k = (sh * 0.45f).coerceIn(0f, 0.45f)
+            val kernel = floatArrayOf(0f, -k, 0f, -k, 1f + 4f * k, -k, 0f, -k, 0f)
+            runCatching {
+                SkiaImageFilter.makeMatrixConvolution(
+                    3,
+                    3,
+                    kernel,
+                    1f,
+                    0f,
+                    1,
+                    1,
+                    FilterTileMode.CLAMP,
+                    false,
+                    null,
+                    null,
+                )
+            }.getOrNull()
+        }
+    }
+    DisposableEffect(skiaSharpenFilter) {
+        onDispose { skiaSharpenFilter?.close() }
+    }
+    var viewportPixelSize by remember { mutableStateOf(IntSize.Zero) }
+    val blurSigma = remember(cleanTransform.backgroundMode, viewportPixelSize) {
+        if (cleanTransform.backgroundMode != ClipBackgroundMode.BLUR) 0f
+        else (minOf(viewportPixelSize.width, viewportPixelSize.height).toFloat() / 28f).coerceIn(6f, 22f)
+    }
+    val skiaBlurFilter = remember(blurSigma) {
+        if (blurSigma <= 0.1f) null
+        else runCatching { SkiaImageFilter.makeBlur(blurSigma, blurSigma, FilterTileMode.CLAMP) }.getOrNull()
+    }
+    DisposableEffect(skiaBlurFilter) {
+        onDispose { skiaBlurFilter?.close() }
+    }
+
+    // 几何转场（叠化/擦除/推入/圆形打开）通过 snapshotFlow 监听帧流锁存前段尾帧，
+    // 避免在 Composable 函数体直读帧状态破坏 30fps 重组隔离；离开窗口/卸载成对释放。
+    var latchedOutgoingRef by remember { mutableStateOf<ManagedSkiaFrame?>(null) }
+    var latchedOutgoingSegId by remember { mutableStateOf<String?>(null) }
+    val latestTransition by rememberUpdatedState(activeTransition)
+    val latestActiveSegId by rememberUpdatedState(activeSegmentId)
+    LaunchedEffect(skiaFrameState) {
+        if (skiaFrameState == null) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            Triple(latestTransition, latestActiveSegId, skiaFrameState.value)
+        }.collect { (tr, segId, frameNow) ->
+            val isGeom = tr != null && tr.type.xfadeName != null
+            if (!isGeom) {
+                if (latchedOutgoingRef != null) {
+                    latchedOutgoingRef?.release()
+                    latchedOutgoingRef = null
+                    latchedOutgoingSegId = null
+                }
+                return@collect
+            }
+            if (tr.progress < 0.5f && segId == tr.fromSegmentId && frameNow != null) {
+                if (frameNow !== latchedOutgoingRef) {
+                    if (frameNow.tryAcquire()) {
+                        latchedOutgoingRef?.release()
+                        latchedOutgoingRef = frameNow
+                        latchedOutgoingSegId = tr.fromSegmentId
+                    }
+                }
+            } else if (latchedOutgoingSegId != tr.fromSegmentId) {
+                if (latchedOutgoingRef != null) {
+                    latchedOutgoingRef?.release()
+                    latchedOutgoingRef = null
+                    latchedOutgoingSegId = null
+                }
+            }
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            latchedOutgoingRef?.release()
+            latchedOutgoingRef = null
+            latchedOutgoingSegId = null
+        }
+    }
+
+    val activeChatAdjusting = showDanmaku && chatAdjusting && danmakuStyle.sanitized().displayMode == DanmakuDisplayMode.CHAT_STREAM
+    val activeSuperChatAdjusting = showDanmaku && superChatAdjusting && !activeChatAdjusting
     val currentCanTogglePlay by rememberUpdatedState(hasContent && onTogglePlay != null)
     val currentOnTogglePlay by rememberUpdatedState(onTogglePlay)
+    val currentCanDragTransform by rememberUpdatedState(
+        hasFrame && activeSegmentId != null && onTransformDragPreview != null && !subtitleAdjusting && !activeChatAdjusting && !activeSuperChatAdjusting,
+    )
+    val currentActiveSegmentId by rememberUpdatedState(activeSegmentId)
+    val currentTransform by rememberUpdatedState(cleanTransform)
+    val currentContentSize by rememberUpdatedState(contentSize)
+    val currentOnDragPreview by rememberUpdatedState(onTransformDragPreview)
+    val currentOnDragCommit by rememberUpdatedState(onTransformDragCommit)
+    val currentOnDragCancel by rememberUpdatedState(onTransformDragCancel)
+
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .onSizeChanged { viewportPixelSize = it }
             .background(Color.Black)
             .then(if (currentCanTogglePlay) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
-                    val up = waitForUpOrCancellation()
-                    if (up != null && !up.isConsumed && currentCanTogglePlay) {
-                        currentOnTogglePlay?.invoke()
+                    val touchSlop = viewConfiguration.touchSlop
+                    val startPos = down.position
+                    val dragSegId = currentActiveSegmentId
+                    val startOffsetX = currentTransform.offsetX
+                    val startOffsetY = currentTransform.offsetY
+                    var dragging = false
+                    var committed = false
+                    var lastOffsetX = startOffsetX
+                    var lastOffsetY = startOffsetY
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) {
+                                if (dragging && dragSegId != null) {
+                                    committed = true
+                                    currentOnDragCommit?.invoke(dragSegId, lastOffsetX, lastOffsetY)
+                                } else if (!change.isConsumed && currentCanTogglePlay) {
+                                    currentOnTogglePlay?.invoke()
+                                }
+                                break
+                            }
+                            if (currentCanDragTransform && dragSegId != null) {
+                                val totalDx = change.position.x - startPos.x
+                                val totalDy = change.position.y - startPos.y
+                                if (!dragging && kotlin.math.hypot(totalDx.toDouble(), totalDy.toDouble()) >= touchSlop) {
+                                    dragging = true
+                                }
+                                if (dragging) {
+                                    change.consume()
+                                    val canvasRect = computePreviewVideoContentRect(
+                                        size.width.toFloat(),
+                                        size.height.toFloat(),
+                                        currentContentSize.width,
+                                        currentContentSize.height,
+                                    )
+                                    val cw = canvasRect.width.coerceAtLeast(1f)
+                                    val ch = canvasRect.height.coerceAtLeast(1f)
+                                    lastOffsetX = (startOffsetX + totalDx / cw).coerceIn(-1f, 1f)
+                                    lastOffsetY = (startOffsetY + totalDy / ch).coerceIn(-1f, 1f)
+                                    currentOnDragPreview?.invoke(dragSegId, lastOffsetX, lastOffsetY)
+                                }
+                            }
+                        }
+                    } finally {
+                        if (dragging && !committed && dragSegId != null) {
+                            currentOnDragCancel?.invoke(dragSegId)
+                        }
                     }
                 }
             },
@@ -486,42 +733,240 @@ private fun PreviewVideoViewport(
     ) {
         when {
             hasFrame -> Canvas(modifier = Modifier.fillMaxSize()) {
+                val t = cleanTransform
                 val sf = skiaFrameState?.value
                 if (sf != null) {
                     if (sf.width <= 0 || sf.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
-                    val rect = computePreviewVideoContentRect(size.width, size.height, sf.width, sf.height)
-                    clipRect(0f, 0f, size.width, size.height) {
-                        drawManagedSkiaFrame(sf, rect.left, rect.top, rect.width, rect.height)
+                    val canvasRect = if (lockCanvasAspect) {
+                        computePreviewVideoContentRect(size.width, size.height, contentSize.width, contentSize.height)
+                    } else {
+                        computePreviewVideoContentRect(size.width, size.height, sf.width, sf.height)
+                    }
+                    clipRect(canvasRect.left, canvasRect.top, canvasRect.right, canvasRect.bottom) {
+                        val trNow = activeTransition
+                        val outFrame = latchedOutgoingRef?.takeIf {
+                            trNow != null && trNow.type.xfadeName != null &&
+                                trNow.progress >= 0.5f && latchedOutgoingSegId == trNow.fromSegmentId &&
+                                it !== sf
+                        }
+                        val q = if (trNow != null && trNow.progress >= 0.5f) ((trNow.progress - 0.5f) * 2f).coerceIn(0f, 1f) else 0f
+                        val slideInOffsetX = if (outFrame != null && trNow?.type == ClipTransitionType.SLIDE_LEFT) (1f - q) * canvasRect.width else 0f
+                        val native = drawContext.canvas.nativeCanvas
+                        val savedIn = native.save()
+                        try {
+                            if (slideInOffsetX != 0f) native.translate(slideInOffsetX, 0f)
+                            if (t.backgroundMode == ClipBackgroundMode.BLUR && skiaBlurFilter != null) {
+                                val coverRect = computePreviewVideoCoverRect(canvasRect.width, canvasRect.height, sf.width, sf.height)
+                                drawManagedSkiaFrame(
+                                    frame = sf,
+                                    dstLeft = canvasRect.left + coverRect.left,
+                                    dstTop = canvasRect.top + coverRect.top,
+                                    dstWidth = coverRect.width,
+                                    dstHeight = coverRect.height,
+                                    colorFilter = skiaColorFilter,
+                                    imageFilter = skiaBlurFilter,
+                                    alpha = 1f,
+                                )
+                            }
+                            if (t.isDefault) {
+                                val fitRect = computePreviewVideoContentRect(canvasRect.width, canvasRect.height, sf.width, sf.height)
+                                drawManagedSkiaFrame(
+                                    frame = sf,
+                                    dstLeft = canvasRect.left + fitRect.left,
+                                    dstTop = canvasRect.top + fitRect.top,
+                                    dstWidth = fitRect.width,
+                                    dstHeight = fitRect.height,
+                                    colorFilter = skiaColorFilter,
+                                    imageFilter = skiaSharpenFilter,
+                                    alpha = 1f,
+                                )
+                            } else {
+                                val fitRect = computePreviewVideoContentRect(canvasRect.width, canvasRect.height, sf.width, sf.height)
+                                val cx = (canvasRect.left + canvasRect.width / 2f) + t.offsetX * canvasRect.width
+                                val cy = (canvasRect.top + canvasRect.height / 2f) + t.offsetY * canvasRect.height
+                                val saved = native.save()
+                                try {
+                                    native.translate(cx, cy)
+                                    if (kotlin.math.abs(t.rotationDeg) >= 0.01f) {
+                                        native.rotate(t.rotationDeg)
+                                    }
+                                    native.scale(
+                                        t.scale * if (t.flipH) -1f else 1f,
+                                        t.scale * if (t.flipV) -1f else 1f,
+                                    )
+                                    drawManagedSkiaFrame(
+                                        frame = sf,
+                                        dstLeft = -fitRect.width / 2f,
+                                        dstTop = -fitRect.height / 2f,
+                                        dstWidth = fitRect.width,
+                                        dstHeight = fitRect.height,
+                                        colorFilter = skiaColorFilter,
+                                        imageFilter = skiaSharpenFilter,
+                                        alpha = t.opacity,
+                                    )
+                                } finally {
+                                    native.restoreToCount(saved)
+                                }
+                            }
+                        } finally {
+                            native.restoreToCount(savedIn)
+                        }
+
+                        if (outFrame != null && trNow != null && q < 0.999f) {
+                            val outFit = computePreviewVideoContentRect(canvasRect.width, canvasRect.height, outFrame.width, outFrame.height)
+                            val savedOut = native.save()
+                            try {
+                                val outAlpha = when (trNow.type) {
+                                    ClipTransitionType.DISSOLVE -> (1f - q).coerceIn(0f, 1f)
+                                    else -> 1f
+                                }
+                                when (trNow.type) {
+                                    ClipTransitionType.WIPE_LEFT -> {
+                                        val keepW = canvasRect.width * (1f - q)
+                                        native.clipRect(org.jetbrains.skia.Rect.makeXYWH(canvasRect.left, canvasRect.top, keepW, canvasRect.height))
+                                    }
+                                    ClipTransitionType.SLIDE_LEFT -> {
+                                        native.translate(-q * canvasRect.width, 0f)
+                                    }
+                                    ClipTransitionType.CIRCLE_OPEN -> {
+                                        val cx = canvasRect.left + canvasRect.width / 2f
+                                        val cy = canvasRect.top + canvasRect.height / 2f
+                                        val maxR = kotlin.math.hypot((canvasRect.width / 2f).toDouble(), (canvasRect.height / 2f).toDouble()).toFloat()
+                                        val r = (q * maxR).coerceAtLeast(1f)
+                                        val path = SkiaPath().addCircle(cx, cy, r)
+                                        try {
+                                            native.clipPath(path, ClipMode.DIFFERENCE, true)
+                                        } finally {
+                                            path.close()
+                                        }
+                                    }
+                                    else -> Unit
+                                }
+                                drawManagedSkiaFrame(
+                                    frame = outFrame,
+                                    dstLeft = canvasRect.left + outFit.left,
+                                    dstTop = canvasRect.top + outFit.top,
+                                    dstWidth = outFit.width,
+                                    dstHeight = outFit.height,
+                                    alpha = outAlpha,
+                                )
+                            } finally {
+                                native.restoreToCount(savedOut)
+                            }
+                        }
                     }
                     return@Canvas
                 }
                 val bmp = frameState.value ?: return@Canvas
                 if (bmp.width <= 0 || bmp.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
-                val rect = computePreviewVideoContentRect(size.width, size.height, bmp.width, bmp.height)
-                drawImage(
-                    image = bmp,
-                    dstOffset = IntOffset(rect.left.roundToInt(), rect.top.roundToInt()),
-                    dstSize = IntSize(
-                        rect.width.roundToInt().coerceAtLeast(1),
-                        rect.height.roundToInt().coerceAtLeast(1),
-                    ),
-                    filterQuality = FilterQuality.Low,
-                )
+                val canvasRect = if (lockCanvasAspect) {
+                    computePreviewVideoContentRect(size.width, size.height, contentSize.width, contentSize.height)
+                } else {
+                    computePreviewVideoContentRect(size.width, size.height, bmp.width, bmp.height)
+                }
+                val fitRect = computePreviewVideoContentRect(canvasRect.width, canvasRect.height, bmp.width, bmp.height)
+                clipRect(canvasRect.left, canvasRect.top, canvasRect.right, canvasRect.bottom) {
+                    val native = drawContext.canvas.nativeCanvas
+                    val saved = native.save()
+                    try {
+                        if (!t.isDefault) {
+                            native.translate(
+                                (canvasRect.left + canvasRect.width / 2f) + t.offsetX * canvasRect.width,
+                                (canvasRect.top + canvasRect.height / 2f) + t.offsetY * canvasRect.height,
+                            )
+                            if (kotlin.math.abs(t.rotationDeg) >= 0.01f) native.rotate(t.rotationDeg)
+                            native.scale(
+                                t.scale * if (t.flipH) -1f else 1f,
+                                t.scale * if (t.flipV) -1f else 1f,
+                            )
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset((-fitRect.width / 2f).roundToInt(), (-fitRect.height / 2f).roundToInt()),
+                                dstSize = IntSize(
+                                    fitRect.width.roundToInt().coerceAtLeast(1),
+                                    fitRect.height.roundToInt().coerceAtLeast(1),
+                                ),
+                                alpha = t.opacity.coerceIn(0f, 1f),
+                                colorFilter = composeColorFilter,
+                                filterQuality = FilterQuality.Low,
+                            )
+                        } else {
+                            drawImage(
+                                image = bmp,
+                                dstOffset = IntOffset((canvasRect.left + fitRect.left).roundToInt(), (canvasRect.top + fitRect.top).roundToInt()),
+                                dstSize = IntSize(
+                                    fitRect.width.roundToInt().coerceAtLeast(1),
+                                    fitRect.height.roundToInt().coerceAtLeast(1),
+                                ),
+                                colorFilter = composeColorFilter,
+                                filterQuality = FilterQuality.Low,
+                            )
+                        }
+                    } finally {
+                        native.restoreToCount(saved)
+                    }
+                }
             }
             hasContent -> Text(
                 text = tr("解码中…"),
                 color = onVideoInk,
-                fontSize = 13.sp,
+                fontSize = 12.sp,
             )
-            else -> Text(
-                text = tr("加一段素材就能在这里预览"),
-                color = onVideoInk,
-                fontSize = 13.sp,
+            else -> Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Movie,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.28f),
+                    modifier = Modifier.size(30.dp),
+                )
+                Text(
+                    text = tr("加一段素材就能在这里预览"),
+                    color = onVideoInk,
+                    fontSize = 12.sp,
+                )
+            }
+        }
+
+        if (videoFadeAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = videoFadeAlpha.coerceIn(0f, 1f))),
             )
         }
 
-        val activeChatAdjusting = showDanmaku && chatAdjusting && danmakuStyle.sanitized().displayMode == DanmakuDisplayMode.CHAT_STREAM
-        val activeSuperChatAdjusting = showDanmaku && superChatAdjusting && !activeChatAdjusting
+        val trVeil = activeTransition
+        if (trVeil != null && (trVeil.type == ClipTransitionType.FADE_BLACK || trVeil.type == ClipTransitionType.FADE_WHITE)) {
+            val veilAlpha = if (trVeil.progress <= 0.5f) trVeil.progress * 2f else (1f - trVeil.progress) * 2f
+            if (veilAlpha > 0.001f) {
+                val veilColor = if (trVeil.type == ClipTransitionType.FADE_WHITE) Color.White else Color.Black
+                Canvas(modifier = Modifier.matchParentSize()) {
+                    val rect = computePreviewVideoContentRect(size.width, size.height, contentSize.width, contentSize.height)
+                    drawRect(
+                        color = veilColor.copy(alpha = veilAlpha.coerceIn(0f, 1f)),
+                        topLeft = Offset(rect.left, rect.top),
+                        size = Size(rect.width, rect.height),
+                    )
+                }
+            }
+        }
+
+        if (pipOverlays.isNotEmpty() && !activeChatAdjusting && !activeSuperChatAdjusting) {
+            PreviewPipOverlayLayer(
+                overlays = pipOverlays,
+                selectedId = selectedPipOverlayId,
+                playheadMsProvider = playheadMsProvider,
+                contentWidth = contentSize.width,
+                contentHeight = contentSize.height,
+                resolveMaterial = resolveOverlayMaterial,
+                onSelect = onSelectPipOverlay,
+                onMovePosition = onMovePipOverlayPosition,
+            )
+        }
+
         if (showDanmaku && (danmakuItems.isNotEmpty() || activeChatAdjusting || activeSuperChatAdjusting)) {
             PreviewDanmakuOverlay(
                 items = danmakuItems,
@@ -547,6 +992,18 @@ private fun PreviewVideoViewport(
                 subtitleAdjusting = subtitleAdjusting && !activeChatAdjusting && !activeSuperChatAdjusting,
                 onSubtitlePositionChange = onSubtitlePositionChange,
                 modifier = Modifier.testTag("preview_subtitle_overlay"),
+            )
+        }
+
+        if (textOverlays.isNotEmpty() && !activeChatAdjusting && !activeSuperChatAdjusting) {
+            PreviewTextOverlayLayer(
+                overlays = textOverlays,
+                selectedId = selectedTextOverlayId,
+                playheadMsProvider = playheadMsProvider,
+                contentWidth = contentSize.width,
+                contentHeight = contentSize.height,
+                onSelect = onSelectTextOverlay,
+                onMovePosition = onMoveTextOverlayPosition,
             )
         }
 
@@ -611,10 +1068,10 @@ private fun PreviewVideoViewport(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 10.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xD91A1D26))
-                    .border(0.8.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                    .clip(EditorDimens.RadiusControl)
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.16f), EditorDimens.RadiusControl)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = tr("当前片段已隐藏，导出时将自动跳过"),
@@ -633,16 +1090,16 @@ private fun PreviewVideoViewport(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(10.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Color(0xE00B0D14))
-                    .border(0.8.dp, EditorColors.Accent.copy(alpha = 0.72f), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
+                    .clip(EditorDimens.RadiusControl)
+                    .background(Color.Black.copy(alpha = 0.80f))
+                    .border(0.6.dp, EditorColors.Accent.copy(alpha = 0.50f), EditorDimens.RadiusControl)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
             ) {
                 Text(
                     text = badgeText,
-                    color = EditorColors.Accent,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
+                    color = if (EditorColors.isDark) EditorColors.Accent else Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
                     style = TabularNumberStyle,
                     maxLines = 1,
                 )
@@ -1066,6 +1523,9 @@ private fun PreviewPanelShell(
     onDanmakuPopoverExpandedChange: ((Boolean) -> Unit)?,
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
+    lockCanvasAspect: Boolean = false,
+    canvasWidth: Int = 1920,
+    canvasHeight: Int = 1080,
     modifier: Modifier,
     videoViewport: @Composable () -> Unit,
 ) {
@@ -1078,32 +1538,42 @@ private fun PreviewPanelShell(
 
     Surface(
         color = EditorColors.Panel,
-        shape = AppDimens.RadiusCard,
-        modifier = modifier
-            .fillMaxSize()
-            .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+        modifier = modifier.fillMaxSize(),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val compact = maxHeight < 270.dp
-            val outerPad = if (compact) 8.dp else 12.dp
-            val itemGap = if (compact) 4.dp else 8.dp
-            val playBtnSize = if (compact) 28.dp else 34.dp
-            val playIconSize = if (compact) 16.dp else 19.dp
+            val viewportPad = if (compact) 4.dp else 6.dp
+            val playBtnSize = if (compact) 28.dp else 30.dp
+            val playIconSize = if (compact) 16.dp else 18.dp
+            val transportHeight = if (compact) 38.dp else 40.dp
             val showDanmakuSettings = onDanmakuStyleChange != null || onDanmakuFilterChange != null
+            val wideTransport = maxWidth >= 360.dp
+            val showInlineLabel = label.isNotBlank() && maxWidth >= 300.dp
 
-            Column(
-                modifier = Modifier.fillMaxSize().padding(outerPad),
-                verticalArrangement = Arrangement.spacedBy(itemGap),
-            ) {
-                val viewportShape = RoundedCornerShape(10.dp)
+            Column(modifier = Modifier.fillMaxSize()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .clip(viewportShape)
-                        .border(0.7.dp, EditorColors.Divider, viewportShape),
+                        .padding(start = viewportPad, end = viewportPad, top = viewportPad, bottom = if (totalMs > 0L) 2.dp else viewportPad),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    videoViewport()
+                    if (lockCanvasAspect && canvasWidth > 0 && canvasHeight > 0) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val ratio = canvasWidth.toFloat() / canvasHeight.toFloat()
+                            val fitByWidth = maxWidth / ratio <= maxHeight
+                            val frameMod = if (fitByWidth) {
+                                Modifier.width(maxWidth).height((maxWidth / ratio).coerceAtMost(maxHeight))
+                            } else {
+                                Modifier.width((maxHeight * ratio).coerceAtMost(maxWidth)).height(maxHeight)
+                            }
+                            Box(modifier = frameMod) {
+                                videoViewport()
+                            }
+                        }
+                    } else {
+                        videoViewport()
+                    }
                 }
 
                 if (totalMs > 0L) {
@@ -1116,110 +1586,120 @@ private fun PreviewPanelShell(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (showDanmakuSettings) {
-                        Arrangement.spacedBy(8.dp)
-                    } else {
-                        Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)
-                    },
-                ) {
-                    if (showDanmakuSettings) {
-                        Box(modifier = Modifier.weight(1f)) {
-                            Spacer(modifier = Modifier.size(width = if (compact) 26.dp else 28.dp, height = 1.dp))
-                        }
-                    }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(EditorColors.Divider),
+                )
 
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(transportHeight)
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Row(
+                        modifier = if (wideTransport) Modifier.weight(1f) else Modifier,
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.Start),
                     ) {
                         PreviewCurrentTimecode(playheadMsProvider = playheadMsProvider)
-                        AppTooltip(text = if (playing) tr("暂停预览 (Space)") else tr("播放预览 (Space)")) {
-                            val playInteraction = remember { MutableInteractionSource() }
-                            val playHovered by playInteraction.collectIsHoveredAsState()
-                            Box(
-                                modifier = Modifier
-                                    .size(playBtnSize)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            !hasContent -> EditorColors.Raised
-                                            playHovered -> EditorColors.Accent.copy(alpha = 0.24f)
-                                            else -> EditorColors.AccentSoft
-                                        },
-                                    )
-                                    .border(
-                                        width = 0.8.dp,
-                                        color = if (hasContent) EditorColors.Accent.copy(alpha = 0.48f) else EditorColors.Divider,
-                                        shape = CircleShape,
-                                    )
-                                    .hoverable(playInteraction)
-                                    .pointerHoverIcon(if (hasContent) PointerIcon.Hand else PointerIcon.Default)
-                                    .clickable(
-                                        interactionSource = playInteraction,
-                                        indication = null,
-                                        enabled = hasContent,
-                                        role = Role.Button,
-                                        onClick = onTogglePlay,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = if (playing) tr("暂停") else tr("播放"),
-                                    tint = if (hasContent) EditorColors.Accent else EditorColors.TextSecondary,
-                                    modifier = Modifier.size(playIconSize),
-                                )
-                            }
-                        }
+                        Text(
+                            text = "/",
+                            color = EditorColors.TextTertiary,
+                            fontSize = 11.5.sp,
+                            style = TabularNumberStyle,
+                        )
                         Text(
                             text = timecode(totalMs),
-                            color = EditorColors.TextSecondary,
-                            fontSize = 12.5.sp,
+                            color = EditorColors.TextTertiary,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
+                            maxLines = 1,
                         )
                     }
 
-                    if (showDanmakuSettings) {
+                    if (!wideTransport) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+
+                    AppTooltip(text = if (playing) tr("暂停预览 (Space)") else tr("播放预览 (Space)")) {
+                        val playInteraction = remember { MutableInteractionSource() }
+                        val playHovered by playInteraction.collectIsHoveredAsState()
                         Box(
-                            modifier = Modifier.weight(1f),
-                            contentAlignment = Alignment.CenterEnd,
+                            modifier = Modifier
+                                .size(playBtnSize)
+                                .clip(CircleShape)
+                                .background(
+                                    when {
+                                        !hasContent -> EditorColors.Raised
+                                        playHovered -> EditorColors.TextPrimary.copy(alpha = 0.86f)
+                                        else -> EditorColors.TextPrimary
+                                    },
+                                )
+                                .hoverable(playInteraction)
+                                .pointerHoverIcon(if (hasContent) PointerIcon.Hand else PointerIcon.Default)
+                                .clickable(
+                                    interactionSource = playInteraction,
+                                    indication = null,
+                                    enabled = hasContent,
+                                    role = Role.Button,
+                                    onClick = onTogglePlay,
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Box {
-                                PreviewDanmakuSettingsButton(
-                                    active = popoverOpen,
-                                    compact = compact,
-                                    onClick = { setPopoverOpen(!popoverOpen) },
+                            Icon(
+                                imageVector = if (playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = if (playing) tr("暂停") else tr("播放"),
+                                tint = if (hasContent) EditorColors.Panel else EditorColors.TextTertiary,
+                                modifier = Modifier.size(playIconSize),
+                            )
+                        }
+                    }
+
+                    if (wideTransport || showDanmakuSettings) {
+                        Row(
+                            modifier = if (wideTransport) Modifier.weight(1f) else Modifier,
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                        ) {
+                            if (wideTransport && showInlineLabel) {
+                                Text(
+                                    text = label,
+                                    color = EditorColors.TextTertiary,
+                                    fontSize = 11.sp,
+                                    style = TabularNumberStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(1f, fill = false),
                                 )
-                                DanmakuControlPopover(
-                                    expanded = popoverOpen,
-                                    onDismissRequest = { setPopoverOpen(false) },
-                                    style = danmakuStyle,
-                                    filter = danmakuFilter,
-                                    onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
-                                    onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
-                                    onTextEditingChange = onDanmakuTextEditingChange,
-                                    onStartChatAdjust = onStartChatAdjust,
-                                    onStartSuperChatAdjust = onStartSuperChatAdjust,
-                                )
+                            }
+                            if (showDanmakuSettings) {
+                                Box {
+                                    PreviewDanmakuSettingsButton(
+                                        active = popoverOpen,
+                                        compact = compact,
+                                        onClick = { setPopoverOpen(!popoverOpen) },
+                                    )
+                                    DanmakuControlPopover(
+                                        expanded = popoverOpen,
+                                        onDismissRequest = { setPopoverOpen(false) },
+                                        style = danmakuStyle,
+                                        filter = danmakuFilter,
+                                        onStyleChange = { next -> onDanmakuStyleChange?.invoke(next) },
+                                        onFilterChange = { next -> onDanmakuFilterChange?.invoke(next) },
+                                        onTextEditingChange = onDanmakuTextEditingChange,
+                                        onStartChatAdjust = onStartChatAdjust,
+                                        onStartSuperChatAdjust = onStartSuperChatAdjust,
+                                    )
+                                }
                             }
                         }
                     }
-                }
-
-                if (!compact || label.isNotBlank()) {
-                    Text(
-                        text = label,
-                        color = EditorColors.TextSecondary,
-                        fontSize = if (compact) 10.5.sp else 11.sp,
-                        style = TabularNumberStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.fillMaxWidth(),
-                        textAlign = TextAlign.Center,
-                    )
                 }
             }
         }
@@ -1234,23 +1714,24 @@ private fun PreviewDanmakuSettingsButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(8.dp)
     val sizeDp = if (compact) 26.dp else 28.dp
     val bg = when {
         active -> EditorColors.AccentSoft
         hovered -> EditorColors.Hover
-        else -> EditorColors.Raised
+        else -> Color.Transparent
     }
-    val border = if (active) EditorColors.Accent.copy(alpha = 0.58f) else EditorColors.Divider
-    val ink = if (active) EditorColors.Accent else EditorColors.TextSecondary
+    val ink = when {
+        active -> EditorColors.Accent
+        hovered -> EditorColors.TextPrimary
+        else -> EditorColors.TextSecondary
+    }
 
     AppTooltip(tr("弹幕样式与过滤设置")) {
         Box(
             modifier = Modifier
                 .size(sizeDp)
-                .clip(shape)
+                .clip(EditorDimens.RadiusControl)
                 .background(bg)
-                .border(0.8.dp, border, shape)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(
@@ -1290,25 +1771,25 @@ internal fun PreviewProgressBar(
     var dragging by remember { mutableStateOf(false) }
     val active = enabled && (hovered || dragging)
     val trackHeightDpState = animateDpAsState(
-        targetValue = if (active) 5.dp else 3.5.dp,
+        targetValue = if (active) 4.dp else 2.5.dp,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "preview_seek_track",
     )
     val thumbRadiusDpState = animateDpAsState(
-        targetValue = if (active) 6.dp else 4.5.dp,
+        targetValue = if (active) 5.5.dp else 3.5.dp,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "preview_seek_thumb",
     )
 
-    val activeTrackColor = if (enabled) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.45f)
-    val inactiveTrackColor = EditorColors.Raised
-    val thumbHaloColor = EditorColors.Accent.copy(alpha = 0.24f)
+    val activeTrackColor = if (enabled) EditorColors.Accent else EditorColors.TextTertiary
+    val inactiveTrackColor = EditorColors.Hover
+    val thumbHaloColor = EditorColors.Accent.copy(alpha = 0.22f)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .height(24.dp)
+            .padding(horizontal = 8.dp)
+            .height(20.dp)
             .hoverable(interactionSource, enabled = enabled)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
             .semantics {
@@ -1455,9 +1936,11 @@ private fun PreviewCurrentTimecode(playheadMsProvider: () -> Long) {
     }
     Text(
         text = timecode(wholeSeconds * 1000L),
-        color = EditorColors.TextPrimary,
-        fontSize = 12.5.sp,
+        color = EditorColors.Accent,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
         style = TabularNumberStyle,
+        maxLines = 1,
     )
 }
 
@@ -1471,4 +1954,98 @@ internal fun timecode(millis: Long): String {
         (totalSeconds % 3600) / 60,
         totalSeconds % 60,
     )
+}
+
+/** 等比覆盖（cover）计算背景模糊层绘制矩形（居中超出裁剪）。 */
+internal fun computePreviewVideoCoverRect(
+    containerWidth: Float,
+    containerHeight: Float,
+    contentWidth: Int,
+    contentHeight: Int,
+): androidx.compose.ui.geometry.Rect {
+    if (containerWidth <= 0f || containerHeight <= 0f || contentWidth <= 0 || contentHeight <= 0) {
+        return androidx.compose.ui.geometry.Rect.Zero
+    }
+    val scale = maxOf(containerWidth / contentWidth.toFloat(), containerHeight / contentHeight.toFloat())
+    val w = contentWidth.toFloat() * scale
+    val h = contentHeight.toFloat() * scale
+    val left = (containerWidth - w) / 2f
+    val top = (containerHeight - h) / 2f
+    return androidx.compose.ui.geometry.Rect(left, top, left + w, top + h)
+}
+
+/** 4×5 RGBA 颜色矩阵乘法（`a * b`，Skia `[0, 1]` 归一化空间）。 */
+internal fun multiplyColorMatrix4x5(a: FloatArray, b: FloatArray): FloatArray {
+    val out = FloatArray(20)
+    for (row in 0 until 4) {
+        val rOff = row * 5
+        for (col in 0 until 4) {
+            out[rOff + col] =
+                a[rOff + 0] * b[0 + col] +
+                a[rOff + 1] * b[5 + col] +
+                a[rOff + 2] * b[10 + col] +
+                a[rOff + 3] * b[15 + col]
+        }
+        out[rOff + 4] =
+            a[rOff + 0] * b[4] +
+            a[rOff + 1] * b[9] +
+            a[rOff + 2] * b[14] +
+            a[rOff + 3] * b[19] +
+            a[rOff + 4]
+    }
+    return out
+}
+
+/**
+ * 构建与 `FilmExporter.buildColorAdjustFilterSteps` 对齐的 Skia `[0, 1]` 4×5 颜色矩阵；
+ * 仅存在锐化或全部默认时返回 `null`。
+ */
+internal fun buildSkiaColorMatrix(raw: ClipColorAdjust): FloatArray? {
+    val c = sanitizeClipColorAdjust(raw)
+    val hasMatrix = kotlin.math.abs(c.brightness) >= 0.0001f ||
+        kotlin.math.abs(c.contrast) >= 0.0001f ||
+        kotlin.math.abs(c.saturation) >= 0.0001f ||
+        kotlin.math.abs(c.temperature) >= 0.0001f
+    if (!hasMatrix) return null
+
+    // 1. eq：对比度 + 亮度
+    val k = (1f + c.contrast).coerceIn(0f, 2f)
+    val bOff = 0.5f * (1f - k) + c.brightness
+    var mat = floatArrayOf(
+        k, 0f, 0f, 0f, bOff,
+        0f, k, 0f, 0f, bOff,
+        0f, 0f, k, 0f, bOff,
+        0f, 0f, 0f, 1f, 0f,
+    )
+
+    // 2. eq：饱和度（BT.709 亮度权重）
+    if (kotlin.math.abs(c.saturation) >= 0.0001f) {
+        val s = (1f + c.saturation).coerceIn(0f, 2f)
+        val sr = (1f - s) * 0.2126f
+        val sg = (1f - s) * 0.7152f
+        val sb = (1f - s) * 0.0722f
+        val satMat = floatArrayOf(
+            sr + s, sg, sb, 0f, 0f,
+            sr, sg + s, sb, 0f, 0f,
+            sr, sg, sb + s, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+        mat = multiplyColorMatrix4x5(satMat, mat)
+    }
+
+    // 3. colorchannelmixer：色温（正暖负冷）
+    if (kotlin.math.abs(c.temperature) >= 0.0001f) {
+        val t = c.temperature
+        val rr = (1f + 0.22f * t).coerceIn(0.5f, 1.5f)
+        val gg = (1f + 0.04f * t).coerceIn(0.5f, 1.5f)
+        val bb = (1f - 0.22f * t).coerceIn(0.5f, 1.5f)
+        val tempMat = floatArrayOf(
+            rr, 0f, 0f, 0f, 0f,
+            0f, gg, 0f, 0f, 0f,
+            0f, 0f, bb, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f,
+        )
+        mat = multiplyColorMatrix4x5(tempMat, mat)
+    }
+    return mat
 }

@@ -95,17 +95,14 @@ import com.liverec.desktop.data.formatDanmakuOffsetLabel
 import com.liverec.desktop.player.DANMAKU_DUPLICATE_WINDOW_PRESETS_MS
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
-import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
-import com.liverec.desktop.ui.theme.DarkAppColors
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
-import com.liverec.desktop.ui.theme.LightAppColors
-import com.liverec.desktop.ui.theme.LocalAppColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
 import kotlin.math.abs
@@ -308,142 +305,138 @@ fun DanmakuControlPanel(
     val activeFilterRules = remember(cleanFilter) { activeDanmakuFilterCount(cleanFilter) }
     val scrollState = rememberScrollState()
     val isDark = EditorColors.isDark
-    val panelShape = RoundedCornerShape(14.dp)
+    val panelShape = EditorDimens.RadiusOverlay
 
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
     DisposableEffect(Unit) {
         onDispose { currentOnTextEditingChange(false) }
     }
 
-    CompositionLocalProvider(LocalAppColors provides if (isDark) DarkAppColors else LightAppColors) {
-        Column(
-            modifier = modifier
-                .width(348.dp)
-                .heightIn(max = maxHeight)
-                .shadow(
-                    elevation = if (isDark) 20.dp else 12.dp,
-                    shape = panelShape,
-                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.10f),
-                    spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.16f),
-                )
-                .clip(panelShape)
-                .background(EditorColors.OverlaySurface)
-                .border(0.9.dp, EditorColors.Divider, panelShape)
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        modifier = modifier
+            .width(348.dp)
+            .heightIn(max = maxHeight)
+            .shadow(
+                elevation = if (isDark) 20.dp else 12.dp,
+                shape = panelShape,
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.10f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.16f),
+            )
+            .clip(panelShape)
+            .background(EditorColors.OverlaySurface)
+            .border(0.8.dp, EditorColors.Divider, panelShape)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        // ── 顶栏：标题 + 关闭按钮 ──
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            // ── 顶栏：标题 + 关闭按钮 ──
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                    Text(
-                        text = tr("弹幕样式与过滤"),
-                        color = EditorColors.TextPrimary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = tr("与 1:1 预览及成片硬压制导出实时同步"),
-                        color = EditorColors.Accent,
-                        fontSize = 12.sp,
-                    )
-                }
-                if (onClose != null) {
-                    AppTooltip(tr("关闭弹幕控制面板")) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(EditorColors.Raised)
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable(role = Role.Button, onClick = onClose),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = tr("关闭"),
-                                tint = EditorColors.TextSecondary,
-                                modifier = Modifier.size(13.dp),
-                            )
-                        }
-                    }
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = tr("弹幕样式与过滤"),
+                    color = EditorColors.TextPrimary,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = tr("与 1:1 预览及成片硬压制导出实时同步"),
+                    color = EditorColors.TextTertiary,
+                    fontSize = 11.5.sp,
+                )
             }
-
-            // ── Tab 切换：样式 | 过滤 ──
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(EditorColors.Track)
-                    .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(9.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                DanmakuControlTab.entries.forEach { tab ->
-                    val selected = activeTab == tab
-                    val tabLabel = tr(tab.label)
-                    val label = if (tab == DanmakuControlTab.FILTER && activeFilterRules > 0) {
-                        "$tabLabel ($activeFilterRules)"
-                    } else {
-                        tabLabel
-                    }
+            if (onClose != null) {
+                AppTooltip(tr("关闭弹幕控制面板")) {
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(if (selected) EditorColors.Accent else Color.Transparent)
+                            .size(24.dp)
+                            .clip(EditorDimens.RadiusControl)
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(role = Role.Tab) { activeTab = tab }
-                            .padding(vertical = 5.dp),
+                            .clickable(role = Role.Button, onClick = onClose),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = label,
-                            color = if (selected) EditorColors.OnAccent else EditorColors.TextSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            style = TabularNumberStyle,
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = tr("关闭"),
+                            tint = EditorColors.TextSecondary,
+                            modifier = Modifier.size(14.dp),
                         )
                     }
                 }
             }
+        }
 
-            HorizontalDivider(color = EditorColors.Divider, thickness = 0.7.dp)
-
-            // ── 可滚动正文 ──
-            Box(modifier = Modifier.weight(1f, fill = false).fillMaxWidth()) {
+        // ── 下划线 Tab 切换：样式 | 过滤 ──
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            DanmakuControlTab.entries.forEach { tab ->
+                val selected = activeTab == tab
+                val tabLabel = tr(tab.label)
+                val label = if (tab == DanmakuControlTab.FILTER && activeFilterRules > 0) {
+                    "$tabLabel ($activeFilterRules)"
+                } else {
+                    tabLabel
+                }
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .desktopSmoothWheelScroll(scrollState)
-                        .verticalScroll(scrollState)
-                        .padding(end = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(role = Role.Tab) { activeTab = tab },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    when (activeTab) {
-                        DanmakuControlTab.STYLE -> DanmakuStyleSection(
-                            style = cleanStyle,
-                            onStyleChange = { onStyleChange(it.sanitized()) },
-                            onStartChatAdjust = onStartChatAdjust,
-                            onStartSuperChatAdjust = onStartSuperChatAdjust,
-                        )
-                        DanmakuControlTab.FILTER -> DanmakuFilterSection(
-                            filter = cleanFilter,
-                            onFilterChange = { onFilterChange(it.sanitized()) },
-                            onTextEditingChange = currentOnTextEditingChange,
-                        )
-                    }
-                }
-                if (scrollState.maxValue > 0) {
-                    AppVerticalScrollbar(
-                        scrollState = scrollState,
-                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                    Text(
+                        text = label,
+                        color = if (selected) EditorColors.Accent else EditorColors.TextSecondary,
+                        fontSize = 12.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        style = TabularNumberStyle,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(28.dp)
+                            .height(2.dp)
+                            .background(if (selected) EditorColors.Accent else Color.Transparent),
                     )
                 }
+            }
+        }
+
+        HorizontalDivider(color = EditorColors.Divider, thickness = 1.dp)
+
+        // ── 可滚动正文 ──
+        Box(modifier = Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .desktopSmoothWheelScroll(scrollState)
+                    .verticalScroll(scrollState)
+                    .padding(end = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                when (activeTab) {
+                    DanmakuControlTab.STYLE -> DanmakuStyleSection(
+                        style = cleanStyle,
+                        onStyleChange = { onStyleChange(it.sanitized()) },
+                        onStartChatAdjust = onStartChatAdjust,
+                        onStartSuperChatAdjust = onStartSuperChatAdjust,
+                    )
+                    DanmakuControlTab.FILTER -> DanmakuFilterSection(
+                        filter = cleanFilter,
+                        onFilterChange = { onFilterChange(it.sanitized()) },
+                        onTextEditingChange = currentOnTextEditingChange,
+                    )
+                }
+            }
+            if (scrollState.maxValue > 0) {
+                AppVerticalScrollbar(
+                    scrollState = scrollState,
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                )
             }
         }
     }
@@ -1121,15 +1114,12 @@ private fun DanmakuStyleSection(
         }
     }
 
-    DesktopSecondaryButton(
+    PopoverFlatButton(
         onClick = { onStyleChange(DanmakuStyleConfig()) },
-        contentPadding = PaddingValues(horizontal = 10.dp),
+        icon = Icons.Default.Refresh,
+        label = tr("恢复默认样式"),
         modifier = Modifier.fillMaxWidth().height(30.dp),
-    ) {
-        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(5.dp))
-        Text(tr("恢复默认样式"), fontSize = 12.sp)
-    }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -1210,9 +1200,8 @@ private fun DanmakuFilterSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(7.dp))
+                .clip(EditorDimens.RadiusControl)
                 .background(EditorColors.Danger.copy(alpha = 0.14f))
-                .border(0.7.dp, EditorColors.Danger.copy(alpha = 0.45f), RoundedCornerShape(7.dp))
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -1383,14 +1372,37 @@ private fun DanmakuFilterSection(
         }
     }
 
-    DesktopSecondaryButton(
+    PopoverFlatButton(
         onClick = { onFilterChange(DanmakuFilterConfig()) },
-        contentPadding = PaddingValues(horizontal = 10.dp),
+        icon = Icons.Default.Refresh,
+        label = tr("重置过滤规则"),
         modifier = Modifier.fillMaxWidth().height(30.dp),
+    )
+}
+
+@Composable
+private fun PopoverFlatButton(
+    onClick: () -> Unit,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    Row(
+        modifier = modifier
+            .clip(EditorDimens.RadiusControl)
+            .background(if (hovered) EditorColors.Hover else EditorColors.Raised)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
     ) {
-        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+        Icon(icon, contentDescription = null, tint = EditorColors.TextSecondary, modifier = Modifier.size(13.dp))
         Spacer(Modifier.width(5.dp))
-        Text(tr("重置过滤规则"), fontSize = 12.sp)
+        Text(label, color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -1403,19 +1415,17 @@ private fun PopoverOptionChip(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(7.dp)
+    val shape = EditorDimens.RadiusControl
     val bg = when {
         selected -> EditorColors.AccentSoft
         hovered -> EditorColors.Hover
         else -> EditorColors.Raised
     }
-    val border = if (selected) EditorColors.Accent.copy(alpha = 0.58f) else EditorColors.Divider
     val ink = if (selected) EditorColors.Accent else EditorColors.TextPrimary
     Box(
         modifier = modifier
             .clip(shape)
             .background(bg)
-            .border(0.7.dp, border, shape)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(

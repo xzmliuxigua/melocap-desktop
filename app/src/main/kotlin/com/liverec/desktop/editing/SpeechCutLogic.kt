@@ -752,36 +752,69 @@ private fun executeSpeechCutOnSegments(
                 val speed = sanitizeSpeed(segment.speed)
                 val segSourceStart = segment.inMillis
                 val segSourceEnd = segment.outMillis
-                val survivingSource = ArrayList<ClipRange>(keptLocal.size)
-                val survivingTimeline = ArrayList<ClipRange>(keptLocal.size)
+                val survivingParts = ArrayList<Pair<ClipRange, ClipRange>>(keptLocal.size)
                 for (kept in keptLocal) {
-                    val newIn = if (kept.startMillis == 0L) {
-                        segSourceStart
+                    val (newIn, newOut) = if (segment.reversed) {
+                        val revOut = if (kept.startMillis == 0L) {
+                            segSourceEnd
+                        } else {
+                            (segSourceEnd - timelineOffsetToSourceOffset(kept.startMillis, speed))
+                                .coerceIn(segSourceStart, segSourceEnd)
+                        }
+                        val revIn = if (kept.endMillis == segDuration) {
+                            segSourceStart
+                        } else {
+                            (segSourceEnd - timelineOffsetToSourceOffset(kept.endMillis, speed))
+                                .coerceIn(segSourceStart, revOut)
+                        }
+                        revIn to revOut
                     } else {
-                        (segSourceStart + timelineOffsetToSourceOffset(kept.startMillis, speed))
-                            .coerceIn(segSourceStart, segSourceEnd)
-                    }
-                    val newOut = if (kept.endMillis == segDuration) {
-                        segSourceEnd
-                    } else {
-                        (segSourceStart + timelineOffsetToSourceOffset(kept.endMillis, speed))
-                            .coerceIn(newIn, segSourceEnd)
+                        val fwdIn = if (kept.startMillis == 0L) {
+                            segSourceStart
+                        } else {
+                            (segSourceStart + timelineOffsetToSourceOffset(kept.startMillis, speed))
+                                .coerceIn(segSourceStart, segSourceEnd)
+                        }
+                        val fwdOut = if (kept.endMillis == segDuration) {
+                            segSourceEnd
+                        } else {
+                            (segSourceStart + timelineOffsetToSourceOffset(kept.endMillis, speed))
+                                .coerceIn(fwdIn, segSourceEnd)
+                        }
+                        fwdIn to fwdOut
                     }
                     if (newOut <= newIn) continue
                     val outDuration = scaledDurationMillis(newOut - newIn, speed)
                     if (outDuration < MIN_VIDEO_MILLIS) continue
-                    survivingSource += ClipRange(newIn, newOut)
-                    survivingTimeline += ClipRange(segStart + kept.startMillis, segStart + kept.endMillis)
+                    survivingParts += kept to ClipRange(newIn, newOut)
                 }
-                if (survivingSource.size == 1) {
-                    result += segment.copy(range = survivingSource[0])
-                } else {
-                    for (range in survivingSource) {
-                        result += segment.copy(
-                            id = UUID.randomUUID().toString(),
-                            range = range,
-                        )
-                    }
+                val survivingTimeline = survivingParts.map { (kept, _) ->
+                    ClipRange(segStart + kept.startMillis, segStart + kept.endMillis)
+                }
+                for ((idx, pair) in survivingParts.withIndex()) {
+                    val (kept, range) = pair
+                    val outDuration = scaledDurationMillis(range.endMillis - range.startMillis, speed)
+                    val keepFadeIn = kept.startMillis == 0L
+                    val keepFadeOut = kept.endMillis == segDuration
+                    val (vIn, vOut) = sanitizeFadePair(
+                        if (keepFadeIn) segment.fadeInMillis else 0L,
+                        if (keepFadeOut) segment.fadeOutMillis else 0L,
+                        outDuration,
+                    )
+                    val (aIn, aOut) = sanitizeFadePair(
+                        if (keepFadeIn) segment.audioFadeInMillis else 0L,
+                        if (keepFadeOut) segment.audioFadeOutMillis else 0L,
+                        outDuration,
+                    )
+                    result += segment.copy(
+                        id = if (survivingParts.size == 1 && idx == 0) segment.id else UUID.randomUUID().toString(),
+                        range = range,
+                        fadeInMillis = vIn,
+                        fadeOutMillis = vOut,
+                        audioFadeInMillis = aIn,
+                        audioFadeOutMillis = aOut,
+                        transitionOut = if (idx == survivingParts.lastIndex) segment.transitionOut else null,
+                    )
                 }
                 // 反算该段实际被裁除的时间轴区间（自动吸收因不足 MIN_VIDEO_MILLIS 被舍弃的残片）
                 var remCursor = segStart

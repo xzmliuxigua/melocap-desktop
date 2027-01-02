@@ -6,11 +6,14 @@ import androidx.compose.ui.graphics.toAwtImage
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import org.jetbrains.skia.Canvas as SkiaCanvas
 import org.jetbrains.skia.ColorAlphaType
+import org.jetbrains.skia.ColorFilter as SkiaColorFilter
 import org.jetbrains.skia.ColorType
 import org.jetbrains.skia.Data
 import org.jetbrains.skia.FilterTileMode
 import org.jetbrains.skia.Image as SkiaImage
+import org.jetbrains.skia.ImageFilter as SkiaImageFilter
 import org.jetbrains.skia.ImageInfo
+import org.jetbrains.skia.Matrix33
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Rect as SkiaRect
 import org.jetbrains.skia.RuntimeEffect
@@ -114,21 +117,29 @@ class ManagedSkiaFrame private constructor(
         dstTop: Float,
         dstWidth: Float,
         dstHeight: Float,
+        colorFilter: SkiaColorFilter? = null,
+        imageFilter: SkiaImageFilter? = null,
+        alpha: Float = 1f,
     ): Boolean {
         if (dstWidth <= 0f || dstHeight <= 0f || width <= 0 || height <= 0) return false
         if (!tryAcquire()) return false
+        val hasPaintEffect = colorFilter != null || imageFilter != null || alpha < 0.999f
         return try {
             val bgra = bgraImage
             if (bgra != null) {
                 if (bgra.isClosed) return false
-                canvas.drawImageRect(
-                    bgra,
-                    SkiaRect.makeWH(width.toFloat(), height.toFloat()),
-                    SkiaRect.makeXYWH(dstLeft, dstTop, dstWidth, dstHeight),
-                    SamplingMode.LINEAR,
-                    null,
-                    true,
-                )
+                val dstRect = SkiaRect.makeXYWH(dstLeft, dstTop, dstWidth, dstHeight)
+                val srcRect = SkiaRect.makeWH(width.toFloat(), height.toFloat())
+                if (hasPaintEffect) {
+                    Paint().use { paint ->
+                        paint.colorFilter = colorFilter
+                        paint.imageFilter = imageFilter
+                        paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                        canvas.drawImageRect(bgra, srcRect, dstRect, SamplingMode.LINEAR, paint, true)
+                    }
+                } else {
+                    canvas.drawImageRect(bgra, srcRect, dstRect, SamplingMode.LINEAR, null, true)
+                }
                 true
             } else {
                 val yImg = yPlaneImage ?: return false
@@ -146,6 +157,9 @@ class ManagedSkiaFrame private constructor(
                     dstWidth = dstWidth,
                     dstHeight = dstHeight,
                     colorSpace = colorSpace,
+                    colorFilter = colorFilter,
+                    imageFilter = imageFilter,
+                    alpha = alpha,
                 )
             }
         } finally {
@@ -281,16 +295,15 @@ half4 main(vec2 coord) {
             )
         }
 
-        private fun getOrCreateNv12Shader(
+        private fun createNv12Shader(
             yImg: SkiaImage,
             uvImg: SkiaImage,
             colorSpace: VideoColorSpace,
-            shaderCache: AtomicReference<Shader?>,
+            localMatrix: Matrix33? = null,
         ): Shader? {
-            shaderCache.get()?.let { return it }
             val effect = nv12EffectResult ?: return null
             val yShader = yImg.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR, null)
-            val built = try {
+            return try {
                 val uvShader = uvImg.makeShader(FilterTileMode.CLAMP, FilterTileMode.CLAMP, SamplingMode.LINEAR, null)
                 try {
                     val builder = RuntimeShaderBuilder(effect)
@@ -298,7 +311,7 @@ half4 main(vec2 coord) {
                         builder.child("yTex", yShader)
                         builder.child("uvTex", uvShader)
                         builder.uniform("colorSpace", colorSpace.uniformId)
-                        builder.makeShader(null)
+                        builder.makeShader(localMatrix)
                     } finally {
                         builder.close()
                     }
@@ -308,6 +321,16 @@ half4 main(vec2 coord) {
             } finally {
                 yShader.close()
             }
+        }
+
+        private fun getOrCreateNv12Shader(
+            yImg: SkiaImage,
+            uvImg: SkiaImage,
+            colorSpace: VideoColorSpace,
+            shaderCache: AtomicReference<Shader?>,
+        ): Shader? {
+            shaderCache.get()?.let { return it }
+            val built = createNv12Shader(yImg, uvImg, colorSpace, null) ?: return null
             if (shaderCache.compareAndSet(null, built)) {
                 return built
             }
@@ -328,24 +351,53 @@ half4 main(vec2 coord) {
             dstWidth: Float,
             dstHeight: Float,
             colorSpace: VideoColorSpace,
+            colorFilter: SkiaColorFilter? = null,
+            imageFilter: SkiaImageFilter? = null,
+            alpha: Float = 1f,
         ): Boolean {
-            val combinedShader = getOrCreateNv12Shader(yImg, uvImg, colorSpace, shaderCache) ?: return false
+            val hasPaintEffect = colorFilter != null || imageFilter != null || alpha < 0.999f
+            // 含 imageFilter（模糊/锐化）时将缩放下沉到 shader 本地矩阵，确保核半径/σ 按视口像素计算（与 BGRA 一致）。
+            val scaleShaderToDst = imageFilter != null
+            val tempShader = if (scaleShaderToDst) {
+                createNv12Shader(yImg, uvImg, colorSpace, Matrix33.makeScale(dstWidth / srcW, dstHeight / srcH)) ?: return false
+            } else {
+                null
+            }
+            val activeShader = tempShader ?: getOrCreateNv12Shader(yImg, uvImg, colorSpace, shaderCache) ?: return false
             val drawWithPaint: (Paint) -> Unit = { paint ->
-                paint.shader = combinedShader
+                paint.shader = activeShader
+                if (hasPaintEffect) {
+                    paint.colorFilter = colorFilter
+                    paint.imageFilter = imageFilter
+                    paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).toInt().coerceIn(0, 255)
+                }
                 val saved = canvas.save()
                 try {
                     canvas.translate(dstLeft, dstTop)
-                    canvas.scale(dstWidth / srcW, dstHeight / srcH)
-                    canvas.drawRect(SkiaRect.makeWH(srcW, srcH), paint)
+                    if (scaleShaderToDst) {
+                        canvas.drawRect(SkiaRect.makeWH(dstWidth, dstHeight), paint)
+                    } else {
+                        canvas.scale(dstWidth / srcW, dstHeight / srcH)
+                        canvas.drawRect(SkiaRect.makeWH(srcW, srcH), paint)
+                    }
                 } finally {
                     canvas.restoreToCount(saved)
                     paint.shader = null
+                    if (hasPaintEffect) {
+                        paint.colorFilter = null
+                        paint.imageFilter = null
+                        paint.alpha = 255
+                    }
                 }
             }
-            if (SwingUtilities.isEventDispatchThread()) {
-                drawWithPaint(edtNv12Paint)
-            } else {
-                Paint().use(drawWithPaint)
+            try {
+                if (!hasPaintEffect && SwingUtilities.isEventDispatchThread()) {
+                    drawWithPaint(edtNv12Paint)
+                } else {
+                    Paint().use(drawWithPaint)
+                }
+            } finally {
+                tempShader?.close()
             }
             return true
         }
@@ -361,10 +413,16 @@ internal fun DrawScope.drawManagedSkiaFrame(
     dstTop: Float,
     dstWidth: Float,
     dstHeight: Float,
+    colorFilter: SkiaColorFilter? = null,
+    imageFilter: SkiaImageFilter? = null,
+    alpha: Float = 1f,
 ): Boolean = frame.drawToSkiaCanvas(
     canvas = drawContext.canvas.nativeCanvas,
     dstLeft = dstLeft,
     dstTop = dstTop,
     dstWidth = dstWidth,
     dstHeight = dstHeight,
+    colorFilter = colorFilter,
+    imageFilter = imageFilter,
+    alpha = alpha,
 )

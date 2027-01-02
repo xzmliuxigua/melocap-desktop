@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 剪辑专区的一个项目：**一条视频轨**。
+ * 剪辑专区的一个项目：**一条主视频轨 + 独立音频/BGM 轨**。
  *
  * ## 它和快捷切片（`QuickClipDialog`）是什么关系
  *
@@ -21,10 +21,11 @@ import org.json.JSONObject
  * 素材可以来自任何一场录制、任何一次外部导入、任何一张图片，所以**必须重编码**
  * （各场次的分辨率/编码参数都不一样）—— 这条路由 FFmpeg 走，见 `FilmExporter`。
  *
- * ## 音乐轨已废弃
+ * ## 多轨与叠层扩展
  *
- * Android 端曾经有独立音频轨，后来在剪映风格精简中整条拆掉了。桌面端不带它——
- * 带上就是一个没有界面入口、却要在导出层多写一整条时间线的死代码。
+ * 桌面端在主视频轨基础上提供独立音频/BGM 轨（`audioSegments`）、自由文字/水印轨（`textOverlays`）、
+ * 画中画/贴纸轨（`pipOverlays`）与标尺标记（`markers`）；成片总时长以主视频轨为准，
+ * 辅助轨超出部分在预览与导出时自动裁齐，且空列表不落盘以兼容历史草稿。
  *
  * ## 坐标系
  *
@@ -38,11 +39,256 @@ import org.json.JSONObject
  * 于是全都能在 JVM 上钉住。`ClipProjectStore` 只管把这坨数据放进文件，
  * 导出器只管把它翻译成 FFmpeg 参数 —— 两边都不再自己算一遍位置。
  */
+/**
+ * 独立音频 / BGM 轨上的音频片段。
+ *
+ * 与主视频轨分离，支持多段背景音乐、音效或配音叠加混音；工程时长仍由主视频轨决定，
+ * 超出主轨末尾的音频在预览与导出时自动裁齐。
+ */
+data class ClipAudioSegment(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val source: ClipSource,
+    val range: ClipRange,
+    val startAtMillis: Long = 0L,
+    val volume: Float = ClipProject.DEFAULT_VOLUME,
+    val muted: Boolean = false,
+    val fadeInMillis: Long = 0L,
+    val fadeOutMillis: Long = 0L,
+    val disabled: Boolean = false,
+) {
+    val inMillis: Long get() = range.startMillis
+    val outMillis: Long get() = range.endMillis
+    val durationMillis: Long get() = (range.endMillis - range.startMillis).coerceAtLeast(0L)
+}
+
+enum class ClipAspectRatio(val id: String, val label: String, val ratioW: Int, val ratioH: Int) {
+    AUTO("auto", "自适应", 0, 0),
+    LANDSCAPE_16_9("16:9", "16:9", 16, 9),
+    PORTRAIT_9_16("9:16", "9:16", 9, 16),
+    SQUARE_1_1("1:1", "1:1", 1, 1),
+    STANDARD_4_3("4:3", "4:3", 4, 3),
+    PORTRAIT_3_4("3:4", "3:4", 3, 4);
+
+    companion object {
+        fun fromId(id: String?): ClipAspectRatio =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class ClipResolutionPreset(val id: String, val label: String, val shortEdge: Int) {
+    AUTO("auto", "自适应", 0),
+    P720("720p", "720p", 720),
+    P1080("1080p", "1080p", 1080),
+    P1440("2k", "2K", 1440),
+    P2160("4k", "4K", 2160);
+
+    companion object {
+        fun fromId(id: String?): ClipResolutionPreset =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class ClipFpsPreset(val id: String, val label: String, val fps: Int) {
+    AUTO("auto", "自适应", 0),
+    FPS24("24", "24", 24),
+    FPS30("30", "30", 30),
+    FPS50("50", "50", 50),
+    FPS60("60", "60", 60);
+
+    companion object {
+        fun fromId(id: String?): ClipFpsPreset =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
+    }
+}
+
+enum class ClipExportQuality(val id: String, val label: String, val crf: Int) {
+    STANDARD("standard", "标准", 23),
+    HIGH("high", "高清", 19),
+    ULTRA("ultra", "超清", 16);
+
+    companion object {
+        fun fromId(id: String?): ClipExportQuality =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: STANDARD
+    }
+}
+
+enum class ClipBackgroundMode(val id: String, val label: String) {
+    BLACK("black", "纯黑"),
+    BLUR("blur", "模糊背景");
+
+    companion object {
+        fun fromId(id: String?): ClipBackgroundMode =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: BLACK
+    }
+}
+
+/**
+ * 片段画面变换参数（默认无变换；位移为相对画布宽高的归一化比例，旋转为顺时针角度）。
+ * 预览与 FFmpeg 导出严格共享同一套坐标系与顺序（镜像/缩放 → 旋转 → 位移 → 不透明度 → 合成背景）。
+ */
+data class ClipTransformSettings(
+    val scale: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val rotationDeg: Float = 0f,
+    val flipH: Boolean = false,
+    val flipV: Boolean = false,
+    val opacity: Float = 1f,
+    val backgroundMode: ClipBackgroundMode = ClipBackgroundMode.BLACK,
+) {
+    val isDefault: Boolean
+        get() = kotlin.math.abs(scale - 1f) < 0.0001f &&
+            kotlin.math.abs(offsetX) < 0.0001f &&
+            kotlin.math.abs(offsetY) < 0.0001f &&
+            kotlin.math.abs(rotationDeg) < 0.01f &&
+            !flipH && !flipV &&
+            kotlin.math.abs(opacity - 1f) < 0.0001f &&
+            backgroundMode == ClipBackgroundMode.BLACK
+}
+
+/** 片段基础调色参数（均默认 0，预览 Skia ColorFilter/ImageFilter 与 FFmpeg 导出公式一致）。 */
+data class ClipColorAdjust(
+    val brightness: Float = 0f,
+    val contrast: Float = 0f,
+    val saturation: Float = 0f,
+    val temperature: Float = 0f,
+    val sharpen: Float = 0f,
+) {
+    val isDefault: Boolean
+        get() = kotlin.math.abs(brightness) < 0.0001f &&
+            kotlin.math.abs(contrast) < 0.0001f &&
+            kotlin.math.abs(saturation) < 0.0001f &&
+            kotlin.math.abs(temperature) < 0.0001f &&
+            kotlin.math.abs(sharpen) < 0.0001f
+}
+
+private fun cleanFiniteFloat(v: Float, min: Float, max: Float, default: Float): Float {
+    if (!v.isFinite()) return default
+    val clamped = v.coerceIn(min, max)
+    return if (kotlin.math.abs(clamped) < 0.00001f) 0f else clamped
+}
+
+fun sanitizeClipTransform(t: ClipTransformSettings): ClipTransformSettings {
+    val scale = cleanFiniteFloat(t.scale, 0.1f, 4.0f, 1f)
+    val ox = cleanFiniteFloat(t.offsetX, -1.0f, 1.0f, 0f)
+    val oy = cleanFiniteFloat(t.offsetY, -1.0f, 1.0f, 0f)
+    val rot = cleanFiniteFloat(t.rotationDeg, -180f, 180f, 0f)
+    val op = cleanFiniteFloat(t.opacity, 0f, 1f, 1f)
+    return ClipTransformSettings(
+        scale = if (kotlin.math.abs(scale - 1f) < 0.0001f) 1f else scale,
+        offsetX = ox,
+        offsetY = oy,
+        rotationDeg = if (kotlin.math.abs(rot) < 0.01f) 0f else rot,
+        flipH = t.flipH,
+        flipV = t.flipV,
+        opacity = if (kotlin.math.abs(op - 1f) < 0.0001f) 1f else op,
+        backgroundMode = t.backgroundMode,
+    )
+}
+
+fun sanitizeClipColorAdjust(c: ClipColorAdjust): ClipColorAdjust = ClipColorAdjust(
+    brightness = cleanFiniteFloat(c.brightness, -1f, 1f, 0f),
+    contrast = cleanFiniteFloat(c.contrast, -1f, 1f, 0f),
+    saturation = cleanFiniteFloat(c.saturation, -1f, 1f, 0f),
+    temperature = cleanFiniteFloat(c.temperature, -1f, 1f, 0f),
+    sharpen = cleanFiniteFloat(c.sharpen, 0f, 1f, 0f),
+)
+
+/**
+ * 草稿画幅与导出规格设置（对齐剪映「草稿参数」）。
+ * 全部字段默认为自适应/标准，兼容既有草稿无需迁移版本。
+ */
+data class ClipCanvasSettings(
+    val aspectRatio: ClipAspectRatio = ClipAspectRatio.AUTO,
+    val resolution: ClipResolutionPreset = ClipResolutionPreset.AUTO,
+    val fps: ClipFpsPreset = ClipFpsPreset.AUTO,
+    val quality: ClipExportQuality = ClipExportQuality.STANDARD,
+) {
+    val isDefault: Boolean
+        get() = aspectRatio == ClipAspectRatio.AUTO &&
+            resolution == ClipResolutionPreset.AUTO &&
+            fps == ClipFpsPreset.AUTO &&
+            quality == ClipExportQuality.STANDARD
+}
+
+/** 依据源画布与草稿规格计算偶数对齐的输出宽高与帧率。 */
+data class ResolvedCanvasSpec(val width: Int, val height: Int, val fps: Double)
+
+fun resolveCanvasDimensions(
+    baseWidth: Int,
+    baseHeight: Int,
+    baseFps: Double,
+    settings: ClipCanvasSettings,
+): ResolvedCanvasSpec {
+    fun even(v: Int): Int = if (v <= 2) 2 else v - (v % 2)
+    val safeW = if (baseWidth > 0) baseWidth else 1280
+    val safeH = if (baseHeight > 0) baseHeight else 720
+    val targetRatio = if (settings.aspectRatio != ClipAspectRatio.AUTO) {
+        settings.aspectRatio.ratioW.toDouble() / settings.aspectRatio.ratioH.toDouble()
+    } else {
+        safeW.toDouble() / safeH.toDouble()
+    }
+    val (outW, outH) = when {
+        settings.resolution != ClipResolutionPreset.AUTO -> {
+            val shortEdge = settings.resolution.shortEdge
+            if (targetRatio >= 1.0) {
+                even(kotlin.math.round(shortEdge * targetRatio).toInt()) to even(shortEdge)
+            } else {
+                even(shortEdge) to even(kotlin.math.round(shortEdge / targetRatio).toInt())
+            }
+        }
+        settings.aspectRatio != ClipAspectRatio.AUTO -> {
+            val baseShort = minOf(safeW, safeH).coerceAtLeast(2)
+            if (targetRatio >= 1.0) {
+                even(kotlin.math.round(baseShort * targetRatio).toInt()) to even(baseShort)
+            } else {
+                even(baseShort) to even(kotlin.math.round(baseShort / targetRatio).toInt())
+            }
+        }
+        else -> even(safeW) to even(safeH)
+    }
+    val outFps = if (settings.fps != ClipFpsPreset.AUTO) {
+        settings.fps.fps.toDouble()
+    } else {
+        baseFps.takeIf { it in 1.0..120.0 }?.coerceIn(24.0, 60.0) ?: 30.0
+    }
+    return ResolvedCanvasSpec(outW, outH, outFps)
+}
+
+/**
+ * 草稿级工作台视图与导出偏好记忆（随 `project.json` 保存，重开草稿不丢标记、锁轨、静音与导出选项）。
+ */
+data class ClipEditorSessionState(
+    val markInMillis: Long? = null,
+    val markOutMillis: Long? = null,
+    val exportMarkedRangeOnly: Boolean = false,
+    val mainTrackMuted: Boolean = false,
+    val mainTrackLocked: Boolean = false,
+    val subtitleTrackLocked: Boolean = false,
+    val showSubtitles: Boolean = true,
+    val showDanmaku: Boolean = true,
+    val showGiftHighlights: Boolean = false,
+    val subtitleMode: String? = null,
+    val hardwareAcceleration: String? = null,
+    val burnDanmaku: Boolean = false,
+    val includeNormalDanmaku: Boolean = true,
+    val includeSuperChat: Boolean = true,
+    val burnGiftBanners: Boolean = false,
+) {
+    val isDefault: Boolean get() = this == ClipEditorSessionState()
+}
+
 data class ClipProject(
     val name: String,
     val segments: List<ClipSegment> = emptyList(),
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
+    val audioSegments: List<ClipAudioSegment> = emptyList(),
+    val canvasSettings: ClipCanvasSettings = ClipCanvasSettings(),
+    val editorState: ClipEditorSessionState = ClipEditorSessionState(),
+    val textOverlays: List<ClipTextOverlay> = emptyList(),
+    val pipOverlays: List<ClipPipOverlay> = emptyList(),
+    val markers: List<ClipMarker> = emptyList(),
 ) {
     /** 成片的名义时长 = 各段之和。 */
     val durationMillis: Long get() = segments.sumOf { it.durationMillis }
@@ -75,6 +321,8 @@ data class ClipProject(
         const val MIN_SPEED = 0.25f
         const val MAX_SPEED = 4f
         const val DEFAULT_SPEED = 1f
+
+        const val MAX_FADE_MILLIS = 10_000L
     }
 }
 
@@ -83,6 +331,22 @@ fun sanitizeVolume(volume: Float): Float =
 
 fun sanitizeSpeed(speed: Float): Float =
     if (speed.isFinite()) speed.coerceIn(ClipProject.MIN_SPEED, ClipProject.MAX_SPEED) else ClipProject.DEFAULT_SPEED
+
+/**
+ * 归一化淡入与淡出时长：夹取负值与上限，且当淡入 + 淡出超过总时长时按比例缩放，
+ * 避免片段裁短后把其中一端静默清零。
+ */
+fun sanitizeFadePair(fadeInMillis: Long, fadeOutMillis: Long, durationMillis: Long): Pair<Long, Long> {
+    val safeDur = durationMillis.coerceAtLeast(0L)
+    if (safeDur <= 0L) return 0L to 0L
+    val rawIn = fadeInMillis.coerceIn(0L, ClipProject.MAX_FADE_MILLIS)
+    val rawOut = fadeOutMillis.coerceIn(0L, ClipProject.MAX_FADE_MILLIS)
+    val sum = rawIn + rawOut
+    if (sum <= safeDur || sum <= 0L) return rawIn to rawOut
+    val scaledIn = ((rawIn.toDouble() / sum.toDouble()) * safeDur.toDouble()).toLong().coerceIn(0L, safeDur)
+    val scaledOut = (safeDur - scaledIn).coerceAtLeast(0L)
+    return scaledIn to scaledOut
+}
 
 internal fun scaledDurationMillis(sourceDurationMillis: Long, speed: Float): Long {
     if (sourceDurationMillis <= 0L) return 0L
@@ -165,6 +429,13 @@ sealed interface ClipSegment {
         val speed: Float = ClipProject.DEFAULT_SPEED,
         val reversed: Boolean = false,
         override val disabled: Boolean = false,
+        val fadeInMillis: Long = 0L,
+        val fadeOutMillis: Long = 0L,
+        val audioFadeInMillis: Long = 0L,
+        val audioFadeOutMillis: Long = 0L,
+        val transform: ClipTransformSettings = ClipTransformSettings(),
+        val colorAdjust: ClipColorAdjust = ClipColorAdjust(),
+        val transitionOut: ClipTransition? = null,
     ) : ClipSegment {
         val inMillis: Long get() = range.startMillis
         val outMillis: Long get() = range.endMillis
@@ -191,6 +462,9 @@ sealed interface ClipSegment {
         override val source: ClipSource,
         override val durationMillis: Long,
         override val disabled: Boolean = false,
+        val transform: ClipTransformSettings = ClipTransformSettings(),
+        val colorAdjust: ClipColorAdjust = ClipColorAdjust(),
+        val transitionOut: ClipTransition? = null,
     ) : ClipSegment {
         override val range: ClipRange get() = ClipRange(0L, durationMillis)
 
@@ -279,15 +553,26 @@ fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
             if (segment.outMillis <= start) {
                 null
             } else {
+                val safeSpeed = sanitizeSpeed(segment.speed)
+                val outDuration = scaledDurationMillis(segment.outMillis - start, safeSpeed)
+                val (vFadeIn, vFadeOut) = sanitizeFadePair(segment.fadeInMillis, segment.fadeOutMillis, outDuration)
+                val (aFadeIn, aFadeOut) = sanitizeFadePair(segment.audioFadeInMillis, segment.audioFadeOutMillis, outDuration)
                 ClipSegment.Video(
                     id = id,
                     source = source,
                     range = ClipRange(start, segment.outMillis),
                     volume = sanitizeVolume(segment.volume),
                     muted = segment.muted,
-                    speed = sanitizeSpeed(segment.speed),
+                    speed = safeSpeed,
                     reversed = segment.reversed,
                     disabled = segment.disabled,
+                    fadeInMillis = vFadeIn,
+                    fadeOutMillis = vFadeOut,
+                    audioFadeInMillis = aFadeIn,
+                    audioFadeOutMillis = aFadeOut,
+                    transform = sanitizeClipTransform(segment.transform),
+                    colorAdjust = sanitizeClipColorAdjust(segment.colorAdjust),
+                    transitionOut = sanitizeClipTransition(segment.transitionOut),
                 )
             }
         }
@@ -301,9 +586,32 @@ fun sanitizeClipSegment(segment: ClipSegment): ClipSegment? {
                     ClipProject.MAX_STILL_MILLIS,
                 ),
                 disabled = segment.disabled,
+                transform = sanitizeClipTransform(segment.transform),
+                colorAdjust = sanitizeClipColorAdjust(segment.colorAdjust),
+                transitionOut = sanitizeClipTransition(segment.transitionOut),
             )
         }
     }
+}
+
+fun sanitizeClipAudioSegment(segment: ClipAudioSegment): ClipAudioSegment? {
+    val source = sanitizeClipSource(segment.source) ?: return null
+    val start = segment.inMillis.coerceAtLeast(0L)
+    if (segment.outMillis <= start) return null
+    val id = segment.id.ifBlank { java.util.UUID.randomUUID().toString() }
+    val dur = segment.outMillis - start
+    val (fadeIn, fadeOut) = sanitizeFadePair(segment.fadeInMillis, segment.fadeOutMillis, dur)
+    return ClipAudioSegment(
+        id = id,
+        source = source,
+        range = ClipRange(start, segment.outMillis),
+        startAtMillis = segment.startAtMillis.coerceAtLeast(0L),
+        volume = sanitizeVolume(segment.volume),
+        muted = segment.muted,
+        fadeInMillis = fadeIn,
+        fadeOutMillis = fadeOut,
+        disabled = segment.disabled,
+    )
 }
 
 private fun sanitizeClipSource(source: ClipSource): ClipSource? {
@@ -333,8 +641,93 @@ private const val KEY_MUTED = "muted"
 private const val KEY_SPEED = "speed"
 private const val KEY_REVERSED = "reversed"
 private const val KEY_DISABLED = "disabled"
+private const val KEY_FADE_IN = "fadeInMillis"
+private const val KEY_FADE_OUT = "fadeOutMillis"
+private const val KEY_AUDIO_FADE_IN = "audioFadeInMillis"
+private const val KEY_AUDIO_FADE_OUT = "audioFadeOutMillis"
+private const val KEY_AUDIO_SEGMENTS = "audioSegments"
+private const val KEY_TEXT_OVERLAYS = "textOverlays"
+private const val KEY_PIP_OVERLAYS = "pipOverlays"
+private const val KEY_MARKERS = "markers"
+private const val KEY_START_AT = "startAtMillis"
+private const val KEY_CANVAS_SETTINGS = "canvasSettings"
+private const val KEY_EDITOR_STATE = "editorState"
+private const val KEY_TRANSFORM = "transform"
+private const val KEY_COLOR_ADJUST = "colorAdjust"
+private const val KEY_TRANSITION_OUT = "transitionOut"
 private const val TYPE_VIDEO = "video"
 private const val TYPE_STILL = "still"
+
+private fun encodeTransition(raw: ClipTransition?): JSONObject? {
+    val clean = sanitizeClipTransition(raw) ?: return null
+    return JSONObject()
+        .put("type", clean.type.id)
+        .put("durationMillis", clean.durationMillis)
+}
+
+private fun decodeTransition(obj: JSONObject?): ClipTransition? {
+    if (obj == null) return null
+    val type = ClipTransitionType.fromId(obj.optString("type", null))
+    if (type == ClipTransitionType.NONE) return null
+    val dur = obj.optLong("durationMillis", DEFAULT_TRANSITION_MILLIS)
+    return sanitizeClipTransition(ClipTransition(type, dur))
+}
+
+private fun encodeTransform(raw: ClipTransformSettings): JSONObject? {
+    val t = sanitizeClipTransform(raw)
+    if (t.isDefault) return null
+    val obj = JSONObject()
+    if (kotlin.math.abs(t.scale - 1f) >= 0.0001f) obj.put("scale", t.scale.toDouble())
+    if (kotlin.math.abs(t.offsetX) >= 0.0001f) obj.put("offsetX", t.offsetX.toDouble())
+    if (kotlin.math.abs(t.offsetY) >= 0.0001f) obj.put("offsetY", t.offsetY.toDouble())
+    if (kotlin.math.abs(t.rotationDeg) >= 0.01f) obj.put("rotationDeg", t.rotationDeg.toDouble())
+    if (t.flipH) obj.put("flipH", true)
+    if (t.flipV) obj.put("flipV", true)
+    if (kotlin.math.abs(t.opacity - 1f) >= 0.0001f) obj.put("opacity", t.opacity.toDouble())
+    if (t.backgroundMode != ClipBackgroundMode.BLACK) obj.put("backgroundMode", t.backgroundMode.id)
+    return obj
+}
+
+private fun decodeTransform(obj: JSONObject?): ClipTransformSettings {
+    if (obj == null) return ClipTransformSettings()
+    return sanitizeClipTransform(
+        ClipTransformSettings(
+            scale = if (obj.has("scale")) obj.optDouble("scale", 1.0).toFloat() else 1f,
+            offsetX = if (obj.has("offsetX")) obj.optDouble("offsetX", 0.0).toFloat() else 0f,
+            offsetY = if (obj.has("offsetY")) obj.optDouble("offsetY", 0.0).toFloat() else 0f,
+            rotationDeg = if (obj.has("rotationDeg")) obj.optDouble("rotationDeg", 0.0).toFloat() else 0f,
+            flipH = obj.optBoolean("flipH", false),
+            flipV = obj.optBoolean("flipV", false),
+            opacity = if (obj.has("opacity")) obj.optDouble("opacity", 1.0).toFloat() else 1f,
+            backgroundMode = ClipBackgroundMode.fromId(obj.optString("backgroundMode", null)),
+        ),
+    )
+}
+
+private fun encodeColorAdjust(raw: ClipColorAdjust): JSONObject? {
+    val c = sanitizeClipColorAdjust(raw)
+    if (c.isDefault) return null
+    val obj = JSONObject()
+    if (kotlin.math.abs(c.brightness) >= 0.0001f) obj.put("brightness", c.brightness.toDouble())
+    if (kotlin.math.abs(c.contrast) >= 0.0001f) obj.put("contrast", c.contrast.toDouble())
+    if (kotlin.math.abs(c.saturation) >= 0.0001f) obj.put("saturation", c.saturation.toDouble())
+    if (kotlin.math.abs(c.temperature) >= 0.0001f) obj.put("temperature", c.temperature.toDouble())
+    if (kotlin.math.abs(c.sharpen) >= 0.0001f) obj.put("sharpen", c.sharpen.toDouble())
+    return obj
+}
+
+private fun decodeColorAdjust(obj: JSONObject?): ClipColorAdjust {
+    if (obj == null) return ClipColorAdjust()
+    return sanitizeClipColorAdjust(
+        ClipColorAdjust(
+            brightness = if (obj.has("brightness")) obj.optDouble("brightness", 0.0).toFloat() else 0f,
+            contrast = if (obj.has("contrast")) obj.optDouble("contrast", 0.0).toFloat() else 0f,
+            saturation = if (obj.has("saturation")) obj.optDouble("saturation", 0.0).toFloat() else 0f,
+            temperature = if (obj.has("temperature")) obj.optDouble("temperature", 0.0).toFloat() else 0f,
+            sharpen = if (obj.has("sharpen")) obj.optDouble("sharpen", 0.0).toFloat() else 0f,
+        ),
+    )
+}
 
 fun encodeClipProject(project: ClipProject): String {
     val segments = JSONArray()
@@ -366,6 +759,15 @@ fun encodeClipProject(project: ClipProject): String {
                 if (s.disabled) {
                     obj.put(KEY_DISABLED, true)
                 }
+                val (vFadeIn, vFadeOut) = sanitizeFadePair(s.fadeInMillis, s.fadeOutMillis, s.durationMillis)
+                if (vFadeIn > 0L) obj.put(KEY_FADE_IN, vFadeIn)
+                if (vFadeOut > 0L) obj.put(KEY_FADE_OUT, vFadeOut)
+                val (aFadeIn, aFadeOut) = sanitizeFadePair(s.audioFadeInMillis, s.audioFadeOutMillis, s.durationMillis)
+                if (aFadeIn > 0L) obj.put(KEY_AUDIO_FADE_IN, aFadeIn)
+                if (aFadeOut > 0L) obj.put(KEY_AUDIO_FADE_OUT, aFadeOut)
+                encodeTransform(s.transform)?.let { obj.put(KEY_TRANSFORM, it) }
+                encodeColorAdjust(s.colorAdjust)?.let { obj.put(KEY_COLOR_ADJUST, it) }
+                encodeTransition(s.transitionOut)?.let { obj.put(KEY_TRANSITION_OUT, it) }
             }
             is ClipSegment.Still -> {
                 obj
@@ -374,6 +776,9 @@ fun encodeClipProject(project: ClipProject): String {
                 if (s.disabled) {
                     obj.put(KEY_DISABLED, true)
                 }
+                encodeTransform(s.transform)?.let { obj.put(KEY_TRANSFORM, it) }
+                encodeColorAdjust(s.colorAdjust)?.let { obj.put(KEY_COLOR_ADJUST, it) }
+                encodeTransition(s.transitionOut)?.let { obj.put(KEY_TRANSITION_OUT, it) }
             }
         }
         segments.put(obj)
@@ -387,6 +792,112 @@ fun encodeClipProject(project: ClipProject): String {
     }
     if (project.updatedAtMillis > 0L) {
         json.put(KEY_UPDATED_AT, project.updatedAtMillis)
+    }
+    if (project.audioSegments.isNotEmpty()) {
+        val audioArray = JSONArray()
+        for (a in project.audioSegments) {
+            val clean = sanitizeClipAudioSegment(a) ?: continue
+            val obj = JSONObject()
+                .put(KEY_ID, clean.id)
+                .put(KEY_SOURCE, encodeSource(clean.source))
+                .put(KEY_IN, clean.inMillis)
+                .put(KEY_OUT, clean.outMillis)
+            if (clean.startAtMillis > 0L) obj.put(KEY_START_AT, clean.startAtMillis)
+            if (kotlin.math.abs(clean.volume - ClipProject.DEFAULT_VOLUME) > 0.0001f) {
+                obj.put(KEY_VOLUME, clean.volume.toDouble())
+            }
+            if (clean.muted) obj.put(KEY_MUTED, true)
+            if (clean.fadeInMillis > 0L) obj.put(KEY_FADE_IN, clean.fadeInMillis)
+            if (clean.fadeOutMillis > 0L) obj.put(KEY_FADE_OUT, clean.fadeOutMillis)
+            if (clean.disabled) obj.put(KEY_DISABLED, true)
+            audioArray.put(obj)
+        }
+        if (audioArray.length() > 0) {
+            json.put(KEY_AUDIO_SEGMENTS, audioArray)
+        }
+    }
+    if (!project.canvasSettings.isDefault) {
+        val cs = project.canvasSettings
+        json.put(
+            KEY_CANVAS_SETTINGS,
+            JSONObject()
+                .put("aspectRatio", cs.aspectRatio.id)
+                .put("resolution", cs.resolution.id)
+                .put("fps", cs.fps.id)
+                .put("quality", cs.quality.id),
+        )
+    }
+    if (!project.editorState.isDefault) {
+        val st = project.editorState
+        val stObj = JSONObject()
+            .put("exportMarkedRangeOnly", st.exportMarkedRangeOnly)
+            .put("mainTrackMuted", st.mainTrackMuted)
+            .put("mainTrackLocked", st.mainTrackLocked)
+            .put("subtitleTrackLocked", st.subtitleTrackLocked)
+            .put("showSubtitles", st.showSubtitles)
+            .put("showDanmaku", st.showDanmaku)
+            .put("showGiftHighlights", st.showGiftHighlights)
+            .put("burnDanmaku", st.burnDanmaku)
+            .put("includeNormalDanmaku", st.includeNormalDanmaku)
+            .put("includeSuperChat", st.includeSuperChat)
+            .put("burnGiftBanners", st.burnGiftBanners)
+        st.markInMillis?.let { stObj.put("markInMillis", it.coerceAtLeast(0L)) }
+        st.markOutMillis?.let { stObj.put("markOutMillis", it.coerceAtLeast(0L)) }
+        st.subtitleMode?.takeIf { it.isNotBlank() }?.let { stObj.put("subtitleMode", it) }
+        st.hardwareAcceleration?.takeIf { it.isNotBlank() }?.let { stObj.put("hardwareAcceleration", it) }
+        json.put(KEY_EDITOR_STATE, stObj)
+    }
+    if (project.textOverlays.isNotEmpty()) {
+        val arr = JSONArray()
+        for (raw in project.textOverlays) {
+            val t = sanitizeClipTextOverlay(raw) ?: continue
+            arr.put(
+                JSONObject()
+                    .put(KEY_ID, t.id)
+                    .put("text", t.text)
+                    .put(KEY_START_AT, t.startAtMillis)
+                    .put(KEY_DURATION, t.durationMillis)
+                    .put("posX", t.posX.toDouble())
+                    .put("posY", t.posY.toDouble())
+                    .put("fontSize", t.fontSize)
+                    .put("colorHex", t.colorHex)
+                    .put("bgAlpha", t.bgAlpha.toDouble())
+                    .apply { if (t.disabled) put(KEY_DISABLED, true) },
+            )
+        }
+        if (arr.length() > 0) json.put(KEY_TEXT_OVERLAYS, arr)
+    }
+    if (project.pipOverlays.isNotEmpty()) {
+        val arr = JSONArray()
+        for (raw in project.pipOverlays) {
+            val p = sanitizeClipPipOverlay(raw) ?: continue
+            arr.put(
+                JSONObject()
+                    .put(KEY_ID, p.id)
+                    .put(KEY_SOURCE, encodeSource(p.source))
+                    .put(KEY_START_AT, p.startAtMillis)
+                    .put(KEY_DURATION, p.durationMillis)
+                    .put("posX", p.posX.toDouble())
+                    .put("posY", p.posY.toDouble())
+                    .put("scale", p.scale.toDouble())
+                    .put("opacity", p.opacity.toDouble())
+                    .apply { if (p.disabled) put(KEY_DISABLED, true) },
+            )
+        }
+        if (arr.length() > 0) json.put(KEY_PIP_OVERLAYS, arr)
+    }
+    if (project.markers.isNotEmpty()) {
+        val arr = JSONArray()
+        for (raw in project.markers) {
+            val m = sanitizeClipMarker(raw)
+            arr.put(
+                JSONObject()
+                    .put(KEY_ID, m.id)
+                    .put("atMillis", m.atMillis)
+                    .apply { if (m.label.isNotEmpty()) put("label", m.label) },
+            )
+        }
+        if (arr.length() > 0) json.put(KEY_MARKERS, arr)
     }
     return json.toString()
 }
@@ -414,6 +925,99 @@ fun decodeClipProject(text: String?): ClipProject? {
         }
     }
 
+    val audioSegments = ArrayList<ClipAudioSegment>()
+    json.optJSONArray(KEY_AUDIO_SEGMENTS)?.let { array ->
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            decodeAudioSegment(obj)?.let { audioSegments += it }
+        }
+    }
+
+    val canvasSettings = json.optJSONObject(KEY_CANVAS_SETTINGS)?.let { cs ->
+        ClipCanvasSettings(
+            aspectRatio = ClipAspectRatio.fromId(cs.optString("aspectRatio", null)),
+            resolution = ClipResolutionPreset.fromId(cs.optString("resolution", null)),
+            fps = ClipFpsPreset.fromId(cs.optString("fps", null)),
+            quality = ClipExportQuality.fromId(cs.optString("quality", null)),
+        )
+    } ?: ClipCanvasSettings()
+
+    val editorState = json.optJSONObject(KEY_EDITOR_STATE)?.let { st ->
+        val rawIn = if (st.has("markInMillis")) st.optLong("markInMillis", -1L).takeIf { it >= 0L } else null
+        val rawOut = if (st.has("markOutMillis")) st.optLong("markOutMillis", -1L).takeIf { it >= 0L } else null
+        ClipEditorSessionState(
+            markInMillis = rawIn,
+            markOutMillis = rawOut,
+            exportMarkedRangeOnly = st.optBoolean("exportMarkedRangeOnly", false),
+            mainTrackMuted = st.optBoolean("mainTrackMuted", false),
+            mainTrackLocked = st.optBoolean("mainTrackLocked", false),
+            subtitleTrackLocked = st.optBoolean("subtitleTrackLocked", false),
+            showSubtitles = st.optBoolean("showSubtitles", true),
+            showDanmaku = st.optBoolean("showDanmaku", true),
+            showGiftHighlights = st.optBoolean("showGiftHighlights", false),
+            subtitleMode = st.optString("subtitleMode", "").takeIf { it.isNotBlank() },
+            hardwareAcceleration = st.optString("hardwareAcceleration", "").takeIf { it.isNotBlank() },
+            burnDanmaku = st.optBoolean("burnDanmaku", false),
+            includeNormalDanmaku = st.optBoolean("includeNormalDanmaku", true),
+            includeSuperChat = st.optBoolean("includeSuperChat", true),
+            burnGiftBanners = st.optBoolean("burnGiftBanners", false),
+        )
+    } ?: ClipEditorSessionState()
+
+    val textOverlays = ArrayList<ClipTextOverlay>()
+    json.optJSONArray(KEY_TEXT_OVERLAYS)?.let { array ->
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val raw = ClipTextOverlay(
+                id = obj.optString(KEY_ID, ""),
+                text = obj.optString("text", ""),
+                startAtMillis = obj.optLong(KEY_START_AT, 0L),
+                durationMillis = obj.optLong(KEY_DURATION, DEFAULT_TEXT_OVERLAY_MILLIS),
+                posX = obj.optDouble("posX", 0.5).toFloat(),
+                posY = obj.optDouble("posY", 0.16).toFloat(),
+                fontSize = obj.optInt("fontSize", 42),
+                colorHex = obj.optString("colorHex", "#FFFFFF"),
+                bgAlpha = obj.optDouble("bgAlpha", 0.35).toFloat(),
+                disabled = obj.optBoolean(KEY_DISABLED, false),
+            )
+            sanitizeClipTextOverlay(raw)?.let { textOverlays += it }
+        }
+    }
+
+    val pipOverlays = ArrayList<ClipPipOverlay>()
+    json.optJSONArray(KEY_PIP_OVERLAYS)?.let { array ->
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val src = decodeSource(obj.optJSONObject(KEY_SOURCE)) ?: continue
+            val raw = ClipPipOverlay(
+                id = obj.optString(KEY_ID, ""),
+                source = src,
+                startAtMillis = obj.optLong(KEY_START_AT, 0L),
+                durationMillis = obj.optLong(KEY_DURATION, DEFAULT_PIP_OVERLAY_MILLIS),
+                posX = obj.optDouble("posX", 0.82).toFloat(),
+                posY = obj.optDouble("posY", 0.2).toFloat(),
+                scale = obj.optDouble("scale", 0.28).toFloat(),
+                opacity = obj.optDouble("opacity", 1.0).toFloat(),
+                disabled = obj.optBoolean(KEY_DISABLED, false),
+            )
+            sanitizeClipPipOverlay(raw)?.let { pipOverlays += it }
+        }
+    }
+
+    val markers = ArrayList<ClipMarker>()
+    json.optJSONArray(KEY_MARKERS)?.let { array ->
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            markers += sanitizeClipMarker(
+                ClipMarker(
+                    id = obj.optString(KEY_ID, ""),
+                    atMillis = obj.optLong("atMillis", 0L),
+                    label = obj.optString("label", ""),
+                ),
+            )
+        }
+    }
+
     val createdAt = json.optLong(KEY_CREATED_AT, 0L)
     val updatedAt = json.optLong(KEY_UPDATED_AT, createdAt)
 
@@ -422,6 +1026,12 @@ fun decodeClipProject(text: String?): ClipProject? {
         segments = segments,
         createdAtMillis = createdAt,
         updatedAtMillis = updatedAt,
+        audioSegments = audioSegments,
+        canvasSettings = canvasSettings,
+        editorState = editorState,
+        textOverlays = textOverlays,
+        pipOverlays = pipOverlays,
+        markers = markers.sortedBy { it.atMillis },
     )
 }
 
@@ -439,18 +1049,45 @@ private fun decodeSegment(obj: JSONObject): ClipSegment? {
             speed = if (obj.has(KEY_SPEED)) obj.optDouble(KEY_SPEED, ClipProject.DEFAULT_SPEED.toDouble()).toFloat() else ClipProject.DEFAULT_SPEED,
             reversed = obj.optBoolean(KEY_REVERSED, false),
             disabled = obj.optBoolean(KEY_DISABLED, false),
+            fadeInMillis = obj.optLong(KEY_FADE_IN, 0L),
+            fadeOutMillis = obj.optLong(KEY_FADE_OUT, 0L),
+            audioFadeInMillis = obj.optLong(KEY_AUDIO_FADE_IN, 0L),
+            audioFadeOutMillis = obj.optLong(KEY_AUDIO_FADE_OUT, 0L),
+            transform = decodeTransform(obj.optJSONObject(KEY_TRANSFORM)),
+            colorAdjust = decodeColorAdjust(obj.optJSONObject(KEY_COLOR_ADJUST)),
+            transitionOut = decodeTransition(obj.optJSONObject(KEY_TRANSITION_OUT)),
         )
         TYPE_STILL -> ClipSegment.Still(
             id = id,
             source = source,
             durationMillis = obj.optLong(KEY_DURATION, -1L),
             disabled = obj.optBoolean(KEY_DISABLED, false),
+            transform = decodeTransform(obj.optJSONObject(KEY_TRANSFORM)),
+            colorAdjust = decodeColorAdjust(obj.optJSONObject(KEY_COLOR_ADJUST)),
+            transitionOut = decodeTransition(obj.optJSONObject(KEY_TRANSITION_OUT)),
         )
         // 认不出的种类直接丢掉这一段。当成视频或图片都是猜，而猜出来的东西
         // 会以「用户自己加的那张图不见了」的形式呈现
         else -> return null
     }
     return sanitizeClipSegment(segment)
+}
+
+private fun decodeAudioSegment(obj: JSONObject): ClipAudioSegment? {
+    val source = decodeSource(obj.optJSONObject(KEY_SOURCE)) ?: return null
+    val id = obj.optString(KEY_ID, "").ifBlank { java.util.UUID.randomUUID().toString() }
+    val raw = ClipAudioSegment(
+        id = id,
+        source = source,
+        range = ClipRange(obj.optLong(KEY_IN, -1L), obj.optLong(KEY_OUT, -1L)),
+        startAtMillis = obj.optLong(KEY_START_AT, 0L),
+        volume = if (obj.has(KEY_VOLUME)) obj.optDouble(KEY_VOLUME, ClipProject.DEFAULT_VOLUME.toDouble()).toFloat() else ClipProject.DEFAULT_VOLUME,
+        muted = obj.optBoolean(KEY_MUTED, false),
+        fadeInMillis = obj.optLong(KEY_FADE_IN, 0L),
+        fadeOutMillis = obj.optLong(KEY_FADE_OUT, 0L),
+        disabled = obj.optBoolean(KEY_DISABLED, false),
+    )
+    return sanitizeClipAudioSegment(raw)
 }
 
 private fun decodeSource(obj: JSONObject?): ClipSource? {

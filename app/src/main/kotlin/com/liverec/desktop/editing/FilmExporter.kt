@@ -99,16 +99,21 @@ internal fun evenFloor(value: Int): Int {
  * 优先取**面积最大的视频切片**（防止混入高分辨率静态图把整片视频无谓放大），
  * 纯图片工程则取最大静态图分辨率，再兜底 720p。
  */
-internal fun canvasOf(shapes: List<SliceShape>): Canvas {
+internal fun canvasOf(shapes: List<SliceShape>, settings: ClipCanvasSettings = ClipCanvasSettings()): Canvas {
     val realVideos = shapes.filter { !it.isStill && it.hasVideo && it.width > 0 && it.height > 0 }
     val candidates = if (realVideos.isNotEmpty()) {
         realVideos
     } else {
         shapes.filter { it.hasVideo && it.width > 0 && it.height > 0 }
     }
-    val base = candidates.maxByOrNull { it.width.toLong() * it.height } ?: return Canvas(1280, 720, 30.0)
-    val fps = base.fps.takeIf { it in 1.0..120.0 }?.coerceIn(24.0, 60.0) ?: 30.0
-    return Canvas(evenFloor(base.width), evenFloor(base.height), fps)
+    val base = candidates.maxByOrNull { it.width.toLong() * it.height }
+    val resolved = resolveCanvasDimensions(
+        baseWidth = base?.width ?: 1280,
+        baseHeight = base?.height ?: 720,
+        baseFps = base?.fps ?: 30.0,
+        settings = settings,
+    )
+    return Canvas(resolved.width, resolved.height, resolved.fps)
 }
 
 internal fun needsSilentAudio(slice: ExportSlice, shape: SliceShape?): Boolean {
@@ -180,10 +185,23 @@ internal fun buildFilterGraph(
             "setpts=PTS-STARTPTS"
         }
         val videoReverse = if (!slice.isStill && slice.reversed) "reverse," else ""
-        filters += "[$i:v]$videoReverse$videoPts," +
-            "scale=$w:$h:force_original_aspect_ratio=decrease," +
-            "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
-            "format=yuv420p,trim=duration=$durArg,setpts=PTS-STARTPTS[v$i]"
+        val (vFadeIn, vFadeOut) = if (slice.isStill) 0L to 0L else sanitizeFadePair(slice.fadeInMillis, slice.fadeOutMillis, slice.durationMillis)
+        val videoFades = buildString {
+            if (vFadeIn > 0L) append(",fade=t=in:st=0:d=${secondsOf(vFadeIn)}")
+            if (vFadeOut > 0L) append(",fade=t=out:st=${secondsOf((slice.durationMillis - vFadeOut).coerceAtLeast(0L))}:d=${secondsOf(vFadeOut)}")
+        }
+        buildVideoSliceFilters(
+            index = i,
+            slice = slice,
+            w = w,
+            h = h,
+            fpsArg = fpsArg,
+            durArg = durArg,
+            videoReverse = videoReverse,
+            videoPts = videoPts,
+            videoFades = videoFades,
+            outFilters = filters,
+        )
 
         if (silentAudioIndex.containsKey(i)) {
             val audioInput = silentAudioIndex.getValue(i)
@@ -192,7 +210,8 @@ internal fun buildFilterGraph(
                 "asetpts=PTS-STARTPTS,apad,atrim=duration=$durArg,asetpts=PTS-STARTPTS[a$i]"
         } else {
             val vol = sanitizeVolume(slice.volume)
-            val audioChain = ArrayList<String>(9)
+            val (aFadeIn, aFadeOut) = sanitizeFadePair(slice.audioFadeInMillis, slice.audioFadeOutMillis, slice.durationMillis)
+            val audioChain = ArrayList<String>(11)
             audioChain += "asetpts=PTS-STARTPTS"
             audioChain += "aresample=48000:async=1:first_pts=0"
             audioChain += "aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -206,13 +225,361 @@ internal fun buildFilterGraph(
             audioChain += "apad"
             audioChain += "atrim=duration=$durArg"
             audioChain += "asetpts=PTS-STARTPTS"
+            if (aFadeIn > 0L) {
+                audioChain += "afade=t=in:st=0:d=${secondsOf(aFadeIn)}"
+            }
+            if (aFadeOut > 0L) {
+                audioChain += "afade=t=out:st=${secondsOf((slice.durationMillis - aFadeOut).coerceAtLeast(0L))}:d=${secondsOf(aFadeOut)}"
+            }
             filters += "[$i:a]${audioChain.joinToString(",")}[a$i]"
         }
 
         concatInputs.append("[v$i][a$i]")
     }
-    filters += "${concatInputs}concat=n=${plan.slices.size}:v=1:a=1[vout][aout]"
+    val activeAudioSlices = plan.audioSlices.filter { !it.disabled && !it.muted && sanitizeVolume(it.volume) > 0.001f && it.durationMillis > 0L }
+    val mainVideoOut = "[vout]"
+    val mainAudioOut = if (activeAudioSlices.isEmpty()) "[aout]" else "[amain]"
+    val hasAnyRawTransition = plan.slices.size > 1 && plan.slices.dropLast(1).any { sanitizeClipTransition(it.transitionOut) != null }
+    if (!hasAnyRawTransition) {
+        filters += "${concatInputs}concat=n=${plan.slices.size}:v=1:a=1$mainVideoOut$mainAudioOut"
+    } else {
+        appendTransitionAwareJoin(
+            plan = plan,
+            fpsArg = fpsArg,
+            mainVideoOut = mainVideoOut,
+            mainAudioOut = mainAudioOut,
+            outFilters = filters,
+        )
+    }
+    if (activeAudioSlices.isNotEmpty()) {
+        val audioBaseIndex = plan.slices.size + silentAudioIndex.size
+        val filmDurArg = secondsOf(plan.filmMillis.coerceAtLeast(1L))
+        val mixLabels = StringBuilder("[amain]")
+        for ((j, audio) in activeAudioSlices.withIndex()) {
+            val inputIdx = audioBaseIndex + j
+            val durMs = audio.durationMillis
+            val durArg = secondsOf(durMs)
+            val vol = sanitizeVolume(audio.volume)
+            val (aFadeIn, aFadeOut) = sanitizeFadePair(audio.fadeInMillis, audio.fadeOutMillis, durMs)
+            val chain = ArrayList<String>(10)
+            chain += "asetpts=PTS-STARTPTS"
+            chain += "aresample=48000:async=1:first_pts=0"
+            chain += "aformat=sample_fmts=fltp:channel_layouts=stereo"
+            if (kotlin.math.abs(vol - 1f) > 0.001f) {
+                chain += "volume=${formatDecimalArg(vol.toDouble())}"
+            }
+            chain += "atrim=duration=$durArg"
+            chain += "asetpts=PTS-STARTPTS"
+            // 淡入淡出必须在 adelay 之前，否则 st=0 会落在前导静音里。
+            if (aFadeIn > 0L) chain += "afade=t=in:st=0:d=${secondsOf(aFadeIn)}"
+            if (aFadeOut > 0L) chain += "afade=t=out:st=${secondsOf((durMs - aFadeOut).coerceAtLeast(0L))}:d=${secondsOf(aFadeOut)}"
+            if (audio.atMillis > 0L) chain += "adelay=${audio.atMillis}|${audio.atMillis}"
+            chain += "apad"
+            chain += "atrim=duration=$filmDurArg"
+            chain += "asetpts=PTS-STARTPTS"
+            filters += "[$inputIdx:a]${chain.joinToString(",")}[bgm$j]"
+            mixLabels.append("[bgm$j]")
+        }
+        filters += "${mixLabels}amix=inputs=${1 + activeAudioSlices.size}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=disabled[aout]"
+    }
     return filters.joinToString(";")
+}
+
+private data class SliceGroup(
+    val indices: List<Int>,
+    val durationMillis: Long,
+    val rawTransitionOut: ClipTransition?,
+)
+
+private fun appendTransitionAwareJoin(
+    plan: ExportPlan.Ready,
+    fpsArg: String,
+    mainVideoOut: String,
+    mainAudioOut: String,
+    outFilters: MutableList<String>,
+) {
+    val groups = ArrayList<SliceGroup>()
+    var curIndices = ArrayList<Int>()
+    var curDur = 0L
+    for ((i, slice) in plan.slices.withIndex()) {
+        curIndices += i
+        curDur += slice.durationMillis
+        val tr = if (i < plan.slices.lastIndex) sanitizeClipTransition(slice.transitionOut) else null
+        if (tr != null || i == plan.slices.lastIndex) {
+            groups += SliceGroup(curIndices, curDur, tr)
+            curIndices = ArrayList()
+            curDur = 0L
+        }
+    }
+
+    // 按前后组时长夹紧并取偶数毫秒（2 * half），确保 tpad + xfade 总时长零漂移。
+    val effectiveSeams = Array(maxOf(0, groups.size - 1)) { k ->
+        val raw = groups[k].rawTransitionOut ?: return@Array null
+        val maxMs = maxTransitionMillisBetween(groups[k].durationMillis, groups[k + 1].durationMillis)
+        if (maxMs < MIN_TRANSITION_MILLIS) return@Array null
+        val clamped = raw.durationMillis.coerceIn(MIN_TRANSITION_MILLIS, maxMs)
+        val half = (clamped / 2L).coerceAtLeast(1L)
+        ClipTransition(raw.type, half * 2L)
+    }
+
+    val audioLabels = ArrayList<String>(groups.size)
+    for ((g, group) in groups.withIndex()) {
+        val leftTr = if (g > 0) effectiveSeams[g - 1] else null
+        val rightTr = if (g < effectiveSeams.size) effectiveSeams[g] else null
+        val leftHalf = leftTr?.let { it.durationMillis / 2L } ?: 0L
+        val rightHalf = rightTr?.let { it.durationMillis / 2L } ?: 0L
+
+        val vSteps = ArrayList<String>(7)
+        vSteps += "fps=$fpsArg"
+        vSteps += "format=yuv420p"
+        if (leftTr?.type == ClipTransitionType.FADE_BLACK || leftTr?.type == ClipTransitionType.FADE_WHITE) {
+            val color = if (leftTr.type == ClipTransitionType.FADE_WHITE) "white" else "black"
+            vSteps += "fade=t=in:st=0:d=${secondsOf(leftHalf)}:c=$color"
+        }
+        if (rightTr?.type == ClipTransitionType.FADE_BLACK || rightTr?.type == ClipTransitionType.FADE_WHITE) {
+            val color = if (rightTr.type == ClipTransitionType.FADE_WHITE) "white" else "black"
+            vSteps += "fade=t=out:st=${secondsOf((group.durationMillis - rightHalf).coerceAtLeast(0L))}:d=${secondsOf(rightHalf)}:c=$color"
+        }
+        val startPad = if (leftTr?.type?.xfadeName != null) leftHalf else 0L
+        val stopPad = if (rightTr?.type?.xfadeName != null) rightHalf else 0L
+        if (startPad > 0L || stopPad > 0L) {
+            val padArgs = ArrayList<String>(4)
+            if (startPad > 0L) {
+                padArgs += "start_mode=clone"
+                padArgs += "start_duration=${secondsOf(startPad)}"
+            }
+            if (stopPad > 0L) {
+                padArgs += "stop_mode=clone"
+                padArgs += "stop_duration=${secondsOf(stopPad)}"
+            }
+            vSteps += "tpad=${padArgs.joinToString(":")}"
+        }
+        // fps 之后必须把时间基统一回 AVTB，与 concat 输出严格对齐。
+        vSteps += "settb=AVTB"
+        if (group.indices.size == 1) {
+            outFilters += "[v${group.indices[0]}]${vSteps.joinToString(",")}[vg$g]"
+        } else {
+            val ins = group.indices.joinToString("") { "[v$it]" }
+            outFilters += "${ins}concat=n=${group.indices.size}:v=1:a=0,${vSteps.joinToString(",")}[vg$g]"
+        }
+
+        val aSteps = ArrayList<String>(2)
+        if (leftHalf > 0L) {
+            aSteps += "afade=t=in:st=0:d=${secondsOf(leftHalf)}"
+        }
+        if (rightHalf > 0L) {
+            aSteps += "afade=t=out:st=${secondsOf((group.durationMillis - rightHalf).coerceAtLeast(0L))}:d=${secondsOf(rightHalf)}"
+        }
+        val aLabel = "[ag$g]"
+        if (group.indices.size == 1) {
+            val srcA = "[a${group.indices[0]}]"
+            outFilters += if (aSteps.isEmpty()) "${srcA}anull$aLabel" else "${srcA}${aSteps.joinToString(",")}$aLabel"
+        } else {
+            val ins = group.indices.joinToString("") { "[a$it]" }
+            val tail = if (aSteps.isEmpty()) "" else ",${aSteps.joinToString(",")}"
+            outFilters += "${ins}concat=n=${group.indices.size}:v=0:a=1$tail$aLabel"
+        }
+        audioLabels += aLabel
+    }
+
+    if (groups.size == 1) {
+        outFilters += "[vg0]null$mainVideoOut"
+        outFilters += "${audioLabels[0]}anull$mainAudioOut"
+        return
+    }
+
+    var curVideoLabel = "[vg0]"
+    var accMs = groups[0].durationMillis
+    for (k in 0 until groups.size - 1) {
+        val seamTr = effectiveSeams[k]
+        val nextVideoLabel = "[vg${k + 1}]"
+        val outLabel = if (k == groups.size - 2) mainVideoOut else "[vx$k]"
+        val xfadeName = seamTr?.type?.xfadeName
+        if (seamTr != null && xfadeName != null) {
+            val half = seamTr.durationMillis / 2L
+            val offsetMs = (accMs - half).coerceAtLeast(0L)
+            outFilters += "$curVideoLabel${nextVideoLabel}xfade=transition=$xfadeName:duration=${secondsOf(seamTr.durationMillis)}:offset=${secondsOf(offsetMs)},settb=AVTB$outLabel"
+        } else {
+            // concat 会将时间基重置为 AVTB（1/1000000），统一补 settb=AVTB 与 [vg*] 保持一致，避免后续 xfade 报 -22。
+            outFilters += "$curVideoLabel${nextVideoLabel}concat=n=2:v=1:a=0,settb=AVTB$outLabel"
+        }
+        curVideoLabel = outLabel
+        accMs += groups[k + 1].durationMillis
+    }
+    outFilters += "${audioLabels.joinToString("")}concat=n=${audioLabels.size}:v=0:a=1$mainAudioOut"
+}
+
+internal fun buildColorAdjustFilterSteps(raw: ClipColorAdjust): List<String> {
+    val c = sanitizeClipColorAdjust(raw)
+    if (c.isDefault) return emptyList()
+    val steps = ArrayList<String>(4)
+    val hasContrastOrBrightness = kotlin.math.abs(c.brightness) >= 0.001f || kotlin.math.abs(c.contrast) >= 0.001f
+    val hasSaturation = kotlin.math.abs(c.saturation) >= 0.001f
+    val hasTemperature = kotlin.math.abs(c.temperature) >= 0.001f
+    val hasMatrix = hasContrastOrBrightness || hasSaturation || hasTemperature
+    // 与预览侧 Skia [0,1] RGB 颜色矩阵严格等价：先切 rgb24，仅做一次 YUV↔RGB 往返。
+    if (hasMatrix) {
+        steps += "format=rgb24"
+    }
+    if (hasContrastOrBrightness) {
+        val k = (1.0 + c.contrast.toDouble()).coerceIn(0.0, 2.0)
+        val off255 = (0.5 * (1.0 - k) + c.brightness.toDouble()) * 255.0
+        val sign = if (off255 >= 0.0) "+" else ""
+        val expr = "clip(val*${formatDecimalArg(k)}$sign${formatDecimalArg(off255)},0,255)"
+        steps += "lutrgb=r='$expr':g='$expr':b='$expr'"
+    }
+    if (hasSaturation || hasTemperature) {
+        val s = (1.0 + c.saturation.toDouble()).coerceIn(0.0, 2.0)
+        val sr = (1.0 - s) * 0.2126
+        val sg = (1.0 - s) * 0.7152
+        val sb = (1.0 - s) * 0.0722
+        val t = c.temperature.toDouble()
+        val tr = (1.0 + 0.22 * t).coerceIn(0.5, 1.5)
+        val tg = (1.0 + 0.04 * t).coerceIn(0.5, 1.5)
+        val tb = (1.0 - 0.22 * t).coerceIn(0.5, 1.5)
+        val rr = formatDecimalArg(tr * (sr + s))
+        val rg = formatDecimalArg(tr * sg)
+        val rb = formatDecimalArg(tr * sb)
+        val gr = formatDecimalArg(tg * sr)
+        val gg = formatDecimalArg(tg * (sg + s))
+        val gb = formatDecimalArg(tg * sb)
+        val br = formatDecimalArg(tb * sr)
+        val bg = formatDecimalArg(tb * sg)
+        val bb = formatDecimalArg(tb * (sb + s))
+        steps += "colorchannelmixer=rr=$rr:rg=$rg:rb=$rb:gr=$gr:gg=$gg:gb=$gb:br=$br:bg=$bg:bb=$bb"
+    }
+    if (c.sharpen >= 0.001f) {
+        val amount = (c.sharpen.toDouble() * 1.8).coerceIn(0.0, 1.8)
+        steps += "unsharp=5:5:${formatDecimalArg(amount)}:5:5:0.0"
+    }
+    return steps
+}
+
+private fun signedOffsetExpr(px: Int): String = when {
+    px > 0 -> "+$px"
+    px < 0 -> "$px"
+    else -> ""
+}
+
+private fun buildVideoSliceFilters(
+    index: Int,
+    slice: ExportSlice,
+    w: Int,
+    h: Int,
+    fpsArg: String,
+    durArg: String,
+    videoReverse: String,
+    videoPts: String,
+    videoFades: String,
+    outFilters: MutableList<String>,
+) {
+    val t = sanitizeClipTransform(slice.transform)
+    val c = sanitizeClipColorAdjust(slice.colorAdjust)
+    val colorSteps = buildColorAdjustFilterSteps(c)
+
+    if (t.isDefault && colorSteps.isEmpty()) {
+        outFilters += "[$index:v]$videoReverse$videoPts," +
+            "scale=$w:$h:force_original_aspect_ratio=decrease," +
+            "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
+            "format=yuv420p,trim=duration=$durArg,setpts=PTS-STARTPTS$videoFades[v$index]"
+        return
+    }
+
+    if (t.isDefault) {
+        outFilters += "[$index:v]$videoReverse$videoPts," +
+            "scale=$w:$h:force_original_aspect_ratio=decrease," +
+            "${colorSteps.joinToString(",")}," +
+            "pad=$w:$h:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=$fpsArg," +
+            "format=yuv420p,trim=duration=$durArg,setpts=PTS-STARTPTS$videoFades[v$index]"
+        return
+    }
+
+    val fgSteps = ArrayList<String>(8)
+    if (t.flipH) fgSteps += "hflip"
+    if (t.flipV) fgSteps += "vflip"
+    val fitW = evenFloor(kotlin.math.round(w.toDouble() * t.scale.toDouble()).toInt()).coerceAtLeast(2)
+    val fitH = evenFloor(kotlin.math.round(h.toDouble() * t.scale.toDouble()).toInt()).coerceAtLeast(2)
+    fgSteps += "scale=$fitW:$fitH:force_original_aspect_ratio=decrease"
+    val needsAlpha = kotlin.math.abs(t.rotationDeg) >= 0.01f || t.opacity < 0.999f
+    if (needsAlpha) {
+        fgSteps += "format=rgba"
+    }
+    if (t.opacity < 0.999f) {
+        fgSteps += "colorchannelmixer=aa=${formatDecimalArg(t.opacity.toDouble())}"
+    }
+    if (kotlin.math.abs(t.rotationDeg) >= 0.01f) {
+        val radArg = formatDecimalArg(t.rotationDeg.toDouble() * Math.PI / 180.0)
+        fgSteps += "rotate=$radArg:ow=rotw($radArg):oh=roth($radArg):c=none"
+    }
+
+    val dx = kotlin.math.round(t.offsetX.toDouble() * w.toDouble()).toInt()
+    val dy = kotlin.math.round(t.offsetY.toDouble() * h.toDouble()).toInt()
+    val colorSuffix = if (colorSteps.isNotEmpty()) ",${colorSteps.joinToString(",")}" else ""
+
+    if (t.backgroundMode == ClipBackgroundMode.BLUR) {
+        val minEdge = minOf(w, h)
+        // 按画布短边等比缩放模糊半径，同时夹紧到 boxblur 合法区间（极小画布 < 6px 安全跳过）。
+        val maxSafeLumaR = (minEdge / 2 - 1).coerceAtLeast(0)
+        val blurR = minOf(60, maxOf(2, minEdge / 36), maxSafeLumaR)
+        val maxSafeChromaR = (minEdge / 4 - 1).coerceAtLeast(0)
+        val chromaR = minOf(blurR / 2, maxSafeChromaR).coerceAtLeast(0)
+        val blurStep = when {
+            blurR >= 1 && chromaR >= 1 ->
+                ",boxblur=luma_radius=$blurR:luma_power=2:chroma_radius=$chromaR:chroma_power=2"
+            blurR >= 1 ->
+                ",boxblur=luma_radius=$blurR:luma_power=2:chroma_radius=0:chroma_power=1"
+            else -> ""
+        }
+        outFilters += "[$index:v]$videoReverse$videoPts$colorSuffix,split[bgsrc$index][fgsrc$index]"
+        outFilters += "[bgsrc$index]scale=$w:$h:force_original_aspect_ratio=increase,crop=$w:$h" +
+            "$blurStep,format=yuv420p[bg$index]"
+        outFilters += "[fgsrc$index]${fgSteps.joinToString(",")}[fg$index]"
+    } else {
+        outFilters += "color=c=black:s=${w}x${h}:r=$fpsArg:d=$durArg,format=yuv420p[bg$index]"
+        outFilters += "[$index:v]$videoReverse$videoPts$colorSuffix,${fgSteps.joinToString(",")}[fg$index]"
+    }
+
+    outFilters += "[bg$index][fg$index]overlay=x=(W-w)/2${signedOffsetExpr(dx)}:y=(H-h)/2${signedOffsetExpr(dy)}:" +
+        "format=auto:eof_action=repeat,setsar=1,fps=$fpsArg,format=yuv420p," +
+        "trim=duration=$durArg,setpts=PTS-STARTPTS$videoFades[v$index]"
+}
+
+private fun replaceLastTag(graph: String, target: String, replacement: String): String {
+    val idx = graph.lastIndexOf(target)
+    return if (idx >= 0) graph.substring(0, idx) + replacement + graph.substring(idx + target.length) else graph
+}
+
+internal fun appendPipOverlayFilters(
+    baseGraph: String,
+    pipSlices: List<ExportPipSlice>,
+    pipBaseIndex: Int,
+    canvas: Canvas,
+): String {
+    if (pipSlices.isEmpty()) return baseGraph
+    var graph = replaceLastTag(baseGraph, "[vout]", "[vpipbase]")
+    var prevLabel = "[vpipbase]"
+    for ((idx, pip) in pipSlices.withIndex()) {
+        val inputIdx = pipBaseIndex + idx
+        val maxW = evenFloor((canvas.width.toDouble() * pip.scale.coerceIn(0.05f, 1.5f).toDouble()).toInt()).coerceAtLeast(2)
+        val maxH = evenFloor((canvas.height.toDouble() * pip.scale.coerceIn(0.05f, 1.5f).toDouble()).toInt()).coerceAtLeast(2)
+        val cx = kotlin.math.round(canvas.width.toDouble() * pip.posX.coerceIn(0.05f, 0.95f).toDouble()).toInt()
+        val cy = kotlin.math.round(canvas.height.toDouble() * pip.posY.coerceIn(0.05f, 0.95f).toDouble()).toInt()
+        val startSec = secondsOf(pip.startAtMillis)
+        val endSec = secondsOf(pip.startAtMillis + pip.durationMillis)
+        val pipChain = ArrayList<String>(5)
+        pipChain += "scale=$maxW:$maxH:force_original_aspect_ratio=decrease"
+        pipChain += "format=rgba"
+        if (pip.opacity < 0.999f) {
+            pipChain += "colorchannelmixer=aa=${formatDecimalArg(pip.opacity.coerceIn(0f, 1f).toDouble())}"
+        }
+        pipChain += "setpts=PTS-STARTPTS+$startSec/TB"
+        val pipLabel = "[pip$idx]"
+        val outLabel = if (idx == pipSlices.lastIndex) "[vout]" else "[vpip$idx]"
+        graph += ";[$inputIdx:v]${pipChain.joinToString(",")}$pipLabel"
+        graph += ";$prevLabel${pipLabel}overlay=x=$cx-(w/2):y=$cy-(h/2):enable='between(t,$startSec,$endSec)':eof_action=pass$outLabel"
+        prevLabel = outLabel
+    }
+    return graph
 }
 
 internal fun buildExportArgs(
@@ -225,6 +592,7 @@ internal fun buildExportArgs(
     subtitleFile: File? = null,
     subtitleMode: String = "none",
     overlayInputArgs: List<String> = emptyList(),
+    qualityCrf: Int = ClipExportQuality.STANDARD.crf,
 ): List<String> {
     require(plan.slices.isNotEmpty()) { "空计划不该走到导出" }
 
@@ -274,9 +642,43 @@ internal fun buildExportArgs(
         }
     }
 
+    val activeAudioSlices = plan.audioSlices.filter { !it.disabled && !it.muted && sanitizeVolume(it.volume) > 0.001f && it.durationMillis > 0L }
+    for (audio in activeAudioSlices) {
+        args += listOf(
+            "-ss", secondsOf(audio.inMillis),
+            "-t", secondsOf(audio.durationMillis),
+            "-i", audio.file.absolutePath,
+        )
+    }
+
+    val activePipSlices = plan.pipSlices.filter { it.durationMillis > 0L }
+    for (pip in activePipSlices) {
+        val ext = pip.file.extension.lowercase()
+        when {
+            pip.isStill && ext == "gif" -> args += listOf(
+                "-stream_loop", "-1",
+                "-ignore_loop", "0",
+                "-t", secondsOf(pip.durationMillis),
+                "-i", pip.file.absolutePath,
+            )
+            pip.isStill -> args += listOf(
+                "-f", "image2",
+                "-pattern_type", "none",
+                "-loop", "1",
+                "-framerate", fpsArg,
+                "-t", secondsOf(pip.durationMillis),
+                "-i", pip.file.absolutePath,
+            )
+            else -> args += listOf(
+                "-t", secondsOf(pip.durationMillis),
+                "-i", pip.file.absolutePath,
+            )
+        }
+    }
+
     val soft = subtitleFile != null && subtitleMode == "soft"
     val burn = subtitleFile != null && subtitleMode == "burn"
-    val subtitleInputIndex = plan.slices.size + silentAudioIndex.size
+    val subtitleInputIndex = plan.slices.size + silentAudioIndex.size + activeAudioSlices.size + activePipSlices.size
     if (soft) args += listOf("-i", subtitleFile!!.absolutePath)
     if (overlayInputArgs.isNotEmpty()) args += overlayInputArgs
 
@@ -284,7 +686,13 @@ internal fun buildExportArgs(
     if (filterScriptFile != null) {
         args += listOf("-filter_complex_script", filterScriptFile.absolutePath)
     } else {
-        val graph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex) +
+        val baseGraph = appendPipOverlayFilters(
+            buildFilterGraph(plan, shapes, canvas, silentAudioIndex),
+            activePipSlices,
+            plan.slices.size + silentAudioIndex.size + activeAudioSlices.size,
+            canvas,
+        )
+        val graph = baseGraph +
             if (burn) ";[vout]subtitles=${FFmpegEngine.escapeFilterPath(subtitleFile!!)}[vsub]" else ""
         args += listOf("-filter_complex", graph)
     }
@@ -294,7 +702,7 @@ internal fun buildExportArgs(
     // `.tmp` 它不认识，于是报「Unable to choose an output format」并以 -22 退出。
     // 不能改成先写 `.mp4` 再改名 —— 那样半成品会被 `listFilms()` 当成成片列出来。
     args += listOf("-f", "mp4")
-    args += encoder.encoderArgs()
+    args += encoder.encoderArgs(qualityCrf)
     args += listOf("-pix_fmt", "yuv420p")
     args += listOf("-c:a", "aac", "-b:a", "192k", "-ar", "48000")
     args += listOf("-movflags", "+faststart")
@@ -351,6 +759,7 @@ object FilmExporter {
         danmakuFilter: DanmakuFilterConfig? = null,
         onStage: (String) -> Unit = {},
         explicitSubtitles: List<com.liverec.desktop.translate.SubtitleCue>? = null,
+        canvasSettings: ClipCanvasSettings = ClipCanvasSettings(),
     ): FilmOutcome = withContext(Dispatchers.IO) {
         if (plan.slices.isEmpty()) return@withContext FilmOutcome.Failed("这份剪辑没有可导出的画面")
 
@@ -377,6 +786,7 @@ object FilmExporter {
         val filterFile = File(outputDir, "${output.name}.$nonce$FILTER_SCRIPT_SUFFIX")
         var subtitleFile: File? = null
         var styledAssFile: File? = null
+        var textOverlayAssFile: File? = null
         var generatedDanmakuFile: File? = null
         var pendingOverlayResources: DanmakuOverlayResourceOwner? = null
         // 上一次进程被杀之后留下的半截文件。**必须先删掉**：它接近成品大小，
@@ -402,7 +812,7 @@ object FilmExporter {
                 shapes += shape
             }
             currentCoroutineContext().ensureActive()
-            val canvas = canvasOf(shapes)
+            val canvas = canvasOf(shapes, canvasSettings)
             val silentAudioIndex = computeSilentAudioIndex(plan.slices, shapes)
 
             val cues = when {
@@ -462,16 +872,34 @@ object FilmExporter {
                 else -> legacyDanmakuAss
             }
 
+            val activeAudioCount = plan.audioSlices.count { !it.disabled && !it.muted && sanitizeVolume(it.volume) > 0.001f && it.durationMillis > 0L }
+            val activePipSlices = plan.pipSlices.filter { it.durationMillis > 0L }
+            val pipBaseIndex = plan.slices.size + silentAudioIndex.size + activeAudioCount
             val softSubtitle = cues.isNotEmpty() && subtitleMode == "soft"
-            val overlayInputIndex = plan.slices.size + silentAudioIndex.size + (if (softSubtitle) 1 else 0)
+            val overlayInputIndex = pipBaseIndex + activePipSlices.size + (if (softSubtitle) 1 else 0)
 
             var filterGraph = buildFilterGraph(plan, shapes, canvas, silentAudioIndex)
+            if (activePipSlices.isNotEmpty()) {
+                filterGraph = appendPipOverlayFilters(filterGraph, activePipSlices, pipBaseIndex, canvas)
+            }
             if (useSkiaDanmakuOverlay) {
-                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
+                filterGraph = replaceLastTag(filterGraph, "[vout]", "[vbase]") +
                     ";[vbase][$overlayInputIndex:v]overlay=0:0:format=auto:alpha=premultiplied:eof_action=pass[vout]"
             } else if (effectiveDanmakuFile != null) {
-                filterGraph = filterGraph.replace("[vout][aout]", "[vbase][aout]") +
+                filterGraph = replaceLastTag(filterGraph, "[vout]", "[vbase]") +
                     ";[vbase]${FFmpegEngine.assFilterFor(effectiveDanmakuFile)}[vout]"
+            }
+
+            if (plan.textOverlays.isNotEmpty()) {
+                val assText = formatTextOverlaysAss(plan.textOverlays, canvas.width, canvas.height, plan.filmMillis)
+                if (assText.contains("\nDialogue:")) {
+                    val file = File.createTempFile("liverec-film-text-overlays-", ".ass").also {
+                        textOverlayAssFile = it
+                    }
+                    file.writeText(assText, Charsets.UTF_8)
+                    filterGraph = replaceLastTag(filterGraph, "[vout]", "[vtxtbase]") +
+                        ";[vtxtbase]${FFmpegEngine.assFilterFor(file)}[vout]"
+                }
             }
 
             val activeSubtitle: File? = when {
@@ -635,6 +1063,7 @@ object FilmExporter {
                                 subtitleFile = activeSubtitle,
                                 subtitleMode = subtitleMode,
                                 overlayInputArgs = overlaySession?.inputArgs.orEmpty(),
+                                qualityCrf = canvasSettings.quality.crf,
                             )
                             withTimeoutOrNull(timeout) {
                                 FFmpegEngine.execute(
@@ -745,6 +1174,7 @@ object FilmExporter {
             if (filterFile.exists()) filterFile.delete()
             subtitleFile?.delete()
             styledAssFile?.delete()
+            textOverlayAssFile?.delete()
             generatedDanmakuFile?.delete()
         }
     }

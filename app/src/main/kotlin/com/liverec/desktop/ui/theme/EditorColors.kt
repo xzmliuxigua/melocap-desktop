@@ -53,67 +53,80 @@ data class EditorPalette(
     val waveformFill: Color = Color(0xFF5CE1A6),
     val waveformMuted: Color = Color(0xFF6B7280),
     val rulerHover: Color = Color(0xFF94A3B8),
+    val seam: Color = Color(0xFF0D0D0D),
+    val textTertiary: Color = Color(0xFF6E6E6E),
 )
 
-/** 剪辑工作台深色主题（西瓜暗夜翡翠风格）。 */
+/** 剪辑工作台深色主题（对齐剪映 12.0 中性炭黑 + 克制青蓝单主色）。 */
 val DarkEditorPalette = EditorPalette(
     isDark = true,
-    background = Color(0xFF0E1015),
-    panel = Color(0xFF151820),
-    raised = Color(0xFF202430),
-    hover = Color(0xFF282D3C),
-    track = Color(0xFF12141B),
-    inputBackground = Color(0xFF11131A),
-    overlaySurface = Color(0xF2151820),
-    clipBase = Color(0xFF132A1C),
-    clipStroke = Color(0xFF34C759),
-    accent = Color(0xFF34C759),
-    accentSoft = Color(0xFF132D1D),
-    onAccent = Color(0xFF051C0B),
-    textPrimary = Color(0xFFF3F4F8),
-    textSecondary = Color(0xFFB5BCCB),
-    playhead = Color(0xFFFF453A),
-    divider = Color(0xFF252936),
-    danger = Color(0xFFFF6B61),
-    warning = Color(0xFFFFB340),
-    snapGuide = Color(0xFF38BDF8),
-    subtitleClipBase = Color(0xFF362810),
-    subtitleClipStroke = Color(0xFFF5B041),
-    subtitleClipSelected = Color(0xFFFFD07B),
-    waveformFill = Color(0xFF5CE1A6),
-    waveformMuted = Color(0xFF6B7280),
-    rulerHover = Color(0xFF94A3B8),
+    background = Color(0xFF141414),
+    panel = Color(0xFF1B1B1B),
+    raised = Color(0xFF242424),
+    hover = Color(0xFF2D2D2D),
+    track = Color(0xFF171717),
+    inputBackground = Color(0xFF141414),
+    overlaySurface = Color(0xF51D1D1D),
+    clipBase = Color(0xFF242424),
+    clipStroke = Color(0xFF00C1CD),
+    accent = Color(0xFF00C1CD),
+    accentSoft = Color(0xFF122E31),
+    onAccent = Color(0xFF051A1C),
+    textPrimary = Color(0xFFEDEDED),
+    textSecondary = Color(0xFF9E9E9E),
+    playhead = Color(0xFFEDEDED),
+    divider = Color(0xFF262626),
+    danger = Color(0xFFF07C75),
+    warning = Color(0xFFE0A44B),
+    snapGuide = Color(0xFF00C1CD),
+    subtitleClipBase = Color(0xFF332712),
+    subtitleClipStroke = Color(0xFFD9A441),
+    subtitleClipSelected = Color(0xFFF3CF87),
+    waveformFill = Color(0xFFA6A6A6),
+    waveformMuted = Color(0xFF5C5C5C),
+    rulerHover = Color(0xFF8A8A8A),
+    seam = Color(0xFF0D0D0D),
+    textTertiary = Color(0xFF949494),
 )
 
-/** 剪辑工作台浅色主题（macOS 清润明净剪辑台，所有文本与导引线对比度 ≥ 4.5:1）。 */
+/** 剪辑工作台浅色主题（中性清润剪辑台，所有文本与导引线对比度 ≥ 4.5:1）。 */
 val LightEditorPalette = EditorPalette(
     isDark = false,
-    background = Color(0xFFF2F4F8),
+    background = Color(0xFFF0F2F5),
     panel = Color(0xFFFFFFFF),
-    raised = Color(0xFFE9EDF4),
-    hover = Color(0xFFDFE5EF),
-    track = Color(0xFFF7F9FC),
-    inputBackground = Color(0xFFF5F7FB),
+    raised = Color(0xFFF2F3F6),
+    hover = Color(0xFFE7E9EE),
+    track = Color(0xFFF6F7F9),
+    inputBackground = Color(0xFFF2F3F6),
     overlaySurface = Color(0xF7FFFFFF),
-    clipBase = Color(0xFFDFF3E4),
-    clipStroke = Color(0xFF157A29),
-    accent = Color(0xFF156E25),
-    accentSoft = Color(0xFFE3F4E7),
+    clipBase = Color(0xFFE6E9EE),
+    clipStroke = Color(0xFF00656D),
+    accent = Color(0xFF00656D),
+    accentSoft = Color(0xFFE0F3F5),
     onAccent = Color(0xFFFFFFFF),
-    textPrimary = Color(0xFF11131A),
-    textSecondary = Color(0xFF454B59),
-    playhead = Color(0xFFD92D20),
-    divider = Color(0xFFD6DCE6),
-    danger = Color(0xFFB8251C),
+    textPrimary = Color(0xFF17191F),
+    textSecondary = Color(0xFF4F5663),
+    playhead = Color(0xFF17191F),
+    divider = Color(0xFFE3E5EA),
+    danger = Color(0xFF9E1E16),
     warning = Color(0xFF8C4B00),
-    snapGuide = Color(0xFF0369A1),
-    subtitleClipBase = Color(0xFFFEF3C7),
-    subtitleClipStroke = Color(0xFFB45309),
-    subtitleClipSelected = Color(0xFF92400E),
-    waveformFill = Color(0xFF15803D),
-    waveformMuted = Color(0xFF9CA3AF),
-    rulerHover = Color(0xFF475569),
+    snapGuide = Color(0xFF005B63),
+    subtitleClipBase = Color(0xFFFBF0D9),
+    subtitleClipStroke = Color(0xFFB07610),
+    subtitleClipSelected = Color(0xFF7D5106),
+    waveformFill = Color(0xFF6E7685),
+    waveformMuted = Color(0xFFA3A9B5),
+    rulerHover = Color(0xFF5A6270),
+    seam = Color(0xFFE2E4E9),
+    textTertiary = Color(0xFF5D6573),
 )
+
+/** 剪辑工作台统一圆角与缝隙规格（仅 2 档圆角：控件 6dp / 弹层 10dp；缝隙 4dp）。 */
+object EditorDimens {
+    val Seam = 4.dp
+    val RadiusControl = RoundedCornerShape(6.dp)
+    val RadiusOverlay = RoundedCornerShape(10.dp)
+}
 
 val LocalEditorColors = staticCompositionLocalOf { DarkEditorPalette }
 
@@ -147,6 +160,8 @@ object EditorColors {
     val WaveformFill: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.waveformFill
     val WaveformMuted: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.waveformMuted
     val RulerHover: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.rulerHover
+    val Seam: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.seam
+    val TextTertiary: Color @Composable @ReadOnlyComposable get() = LocalEditorColors.current.textTertiary
 }
 
 /**
@@ -160,7 +175,31 @@ fun EditorTheme(
     content: @Composable () -> Unit,
 ) {
     val editorPalette = if (isDark) DarkEditorPalette else LightEditorPalette
-    val appColors = if (isDark) DarkAppColors else LightAppColors
+    val appColors = remember(editorPalette) {
+        AppColors(
+            isDark = editorPalette.isDark,
+            windowBackground = editorPalette.background,
+            sidebarBackground = editorPalette.track,
+            cardBackground = editorPalette.panel,
+            subPanelBackground = editorPalette.track,
+            surfaceElevated = editorPalette.raised,
+            surfaceHover = editorPalette.hover,
+            hairlineBorder = editorPalette.divider,
+            hairlineBorderLight = editorPalette.hover,
+            hairlineActive = editorPalette.accent.copy(alpha = 0.55f),
+            labelPrimary = editorPalette.textPrimary,
+            labelSecondary = editorPalette.textSecondary,
+            labelTertiary = editorPalette.textTertiary,
+            labelQuaternary = editorPalette.textTertiary,
+            cardHover = editorPalette.hover,
+            popoverSurface = editorPalette.overlaySurface,
+            inputWell = editorPalette.inputBackground,
+            inputWellHover = editorPalette.raised,
+            inputWellFocused = editorPalette.raised,
+            accentHover = editorPalette.accent,
+            infoText = editorPalette.accent,
+        )
+    }
     val contextMenuRep = remember(isDark) { AppleContextMenuRepresentation(isDark) }
     val colorScheme = if (isDark) {
         darkColorScheme(
@@ -204,9 +243,9 @@ fun EditorTheme(
             typography = DesktopTypography,
             colorScheme = colorScheme,
             shapes = Shapes(
-                small = AppDimens.RadiusControl,
-                medium = AppDimens.RadiusCard,
-                large = RoundedCornerShape(14.dp),
+                small = EditorDimens.RadiusControl,
+                medium = EditorDimens.RadiusOverlay,
+                large = EditorDimens.RadiusOverlay,
             ),
             content = {
                 CompositionLocalProvider(LocalContentColor provides editorPalette.textPrimary) {

@@ -1,5 +1,4 @@
 package com.liverec.desktop.ui.editing
-import com.liverec.desktop.danmaku.tierColorsFor
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
@@ -8,6 +7,7 @@ import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.FirstPage
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Remove
@@ -59,9 +60,6 @@ import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -85,6 +83,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -92,9 +91,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
@@ -120,17 +125,23 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.ScrollAxisRange
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.horizontalScrollAxisRange
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.scrollBy
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -139,8 +150,15 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.guideAnchor
 import androidx.compose.ui.zIndex
+import com.liverec.desktop.danmaku.DensityBucket
 import com.liverec.desktop.danmaku.GiftBannerLogic
 import com.liverec.desktop.danmaku.GiftHighlightMarker
+import com.liverec.desktop.danmaku.densityBucketsFor
+import com.liverec.desktop.editing.ClipAudioSegment
+import com.liverec.desktop.editing.ClipMarker
+import com.liverec.desktop.editing.ClipPipOverlay
+import com.liverec.desktop.editing.ClipTextOverlay
+import com.liverec.desktop.editing.effectiveTransitionBetween
 import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.EditorSubtitleItem
@@ -153,13 +171,15 @@ import com.liverec.desktop.editing.clipOffsetOf
 import com.liverec.desktop.editing.sanitizeSpeed
 import com.liverec.desktop.editing.totalDurationMs
 import com.liverec.desktop.ui.components.AppTooltip
-import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.ui.components.bucketPixelRange
+import com.liverec.desktop.ui.components.formatClock
+import com.liverec.desktop.ui.components.windowedDensityBuckets
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
-import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -306,6 +326,34 @@ fun TimelineView(
     showWaveforms: Boolean = true,
     showMultiFrameThumbs: Boolean = true,
     onToggleDanmakuCollapse: (() -> Unit)? = null,
+    audioSegments: List<ClipAudioSegment> = emptyList(),
+    selectedAudioId: String? = null,
+    audioLabelOf: ((ClipAudioSegment) -> String)? = null,
+    onSelectAudio: ((String?) -> Unit)? = null,
+    onMoveAudio: ((audioId: String, newStartAtMillis: Long) -> Unit)? = null,
+    onDeleteAudio: ((audioId: String) -> Unit)? = null,
+    onToggleAudioMute: ((audioId: String) -> Unit)? = null,
+    onToggleAudioDisabled: ((audioId: String) -> Unit)? = null,
+    selectedTransitionIndex: Int? = null,
+    onSelectTransition: ((seamIndex: Int) -> Unit)? = null,
+    markers: List<ClipMarker> = emptyList(),
+    onJumpToMarker: ((Long) -> Unit)? = null,
+    onDeleteMarker: ((String) -> Unit)? = null,
+    textOverlays: List<ClipTextOverlay> = emptyList(),
+    pipOverlays: List<ClipPipOverlay> = emptyList(),
+    selectedTextOverlayId: String? = null,
+    selectedPipOverlayId: String? = null,
+    onSelectTextOverlay: ((String) -> Unit)? = null,
+    onMoveTextOverlay: ((id: String, newStartMs: Long) -> Unit)? = null,
+    onDeleteTextOverlay: ((String) -> Unit)? = null,
+    onToggleTextOverlayDisabled: ((String) -> Unit)? = null,
+    pipLabelOf: ((ClipPipOverlay) -> String)? = null,
+    onSelectPipOverlay: ((String) -> Unit)? = null,
+    onMovePipOverlay: ((id: String, newStartMs: Long) -> Unit)? = null,
+    onDeletePipOverlay: ((String) -> Unit)? = null,
+    onTogglePipOverlayDisabled: ((String) -> Unit)? = null,
+    onAddTextOverlay: (() -> Unit)? = null,
+    onAddMarker: (() -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -683,7 +731,6 @@ fun TimelineView(
 
     Surface(
         color = EditorColors.Track,
-        shape = AppDimens.RadiusCard,
         modifier = modifier
             .fillMaxSize()
             .onGloballyPositioned { coords ->
@@ -691,7 +738,6 @@ fun TimelineView(
                 surfaceLeftInRoot = bounds.left
                 currentOnTimelineBounds?.invoke(bounds)
             }
-            .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard)
             .pointerInput(Unit) {
                 awaitPointerEventScope {
                     while (true) {
@@ -775,7 +821,7 @@ fun TimelineView(
             },
     ) {
         val selectedSeg = segments.getOrNull(selectedIndex)
-        Column(modifier = Modifier.fillMaxSize().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 4.dp)) {
+        Column(modifier = Modifier.fillMaxSize().padding(bottom = 2.dp)) {
             TimelineToolbar(
                 magnetEnabled = magnetEnabled,
                 pxPerSecond = pxPerSecond,
@@ -808,6 +854,8 @@ fun TimelineView(
                 onToggleDisableSelected = onToggleDisableSelected,
                 onQuickSave = onQuickSave,
                 onToggleMagnet = onToggleMagnet,
+                onAddTextOverlay = onAddTextOverlay,
+                onAddMarker = onAddMarker,
                 toolMode = toolMode,
                 onToolModeChange = onToolModeChange,
                 mainTrackLocked = mainTrackLocked,
@@ -836,13 +884,14 @@ fun TimelineView(
                 },
             )
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(EditorColors.Divider))
 
-            Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Row(modifier = Modifier.fillMaxWidth().weight(1f).padding(end = 10.dp)) {
                 val showGiftStrip = activeGiftMarkers.isNotEmpty() && totalMs > 0L
                 val showDensityStrip = showDanmaku && (danmakuTimestamps.isNotEmpty() || activeGiftMarkers.isNotEmpty())
                 val showDensityRow = showDensityStrip && totalMs > 0L && mediaWidthPx > 0f
                 val trackScrollVert = rememberScrollState()
+                val audioLaneLayout = remember(audioSegments) { assignAudioLanes(audioSegments) }
                 TrackHead(
                     segmentCount = segments.size,
                     showDensityRow = showDensityRow,
@@ -861,6 +910,10 @@ fun TimelineView(
                     onToggleMainMuted = onToggleMainMuted,
                     onToggleDanmakuCollapse = onToggleDanmakuCollapse,
                     verticalScrollState = trackScrollVert,
+                    audioSegmentCount = audioSegments.size,
+                    audioLaneCount = audioLaneLayout.second,
+                    textOverlayCount = textOverlays.size,
+                    pipOverlayCount = pipOverlays.size,
                 )
 
                 Box(
@@ -886,18 +939,31 @@ fun TimelineView(
                             // 标尺、弹幕密度条与主轨共用同一外层盒，让播放头红帽延展至标尺下沿、磁吸导引线跨出标尺底缘向下贯通
                             Box(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.fillMaxWidth()) {
-                                    TimeRuler(
-                                        pxPerSecond = pxPerSecond,
-                                        scrollPxState = scrollPxState,
-                                        viewportWidthPx = viewportPx,
-                                        mediaWidthPxState = mediaWidthPxState,
-                                        onScrubStart = handleScrubStart,
-                                        onScrubEnd = handleScrubEnd,
-                                        onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
-                                        onHoverTime = { hoverTimeMsState.value = it },
-                                        onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
-                                        onRegisterEdgeReeval = { activeEdgeReeval.value = it },
-                                    )
+                                    Box(modifier = Modifier.fillMaxWidth().height(24.dp)) {
+                                        TimeRuler(
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPx = viewportPx,
+                                            mediaWidthPxState = mediaWidthPxState,
+                                            onScrubStart = handleScrubStart,
+                                            onScrubEnd = handleScrubEnd,
+                                            onSeek = { timeMs, dragging -> seekWithSnap(timeMs, isDrag = dragging) },
+                                            onHoverTime = { hoverTimeMsState.value = it },
+                                            onEdgeDragRootX = { edgeScrollPointerRootX.value = it },
+                                            onRegisterEdgeReeval = { activeEdgeReeval.value = it },
+                                        )
+                                        if (markers.isNotEmpty() && onJumpToMarker != null && onDeleteMarker != null) {
+                                            MarkerRulerOverlay(
+                                                markers = markers,
+                                                pxPerSecond = pxPerSecond,
+                                                scrollPxState = scrollPxState,
+                                                viewportWidthPx = viewportPx,
+                                                onJumpToMarker = onJumpToMarker,
+                                                onDeleteMarker = onDeleteMarker,
+                                                modifier = Modifier.zIndex(4f),
+                                            )
+                                        }
+                                    }
 
                                     val showAnyTimelineStrip = (showDensityStrip && totalMs > 0L && mediaWidthPx > 0f) || showGiftStrip
                                     if (showAnyTimelineStrip) {
@@ -940,13 +1006,20 @@ fun TimelineView(
                                                 }
                                             }
                                         }
-                                        val isDarkTimeline = EditorColors.isDark
+                                        val dividerLineColor = EditorColors.Divider
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(30.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(EditorColors.Background.copy(alpha = 0.55f))
+                                                .background(EditorColors.Track)
+                                                .drawBehind {
+                                                    val stroke = 1.dp.toPx()
+                                                    drawRect(
+                                                        color = dividerLineColor,
+                                                        topLeft = Offset(0f, size.height - stroke),
+                                                        size = Size(size.width, stroke),
+                                                    )
+                                                }
                                                 .clipToBounds()
                                                 .testTag("timeline_danmaku_strip"),
                                         ) {
@@ -971,13 +1044,11 @@ fun TimelineView(
                                                 val visibleLeftProvider = remember(bakedStart, scrollPxState) {
                                                     { (scrollPxState.value - bakedStart).coerceAtLeast(0f) }
                                                 }
-                                                DanmakuDensityStrip(
+                                                CalmTimelineDensityStrip(
                                                     timestamps = danmakuTimestamps,
                                                     totalMillis = totalMs,
                                                     height = 30.dp,
-                                                    playheadMillis = null,
                                                     onSeek = onDensitySeek,
-                                                    onDarkSurface = isDarkTimeline,
                                                     viewportStartFraction = startFrac,
                                                     viewportEndFraction = endFrac,
                                                     giftMarkers = activeGiftMarkers,
@@ -1009,6 +1080,35 @@ fun TimelineView(
                                         Spacer(modifier = Modifier.height(4.dp))
                                     }
                                         }
+                                    }
+
+                                    if (textOverlays.isNotEmpty()) {
+                                        TextOverlayTrackContent(
+                                            overlays = textOverlays,
+                                            selectedId = selectedTextOverlayId,
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPx = viewportPx,
+                                            onSelect = { onSelectTextOverlay?.invoke(it) },
+                                            onMove = { id, ms -> onMoveTextOverlay?.invoke(id, ms) },
+                                            onDelete = { onDeleteTextOverlay?.invoke(it) },
+                                            onToggleDisabled = { onToggleTextOverlayDisabled?.invoke(it) },
+                                        )
+                                    }
+
+                                    if (pipOverlays.isNotEmpty()) {
+                                        PipOverlayTrackContent(
+                                            overlays = pipOverlays,
+                                            selectedId = selectedPipOverlayId,
+                                            labelOf = { pip -> pipLabelOf?.invoke(pip) ?: pip.source.ref.substringAfterLast('/') },
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPx = viewportPx,
+                                            onSelect = { onSelectPipOverlay?.invoke(it) },
+                                            onMove = { id, ms -> onMovePipOverlay?.invoke(id, ms) },
+                                            onDelete = { onDeletePipOverlay?.invoke(it) },
+                                            onToggleDisabled = { onTogglePipOverlayDisabled?.invoke(it) },
+                                        )
                                     }
 
                                     if (showSubtitleTrack) {
@@ -1100,6 +1200,24 @@ fun TimelineView(
                                             onToggleMute = onToggleMute,
                                             canTrimLeft = canTrimLeft,
                                             canTrimRight = canTrimRight,
+                                            selectedTransitionIndex = selectedTransitionIndex,
+                                            onSelectTransition = onSelectTransition,
+                                        )
+                                    }
+
+                                    if (audioSegments.isNotEmpty()) {
+                                        AudioTrackContent(
+                                            audioSegments = audioSegments,
+                                            selectedAudioId = selectedAudioId,
+                                            pxPerSecond = pxPerSecond,
+                                            scrollPxState = scrollPxState,
+                                            viewportWidthPx = viewportPx,
+                                            audioLabelOf = audioLabelOf,
+                                            onSelectAudio = onSelectAudio,
+                                            onMoveAudio = onMoveAudio,
+                                            onDeleteAudio = onDeleteAudio,
+                                            onToggleAudioMute = onToggleAudioMute,
+                                            onToggleAudioDisabled = onToggleAudioDisabled,
                                         )
                                     }
                                 }
@@ -1211,6 +1329,8 @@ private fun TimelineToolbar(
     onToggleDisableSelected: (() -> Unit)? = null,
     onQuickSave: () -> Unit,
     onToggleMagnet: () -> Unit,
+    onAddTextOverlay: (() -> Unit)? = null,
+    onAddMarker: (() -> Unit)? = null,
     onFit: () -> Unit,
     onZoomChange: (Float) -> Unit,
     toolMode: EditorToolMode = EditorToolMode.SELECT,
@@ -1222,19 +1342,21 @@ private fun TimelineToolbar(
 ) {
     val toolbarScroll = rememberScrollState()
     val hasDisableHandler = onToggleDisableSelected != null || onToggleDisable != null
-    val neededToolbarDp = 360f +
-        (if (onToolModeChange != null) 70f else 0f) +
-        (if (onTrimLeftToPlayhead != null) 34f else 0f) +
-        (if (onTrimRightToPlayhead != null) 34f else 0f) +
-        (if (onFreezeFrame != null) 34f else 0f) +
-        (if (onToggleReverse != null) 34f else 0f) +
-        (if (hasDisableHandler) 34f else 0f) +
-        (if (onMarkIn != null) 62f else 0f) +
-        (if (onMarkOut != null) 62f else 0f) +
-        (if (markInMs != null && markOutMs != null && markOutMs > markInMs && onExtractRange != null) 68f else 0f) +
-        (if ((markInMs != null || markOutMs != null) && onClearMarks != null) 62f else 0f)
+    val neededToolbarDp = 310f +
+        (if (onToolModeChange != null) 66f else 0f) +
+        (if (onTrimLeftToPlayhead != null) 30f else 0f) +
+        (if (onTrimRightToPlayhead != null) 30f else 0f) +
+        (if (onFreezeFrame != null) 30f else 0f) +
+        (if (onToggleReverse != null) 30f else 0f) +
+        (if (hasDisableHandler) 30f else 0f) +
+        (if (onMarkIn != null) 56f else 0f) +
+        (if (onMarkOut != null) 56f else 0f) +
+        (if (markInMs != null && markOutMs != null && markOutMs > markInMs && onExtractRange != null) 62f else 0f) +
+        (if ((markInMs != null || markOutMs != null) && onClearMarks != null) 56f else 0f) +
+        (if (onAddTextOverlay != null) 56f else 0f) +
+        (if (onAddMarker != null) 46f else 0f)
     Row(
-        modifier = Modifier.fillMaxWidth().height(32.dp),
+        modifier = Modifier.fillMaxWidth().height(34.dp).padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -1245,7 +1367,7 @@ private fun TimelineToolbar(
                     .fillMaxWidth()
                     .then(if (needsScroll) Modifier.horizontalScroll(toolbarScroll) else Modifier),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
             if (onToolModeChange != null) {
                 ToolIcon(
@@ -1266,13 +1388,17 @@ private fun TimelineToolbar(
                     },
                     active = toolMode == EditorToolMode.RAZOR,
                 )
-                Box(modifier = Modifier.padding(horizontal = 3.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+                Box(modifier = Modifier.padding(horizontal = 4.dp).width(1.dp).height(14.dp).background(EditorColors.Divider))
             }
             ToolIcon(Icons.AutoMirrored.Filled.Undo, tr("撤销 (Ctrl+Z)"), canUndo, onUndo)
             ToolIcon(Icons.AutoMirrored.Filled.Redo, tr("重做 (Ctrl+Y)"), canRedo, onRedo)
             ToolIcon(Icons.Default.Save, tr("保存草稿 (Ctrl+S)"), true, onQuickSave)
-            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-            ToolIcon(Icons.Default.ContentCut, tr("在播放头处分割 (S)"), canSplit && !mainTrackLocked, onSplit)
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(1.dp).height(14.dp).background(EditorColors.Divider))
+            SplitAtPlayheadButton(
+                description = tr("在播放头处分割 (S)"),
+                enabled = canSplit && !mainTrackLocked,
+                onClick = onSplit,
+            )
             ToolIcon(Icons.Default.Delete, tr("删除选中片段 (Delete)"), hasSelection && !mainTrackLocked, onDelete)
             if (onTrimLeftToPlayhead != null) {
                 ToolIcon(Icons.Default.FirstPage, tr("裁剪至播放头左侧 (Q)"), canTrimLeft && !mainTrackLocked, onTrimLeftToPlayhead)
@@ -1302,7 +1428,7 @@ private fun TimelineToolbar(
                     active = hasSelection && selectedDisabled,
                 )
             }
-            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(1.dp).height(14.dp).background(EditorColors.Divider))
 
             if (onMarkIn != null) {
                 TimelineToolChip(
@@ -1341,7 +1467,7 @@ private fun TimelineToolbar(
                     tooltip = tr("清除入点与出点标记 (Alt+X)"),
                 )
             }
-            Box(modifier = Modifier.padding(horizontal = 4.dp).width(0.8.dp).height(16.dp).background(EditorColors.Divider))
+            Box(modifier = Modifier.padding(horizontal = 4.dp).width(1.dp).height(14.dp).background(EditorColors.Divider))
 
             TimelineToolChip(
                 label = tr("磁吸"),
@@ -1356,6 +1482,24 @@ private fun TimelineToolbar(
                 action = true,
                 tooltip = tr("适配：在视口中显示完整剪辑时间线 (Ctrl+0)"),
             )
+            if (onAddTextOverlay != null) {
+                TimelineToolChip(
+                    label = tr("加文字"),
+                    checked = false,
+                    onClick = onAddTextOverlay,
+                    action = true,
+                    tooltip = tr("在播放头添加自由文字 / 水印"),
+                )
+            }
+            if (onAddMarker != null) {
+                TimelineToolChip(
+                    label = tr("标记"),
+                    checked = false,
+                    onClick = onAddMarker,
+                    action = true,
+                    tooltip = tr("在播放头添加时间线标记 (Shift+M)"),
+                )
+            }
             }
         }
 
@@ -1364,15 +1508,7 @@ private fun TimelineToolbar(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             TimelineTimecodeBadge(readPlayheadMs = readPlayheadMs, totalMs = totalMs)
-            Box(modifier = Modifier.width(0.8.dp).height(16.dp).background(EditorColors.Divider))
-            Text(
-                text = TimelineMetrics.formatZoomScale(pxPerSecond),
-                color = EditorColors.TextSecondary,
-                fontSize = 11.5.sp,
-                style = TabularNumberStyle,
-                maxLines = 1,
-                modifier = Modifier.padding(start = 2.dp),
-            )
+            Box(modifier = Modifier.padding(horizontal = 2.dp).width(1.dp).height(14.dp).background(EditorColors.Divider))
             if (onStepZoom != null) {
                 ToolIcon(
                     icon = Icons.Default.Remove,
@@ -1381,16 +1517,10 @@ private fun TimelineToolbar(
                     onClick = { onStepZoom(1f / 1.25f) },
                 )
             }
-            Slider(
+            TimelineZoomSlider(
                 value = TimelineMetrics.zoomForPxPerSecond(pxPerSecond, minPxPerSecond),
                 onValueChange = onZoomChange,
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = EditorColors.Accent,
-                    activeTrackColor = EditorColors.Accent,
-                    inactiveTrackColor = EditorColors.Raised,
-                ),
-                modifier = Modifier.width(96.dp),
+                modifier = Modifier.width(88.dp),
             )
             if (onStepZoom != null) {
                 ToolIcon(
@@ -1412,28 +1542,240 @@ private fun ToolIcon(
     onClick: () -> Unit,
     active: Boolean = false,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = when {
+        active && enabled -> EditorColors.AccentSoft
+        hovered && enabled -> EditorColors.Hover
+        else -> Color.Transparent
+    }
+    val tint = when {
+        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
+        active -> EditorColors.Accent
+        hovered -> EditorColors.TextPrimary
+        else -> EditorColors.TextSecondary
+    }
     AppTooltip(text = description) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(30.dp)) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(EditorDimens.RadiusControl)
+                .background(bg)
+                .hoverable(interaction)
+                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 imageVector = icon,
                 contentDescription = description,
-                modifier = Modifier.size(16.dp),
-                tint = when {
-                    !enabled -> EditorColors.TextSecondary.copy(alpha = 0.62f)
-                    active -> EditorColors.Accent
-                    else -> EditorColors.TextPrimary
-                },
+                modifier = Modifier.size(15.dp),
+                tint = tint,
             )
         }
     }
 }
 
 /**
- * 开关式小胶囊。
- *
- * 注意 [checked] 与 [enabled] 是**两件事**：
- * - [checked] 只管配色（开着绿底、关着灰底）；
- * - [enabled] 只管能不能点。
+ * 播放头处分割按钮（与剃刀剪刀工具视觉区分）：两侧片段方括号 + 中央垂直切线，对齐剪映分割语义。
+ */
+@Composable
+private fun SplitAtPlayheadButton(
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = if (hovered && enabled) EditorColors.Hover else Color.Transparent
+    val tint = when {
+        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
+        hovered -> EditorColors.TextPrimary
+        else -> EditorColors.TextSecondary
+    }
+    AppTooltip(text = description) {
+        Box(
+            modifier = Modifier
+                .size(26.dp)
+                .clip(EditorDimens.RadiusControl)
+                .background(bg)
+                .hoverable(interaction)
+                .semantics { contentDescription = description }
+                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    enabled = enabled,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(modifier = Modifier.size(14.dp)) {
+                val stroke = 1.4.dp.toPx()
+                val w = size.width
+                val h = size.height
+                val midX = w / 2f
+                val gap = 2.dp.toPx()
+                val top = 2.8.dp.toPx()
+                val bot = h - 2.8.dp.toPx()
+                val corner = 1.2.dp.toPx()
+                val bracketPath = Path().apply {
+                    moveTo(midX - gap, top)
+                    lineTo(corner + stroke / 2f, top)
+                    lineTo(stroke / 2f, top + corner)
+                    lineTo(stroke / 2f, bot - corner)
+                    lineTo(corner + stroke / 2f, bot)
+                    lineTo(midX - gap, bot)
+
+                    moveTo(midX + gap, top)
+                    lineTo(w - corner - stroke / 2f, top)
+                    lineTo(w - stroke / 2f, top + corner)
+                    lineTo(w - stroke / 2f, bot - corner)
+                    lineTo(w - corner - stroke / 2f, bot)
+                    lineTo(midX + gap, bot)
+                }
+                drawPath(
+                    path = bracketPath,
+                    color = tint,
+                    style = Stroke(width = stroke, cap = StrokeCap.Round),
+                )
+                drawLine(
+                    color = tint,
+                    start = Offset(midX, 0.8.dp.toPx()),
+                    end = Offset(midX, h - 0.8.dp.toPx()),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 极简细轨缩放滑块：2dp 低调轨道 + 9dp 小圆点滑块（悬停/拖拽放大至 11dp），支持点击定位、拖拽与无障碍调节。
+ */
+@Composable
+private fun TimelineZoomSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val clamped = value.coerceIn(0f, 1f)
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+    var focused by remember { mutableStateOf(false) }
+    val currentClamped by rememberUpdatedState(clamped)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    val trackColor = EditorColors.Divider
+    val activeTrackColor = EditorColors.Accent
+    val thumbColor = if (dragging || focused) EditorColors.Accent else EditorColors.TextPrimary
+    val haloColor = EditorColors.Accent.copy(alpha = if (dragging || focused) 0.28f else if (hovered) 0.16f else 0f)
+    val density = LocalDensity.current
+    val thumbPadPx = with(density) { 5.dp.toPx() }
+    val zoomLabel = tr("时间线缩放")
+
+    Box(
+        modifier = modifier
+            .height(24.dp)
+            .hoverable(interaction)
+            .onFocusChanged { focused = it.isFocused }
+            .onPreviewKeyEvent { event ->
+                if (event.type != KeyEventType.KeyDown) false else when (event.key) {
+                    Key.DirectionLeft, Key.DirectionDown -> {
+                        currentOnValueChange((currentClamped - 0.05f).coerceIn(0f, 1f))
+                        true
+                    }
+                    Key.DirectionRight, Key.DirectionUp -> {
+                        currentOnValueChange((currentClamped + 0.05f).coerceIn(0f, 1f))
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .pointerHoverIcon(PointerIcon.Hand)
+            .semantics {
+                contentDescription = zoomLabel
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, 0f..1f)
+                setProgress { target ->
+                    val next = target.coerceIn(0f, 1f)
+                    currentOnValueChange(next)
+                    true
+                }
+            }
+            .pointerInput(Unit) {
+                fun dispatch(localX: Float) {
+                    val usable = (size.width - thumbPadPx * 2f).coerceAtLeast(1f)
+                    val next = ((localX - thumbPadPx) / usable).coerceIn(0f, 1f)
+                    currentOnValueChange(next)
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    dragging = true
+                    down.consume()
+                    dispatch(down.position.x)
+                    try {
+                        horizontalDrag(down.id) { change ->
+                            change.consume()
+                            dispatch(change.position.x)
+                        }
+                    } finally {
+                        dragging = false
+                    }
+                }
+            },
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val midY = size.height / 2f
+            val trackH = 2.dp.toPx()
+            val startX = thumbPadPx
+            val endX = (size.width - thumbPadPx).coerceAtLeast(startX)
+            val usable = (endX - startX).coerceAtLeast(0f)
+            val thumbX = startX + usable * clamped
+            val r = CornerRadius(trackH / 2f, trackH / 2f)
+
+            drawRoundRect(
+                color = trackColor,
+                topLeft = Offset(startX, midY - trackH / 2f),
+                size = Size(usable, trackH),
+                cornerRadius = r,
+            )
+            if (thumbX > startX) {
+                drawRoundRect(
+                    color = activeTrackColor,
+                    topLeft = Offset(startX, midY - trackH / 2f),
+                    size = Size(thumbX - startX, trackH),
+                    cornerRadius = r,
+                )
+            }
+            if (haloColor.alpha > 0f) {
+                drawCircle(
+                    color = haloColor,
+                    radius = 8.dp.toPx(),
+                    center = Offset(thumbX, midY),
+                )
+            }
+            drawCircle(
+                color = thumbColor,
+                radius = if (dragging || hovered) 5.dp.toPx() else 4.dp.toPx(),
+                center = Offset(thumbX, midY),
+            )
+        }
+    }
+}
+
+/**
+ * 扁平低调工具开关/按钮（对齐剪映 12.0）：
+ * 静息态无边框透明，悬停态 `EditorColors.Hover`，激活态 `EditorColors.AccentSoft` + `EditorColors.Accent` 文案。
  */
 @Composable
 internal fun TimelineToolChip(
@@ -1441,39 +1783,68 @@ internal fun TimelineToolChip(
     checked: Boolean,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    /** 动作按钮（如「适配」）不是开关，不该亮绿底。 */
+    /** 动作按钮（如「适配」）默认不亮起，仅在 [checked]=true 时显示激活态。 */
     action: Boolean = false,
     tooltip: String? = null,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val background = when {
-        checked -> EditorColors.Accent
-        else -> EditorColors.Raised
+        checked && enabled -> EditorColors.AccentSoft
+        checked -> EditorColors.AccentSoft.copy(alpha = 0.55f)
+        hovered && enabled -> EditorColors.Hover
+        else -> Color.Transparent
     }
     val textColor = when {
-        checked -> EditorColors.OnAccent
-        action -> EditorColors.Accent
+        checked -> EditorColors.Accent
+        hovered && enabled -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
     var focused by remember { mutableStateOf(false) }
-    val control = if (action) Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-    else Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = { onClick() })
+    val control = if (action) {
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            role = Role.Button,
+            onClick = onClick,
+        )
+    } else {
+        Modifier.toggleable(
+            value = checked,
+            interactionSource = interaction,
+            indication = null,
+            enabled = enabled,
+            role = Role.Switch,
+            onValueChange = { onClick() },
+        )
+    }
     val chipContent: @Composable () -> Unit = {
         Box(
             modifier = Modifier
                 .height(24.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(EditorDimens.RadiusControl)
                 .background(background)
+                .hoverable(interaction)
                 .border(
-                    width = if (focused) 1.5.dp else if (action && !checked) 1.dp else 0.dp,
-                    color = if (focused) EditorColors.TextPrimary else if (action && !checked) EditorColors.Accent.copy(alpha = 0.5f) else Color.Transparent,
-                    shape = RoundedCornerShape(12.dp),
+                    width = if (focused) 1.5.dp else 0.dp,
+                    color = if (focused) EditorColors.Accent else Color.Transparent,
+                    shape = EditorDimens.RadiusControl,
                 )
                 .onFocusChanged { focused = it.isFocused }
+                .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .then(control)
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 8.dp),
             contentAlignment = Alignment.Center,
         ) {
-            Text(label, color = if (enabled) textColor else textColor.copy(alpha = 0.62f), fontSize = 12.sp, lineHeight = 16.sp)
+            Text(
+                text = label,
+                color = if (enabled) textColor else textColor.copy(alpha = 0.45f),
+                fontSize = 11.5.sp,
+                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                lineHeight = 16.sp,
+                maxLines = 1,
+            )
         }
     }
     if (tooltip != null) {
@@ -1516,6 +1887,295 @@ private fun MarkRangeOverlay(
     }
 }
 
+/** 低饱和度时间线弹幕密度条（纯 EditorColors 语义色，复用视口高精分桶与礼物高光交互）。 */
+@Composable
+private fun CalmTimelineDensityStrip(
+    timestamps: List<Long>,
+    totalMillis: Long,
+    height: Dp,
+    onSeek: ((Long) -> Unit)?,
+    viewportStartFraction: Float,
+    viewportEndFraction: Float,
+    giftMarkers: List<GiftHighlightMarker>,
+    onGiftMarkerClick: ((GiftHighlightMarker) -> Unit)?,
+    onGiftMarkerClip: ((GiftHighlightMarker) -> Unit)?,
+    visibleWidthPx: Int?,
+    visibleLeftInStripProvider: (() -> Float)?,
+    modifier: Modifier = Modifier,
+) {
+    if ((timestamps.isEmpty() && giftMarkers.isEmpty()) || totalMillis <= 0L) return
+
+    val startFrac = viewportStartFraction.coerceIn(0f, 1f)
+    val endFrac = viewportEndFraction.coerceIn(startFrac, 1f)
+    val isWindowed = startFrac > 0.0001f || endFrac < 0.9999f
+
+    val sortedTimestamps = remember(timestamps, isWindowed) {
+        if (!isWindowed) {
+            timestamps
+        } else {
+            var sorted = true
+            for (i in 1 until timestamps.size) {
+                if (timestamps[i] < timestamps[i - 1]) {
+                    sorted = false
+                    break
+                }
+            }
+            if (sorted) timestamps else timestamps.sorted()
+        }
+    }
+    val windowStartMs = if (isWindowed) (startFrac.toDouble() * totalMillis.toDouble()).toLong().coerceIn(0L, totalMillis) else 0L
+    val windowEndMs = if (isWindowed) (endFrac.toDouble() * totalMillis.toDouble()).toLong().coerceIn(windowStartMs, totalMillis) else totalMillis
+    val windowDurationMs = (windowEndMs - windowStartMs).coerceAtLeast(1L)
+
+    val normalBarColor = EditorColors.TextTertiary
+    val peakBarColor = EditorColors.Accent
+    val burstBarColor = EditorColors.Warning
+    val markerColor = EditorColors.Warning.copy(alpha = 0.85f)
+    val markerLineColor = EditorColors.Warning.copy(alpha = 0.45f)
+    val tooltipBg = EditorColors.OverlaySurface
+    val tooltipBorder = EditorColors.Divider
+    val tooltipTextColor = EditorColors.TextPrimary
+
+    val measurer = rememberTextMeasurer()
+    val language = LocalAppLanguage.current
+    val currentLanguage by rememberUpdatedState(language)
+    val currentOnSeek by rememberUpdatedState(onSeek)
+    val currentOnGiftMarkerClick by rememberUpdatedState(onGiftMarkerClick)
+    val currentOnGiftMarkerClip by rememberUpdatedState(onGiftMarkerClip)
+    val currentVisibleWidthPx by rememberUpdatedState(visibleWidthPx)
+    val currentVisibleLeftProvider by rememberUpdatedState(visibleLeftInStripProvider)
+    val hoverXState = remember { mutableStateOf<Float?>(null) }
+
+    val tooltipStyle = remember(tooltipTextColor) {
+        TextStyle(
+            fontFamily = DesktopFontFamily,
+            fontSize = 10.sp,
+            color = tooltipTextColor,
+            fontFeatureSettings = "tnum",
+        )
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().height(height)) {
+        val widthPx = constraints.maxWidth
+        val buckets = remember(sortedTimestamps, totalMillis, widthPx, isWindowed, windowStartMs, windowEndMs) {
+            if (!isWindowed) {
+                densityBucketsFor(sortedTimestamps, totalMillis, widthPx)
+            } else {
+                windowedDensityBuckets(
+                    sortedTimestamps = sortedTimestamps,
+                    totalMillis = totalMillis,
+                    windowStartMs = windowStartMs,
+                    windowEndMs = windowEndMs,
+                    viewportPx = widthPx,
+                )
+            }
+        }
+        val visibleMarkers = remember(giftMarkers, windowStartMs, windowEndMs) {
+            giftMarkers.filter { it.atMillis in windowStartMs..windowEndMs }
+        }
+        if (buckets.isEmpty() && visibleMarkers.isEmpty() && !isWindowed) return@BoxWithConstraints
+
+        val density = LocalDensity.current
+        val markerTolerancePx = with(density) { 10.dp.toPx() }
+        val markerRadiusPx = with(density) { 2.8.dp.toPx() }
+        val currentBuckets by rememberUpdatedState(buckets)
+        val currentMarkers by rememberUpdatedState(visibleMarkers)
+        val currentWidthPx by rememberUpdatedState(widthPx)
+        val currentWindowStartMs by rememberUpdatedState(windowStartMs)
+        val currentWindowEndMs by rememberUpdatedState(windowEndMs)
+        val currentWindowDurationMs by rememberUpdatedState(windowDurationMs)
+        val currentMarkerTolerancePx by rememberUpdatedState(markerTolerancePx)
+
+        fun timeToX(ms: Long, w: Float): Float {
+            if (w <= 0f) return 0f
+            return (((ms - currentWindowStartMs).toDouble() / currentWindowDurationMs.toDouble()) * w)
+                .toFloat()
+                .coerceIn(0f, w)
+        }
+
+        fun xToTime(x: Float, w: Float): Long {
+            if (w <= 0f) return currentWindowStartMs
+            val frac = (x / w).coerceIn(0f, 1f).toDouble()
+            return (currentWindowStartMs + (currentWindowDurationMs.toDouble() * frac).roundToLong())
+                .coerceIn(currentWindowStartMs, currentWindowEndMs)
+        }
+
+        fun markerAt(x: Float, w: Float): GiftHighlightMarker? {
+            if (currentMarkers.isEmpty() || w <= 0f) return null
+            return currentMarkers
+                .map { it to abs(timeToX(it.atMillis, w) - x) }
+                .filter { it.second <= currentMarkerTolerancePx }
+                .minByOrNull { it.second }
+                ?.first
+        }
+
+        fun bucketAt(ms: Long): DensityBucket? {
+            if (currentBuckets.isEmpty()) return null
+            var lo = 0
+            var hi = currentBuckets.lastIndex
+            while (lo <= hi) {
+                val mid = (lo + hi) ushr 1
+                val b = currentBuckets[mid]
+                when {
+                    ms < b.startMillis -> hi = mid - 1
+                    ms >= b.endMillis -> lo = mid + 1
+                    else -> return b
+                }
+            }
+            return currentBuckets.lastOrNull { it.endMillis == ms }
+        }
+
+        val tooltipCache = remember(widthPx, tooltipStyle, measurer) {
+            object : LinkedHashMap<String, TextLayoutResult>(64, 0.75f, true) {
+                override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TextLayoutResult>?): Boolean =
+                    size > 64
+            }
+        }
+
+        val contextMenuItems = remember(hoverXState) {
+            {
+                val hx = hoverXState.value
+                val clip = currentOnGiftMarkerClip
+                val w = currentWidthPx
+                if (hx != null && clip != null && w > 0) {
+                    val m = markerAt(hx, w.toFloat())
+                    if (m != null) listOf(ContextMenuItem(I18nCatalog.tr(currentLanguage, "按此切高光")) { clip(m) })
+                    else emptyList()
+                } else {
+                    emptyList()
+                }
+            }
+        }
+
+        ContextMenuArea(items = contextMenuItems) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerHoverIcon(
+                        if (onSeek != null || onGiftMarkerClick != null || onGiftMarkerClip != null) PointerIcon.Hand
+                        else PointerIcon.Default,
+                    )
+                    .pointerInput(totalMillis, markerTolerancePx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                            val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                            if (size.width <= 0) return@awaitEachGesture
+                            val marker = markerAt(up.position.x, size.width.toFloat())
+                            val onMarker = currentOnGiftMarkerClick
+                            if (marker != null && onMarker != null) {
+                                onMarker(marker)
+                            } else {
+                                currentOnSeek?.invoke(xToTime(up.position.x, size.width.toFloat()))
+                            }
+                        }
+                    }
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                when (event.type) {
+                                    PointerEventType.Exit, PointerEventType.Scroll -> {
+                                        if (hoverXState.value != null) hoverXState.value = null
+                                    }
+                                    PointerEventType.Enter, PointerEventType.Move, PointerEventType.Press, PointerEventType.Release -> {
+                                        val pos = event.changes.firstOrNull()?.position
+                                        val nextX = if (pos == null || size.width <= 0 ||
+                                            pos.x < 0f || pos.x > size.width.toFloat() ||
+                                            pos.y < 0f || pos.y > size.height.toFloat()
+                                        ) null else pos.x
+                                        if (hoverXState.value != nextX) hoverXState.value = nextX
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    },
+            ) {
+                if (size.width <= 0f || size.height <= 0f) return@Canvas
+                val usableHeight = (size.height - 10.dp.toPx()).coerceAtLeast(4f)
+                val gap = 1.dp.toPx()
+                val bottomPad = 1.dp.toPx()
+                val baseLineY = size.height - bottomPad
+
+                for (bucket in currentBuckets) {
+                    if (bucket.count == 0) continue
+                    val (x0, x1) = bucketPixelRange(bucket, currentWindowStartMs, currentWindowDurationMs, size.width)
+                    val drawW = (x1 - x0 - gap).coerceAtLeast(1f)
+                    val h = (bucket.ratio * usableHeight).coerceAtLeast(2f)
+                    val barColor = when {
+                        bucket.ratio >= 0.92f -> burstBarColor.copy(alpha = 0.72f)
+                        bucket.ratio >= 0.72f -> peakBarColor.copy(alpha = 0.55f + (bucket.ratio - 0.72f) * 0.85f)
+                        else -> normalBarColor.copy(alpha = 0.22f + bucket.ratio * 0.30f)
+                    }
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(x0, baseLineY - h),
+                        size = Size(drawW, h),
+                        cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx()),
+                    )
+                }
+
+                val r = markerRadiusPx.coerceAtMost(size.height / 2f)
+                val strokeW = 1.dp.toPx()
+                for (marker in currentMarkers) {
+                    val x = timeToX(marker.atMillis, size.width)
+                    drawLine(
+                        color = markerLineColor,
+                        start = Offset(x, r * 2f + 1.dp.toPx()),
+                        end = Offset(x, baseLineY),
+                        strokeWidth = strokeW,
+                    )
+                    val diamond = Path().apply {
+                        moveTo(x, 1.dp.toPx())
+                        lineTo(x + r, 1.dp.toPx() + r)
+                        lineTo(x, 1.dp.toPx() + r * 2f)
+                        lineTo(x - r, 1.dp.toPx() + r)
+                        close()
+                    }
+                    drawPath(path = diamond, color = markerColor)
+                }
+
+                val hx = hoverXState.value ?: return@Canvas
+                val hoverMs = xToTime(hx, size.width)
+                val hoverBucket = bucketAt(hoverMs)
+                val hoverMarker = markerAt(hx, size.width)
+                val lang = currentLanguage
+                val label = if (hoverMarker != null) {
+                    val base = "${formatClock(hoverMarker.atMillis)} · ${hoverMarker.title}"
+                    if (currentOnGiftMarkerClip != null) I18nCatalog.format(lang, "{0} · 右键切高光", base) else base
+                } else {
+                    hoverBucket?.let { I18nCatalog.format(lang, "{0} · {1} 条", formatClock(it.startMillis), it.count) }
+                } ?: return@Canvas
+
+                val boundsW = if (currentVisibleWidthPx != null) minOf(currentVisibleWidthPx!!, size.width.toInt()) else size.width.toInt()
+                if (boundsW <= 12) return@Canvas
+                val padX = 5.dp.toPx()
+                val padY = 2.dp.toPx()
+                val cacheKey = "$boundsW|$label"
+                val layout = tooltipCache[cacheKey] ?: measurer.measure(
+                    label,
+                    tooltipStyle,
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = 1,
+                    constraints = Constraints(maxWidth = (boundsW - padX * 2f).toInt().coerceAtLeast(1)),
+                ).also { tooltipCache[cacheKey] = it }
+                val boxW = layout.size.width + padX * 2f
+                val boxH = (layout.size.height + padY * 2f).coerceAtMost(size.height - 2.dp.toPx())
+                val visLeft = currentVisibleLeftProvider?.invoke()?.coerceIn(0f, size.width) ?: 0f
+                val visWidth = currentVisibleWidthPx?.toFloat() ?: size.width
+                val visRight = (visLeft + visWidth).coerceIn(visLeft, size.width)
+                val left = (hx - boxW / 2f).coerceIn(visLeft, (visRight - boxW).coerceAtLeast(visLeft))
+                val top = 1.dp.toPx()
+                val cr = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                drawRoundRect(color = tooltipBg, topLeft = Offset(left, top), size = Size(boxW, boxH), cornerRadius = cr)
+                drawRoundRect(color = tooltipBorder, topLeft = Offset(left, top), size = Size(boxW, boxH), cornerRadius = cr, style = Stroke(width = 0.8.dp.toPx()))
+                drawText(layout, topLeft = Offset(left + padX, top + (boxH - layout.size.height) / 2f))
+            }
+        }
+    }
+}
+
 /** 礼物打点与主轨共用视口坐标，绝不创建整场录播宽度的布局节点。 */
 @Composable
 private fun GiftMarkerStrip(
@@ -1531,7 +2191,8 @@ private fun GiftMarkerStrip(
     if (totalMillis <= 0L || markers.isEmpty()) return
     val language = LocalAppLanguage.current
     val density = LocalDensity.current
-    val markerColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
+    val markerColor = EditorColors.Warning
+    val dividerColor = EditorColors.Divider
     val maxChipWidth = 112.dp
     val maxChipWidthPx = with(density) { maxChipWidth.toPx() }
     val topOffsetPx = with(density) { 1.dp.roundToPx() }
@@ -1539,9 +2200,15 @@ private fun GiftMarkerStrip(
         modifier = modifier
             .height(24.dp)
             .clipToBounds()
-            .clip(RoundedCornerShape(5.dp))
-            .background(EditorColors.Background.copy(alpha = 0.90f))
-            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(5.dp)),
+            .background(EditorColors.Track)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawRect(
+                    color = dividerColor,
+                    topLeft = Offset(0f, size.height - stroke),
+                    size = Size(size.width, stroke),
+                )
+            },
     ) {
         markers.forEach { marker ->
             key(marker.id) {
@@ -1552,6 +2219,8 @@ private fun GiftMarkerStrip(
                     if (marker.subtitle.isNotBlank()) append("\n").append(marker.subtitle)
                     append("\n").append(I18nCatalog.format(language, "推荐区间：{0}", rangeText))
                 }
+                val interaction = remember { MutableInteractionSource() }
+                val hovered by interaction.collectIsHoveredAsState()
                 Box(
                     modifier = Modifier
                         .layout { measurable, constraints ->
@@ -1584,25 +2253,32 @@ private fun GiftMarkerStrip(
                         ) {
                             Row(
                                 modifier = Modifier
-                                    .height(22.dp)
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(EditorColors.Raised.copy(alpha = 0.96f))
-                                    .border(0.7.dp, markerColor.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
+                                    .height(21.dp)
+                                    .clip(EditorDimens.RadiusControl)
+                                    .background(if (hovered) EditorColors.Hover else Color.Transparent)
+                                    .hoverable(interaction)
                                     .pointerHoverIcon(PointerIcon.Hand)
-                                    .clickable(enabled = onMarkerClick != null, role = Role.Button) { onMarkerClick?.invoke(marker) }
-                                    .padding(start = 5.dp, end = 6.dp),
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = null,
+                                        enabled = onMarkerClick != null,
+                                        role = Role.Button,
+                                    ) { onMarkerClick?.invoke(marker) }
+                                    .padding(horizontal = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Box(
-                                    modifier = Modifier.size(7.dp).graphicsLayer { rotationZ = 45f }
-                                        .background(markerColor, RoundedCornerShape(1.dp)),
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .graphicsLayer { rotationZ = 45f }
+                                        .background(markerColor.copy(alpha = if (hovered) 1f else 0.78f)),
                                 )
                                 Text(
                                     text = amount.ifBlank { marker.title.take(6) },
-                                    color = markerColor,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (hovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     style = TabularNumberStyle,
@@ -1635,8 +2311,13 @@ private fun TrackHead(
     onToggleMainLocked: (() -> Unit)? = null,
     onToggleMainMuted: (() -> Unit)? = null,
     onToggleDanmakuCollapse: (() -> Unit)? = null,
+    audioSegmentCount: Int = 0,
+    audioLaneCount: Int = 1,
+    textOverlayCount: Int = 0,
+    pipOverlayCount: Int = 0,
 ) {
-    val giftColor = GiftBannerLogic.tierColorsFor(50.0, 0).accentBg
+    val giftColor = EditorColors.Warning
+    val dividerColor = EditorColors.Divider
     val hasInteractiveTrackControls = showSubtitleTrack ||
         onToggleSubtitleHidden != null ||
         onToggleSubtitleLocked != null ||
@@ -1644,12 +2325,21 @@ private fun TrackHead(
         onToggleMainLocked != null ||
         onToggleMainMuted != null ||
         onToggleDanmakuCollapse != null
-    val headWidth = if (hasInteractiveTrackControls) 96.dp else 80.dp
+    // 无交互控件时保持 90.dp（等于旧 80.dp 轨头 + 10.dp 左边距），确保视口自动适配宽度的像素契约一致
+    val headWidth = if (hasInteractiveTrackControls) 120.dp else 90.dp
     Column(
         modifier = Modifier
             .width(headWidth)
             .fillMaxHeight()
-            .padding(end = 6.dp),
+            .background(EditorColors.Panel)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawRect(
+                    color = dividerColor,
+                    topLeft = Offset(size.width - stroke, 0f),
+                    size = Size(stroke, size.height),
+                )
+            },
     ) {
         Column(
             modifier = Modifier
@@ -1658,16 +2348,26 @@ private fun TrackHead(
                 .verticalScroll(verticalScrollState),
         ) {
             Box(
-                modifier = Modifier.fillMaxWidth().height(24.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp)
+                    .drawBehind {
+                        val stroke = 1.dp.toPx()
+                        drawRect(
+                            color = dividerColor,
+                            topLeft = Offset(0f, size.height - stroke),
+                            size = Size(size.width, stroke),
+                        )
+                    }
+                    .padding(start = 10.dp, end = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
                     text = tr("时间刻度"),
                     color = EditorColors.TextSecondary,
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 6.dp),
                 )
             }
             if (showDensityRow) {
@@ -1675,15 +2375,21 @@ private fun TrackHead(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(30.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(EditorColors.Raised.copy(alpha = 0.45f))
-                        .padding(horizontal = 5.dp),
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(
+                                color = dividerColor,
+                                topLeft = Offset(0f, size.height - stroke),
+                                size = Size(size.width, stroke),
+                            )
+                        }
+                        .padding(start = 10.dp, end = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = tr("弹幕高能"),
-                        color = EditorColors.Accent.copy(alpha = 0.90f),
+                        color = EditorColors.TextSecondary,
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
@@ -1706,9 +2412,15 @@ private fun TrackHead(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(24.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(EditorColors.Raised.copy(alpha = 0.45f))
-                        .padding(horizontal = 6.dp),
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(
+                                color = dividerColor,
+                                topLeft = Offset(0f, size.height - stroke),
+                                size = Size(size.width, stroke),
+                            )
+                        }
+                        .padding(start = 10.dp, end = 6.dp),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Text(
@@ -1722,16 +2434,55 @@ private fun TrackHead(
                 }
                 Spacer(modifier = Modifier.height(4.dp))
             }
+            if (textOverlayCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(OVERLAY_TRACK_HEIGHT_DP)
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(dividerColor, Offset(0f, size.height - stroke), Size(size.width, stroke))
+                        }
+                        .padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(tr("文字"), color = EditorColors.Warning, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text("$textOverlayCount", color = EditorColors.TextTertiary, fontSize = 9.5.sp, style = TabularNumberStyle)
+                }
+            }
+            if (pipOverlayCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(OVERLAY_TRACK_HEIGHT_DP)
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(dividerColor, Offset(0f, size.height - stroke), Size(size.width, stroke))
+                        }
+                        .padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(tr("画中画"), color = EditorColors.Accent, fontSize = 10.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text("$pipOverlayCount", color = EditorColors.TextTertiary, fontSize = 9.5.sp, style = TabularNumberStyle)
+                }
+            }
             if (showSubtitleTrack) {
                 val subHeight = subtitleTrackHeightDp(subtitleLaneCount)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(subHeight)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(EditorColors.SubtitleClipBase.copy(alpha = 0.42f))
-                        .border(0.7.dp, EditorColors.SubtitleClipStroke.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(
+                                color = dividerColor,
+                                topLeft = Offset(0f, size.height - stroke),
+                                size = Size(size.width, stroke),
+                            )
+                        }
+                        .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Row(
@@ -1741,21 +2492,22 @@ private fun TrackHead(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier.weight(1f),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Subtitles,
                                 contentDescription = null,
                                 tint = EditorColors.SubtitleClipStroke,
-                                modifier = Modifier.size(11.dp),
+                                modifier = Modifier.size(12.dp),
                             )
                             Text(
                                 text = tr("字幕"),
                                 color = EditorColors.TextPrimary,
-                                fontSize = 10.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -1791,6 +2543,7 @@ private fun TrackHead(
                             color = EditorColors.TextSecondary,
                             fontSize = 10.sp,
                             style = TabularNumberStyle,
+                            modifier = Modifier.padding(top = 2.dp, start = 1.dp),
                         )
                     }
                 }
@@ -1800,9 +2553,15 @@ private fun TrackHead(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(76.dp)
-                    .background(EditorColors.Raised.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                    .border(0.8.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 5.dp, vertical = 6.dp),
+                    .drawBehind {
+                        val stroke = 1.dp.toPx()
+                        drawRect(
+                            color = dividerColor,
+                            topLeft = Offset(0f, size.height - stroke),
+                            size = Size(size.width, stroke),
+                        )
+                    }
+                    .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
@@ -1849,8 +2608,375 @@ private fun TrackHead(
                     }
                 }
             }
+            if (audioSegmentCount > 0) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(audioTrackHeightDp(audioLaneCount.coerceAtLeast(1)).dp)
+                        .drawBehind {
+                            val stroke = 1.dp.toPx()
+                            drawRect(
+                                color = dividerColor,
+                                topLeft = Offset(0f, size.height - stroke),
+                                size = Size(size.width, stroke),
+                            )
+                        }
+                        .padding(start = 10.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MusicNote,
+                        contentDescription = null,
+                        tint = EditorColors.Accent,
+                        modifier = Modifier.size(12.dp),
+                    )
+                    Text(
+                        text = tr("音频"),
+                        color = EditorColors.TextPrimary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$audioSegmentCount",
+                        color = EditorColors.TextSecondary,
+                        fontSize = 10.sp,
+                        style = TabularNumberStyle,
+                    )
+                }
+            }
         }
         Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+private const val AUDIO_LANE_HEIGHT_DP = 28
+private const val AUDIO_LANE_GAP_DP = 2
+private const val AUDIO_TRACK_PAD_V_DP = 2
+private const val MAX_AUDIO_LANES = 4
+
+internal data class AudioLaneAssignment(
+    val segment: ClipAudioSegment,
+    val lane: Int,
+)
+
+/** 贪心多泳道排布：重叠的独立音频片段自动错层排列，避免互相遮挡。 */
+internal fun assignAudioLanes(segments: List<ClipAudioSegment>): Pair<List<AudioLaneAssignment>, Int> {
+    if (segments.isEmpty()) return emptyList<AudioLaneAssignment>() to 0
+    val sorted = segments.sortedWith(compareBy<ClipAudioSegment> { it.startAtMillis }.thenBy { it.id })
+    val laneEndMs = LongArray(MAX_AUDIO_LANES) { Long.MIN_VALUE }
+    val out = ArrayList<AudioLaneAssignment>(sorted.size)
+    var maxLane = 0
+    for (seg in sorted) {
+        val start = seg.startAtMillis.coerceAtLeast(0L)
+        val end = start + seg.durationMillis.coerceAtLeast(1L)
+        var picked = -1
+        for (l in 0 until MAX_AUDIO_LANES) {
+            if (laneEndMs[l] <= start) {
+                picked = l
+                break
+            }
+        }
+        val lane = if (picked >= 0) picked else (laneEndMs.indices.minByOrNull { laneEndMs[it] } ?: 0)
+        laneEndMs[lane] = maxOf(laneEndMs[lane], end)
+        if (lane > maxLane) maxLane = lane
+        out += AudioLaneAssignment(seg, lane)
+    }
+    return out to (maxLane + 1)
+}
+
+internal fun audioTrackHeightDp(laneCount: Int): Int {
+    if (laneCount <= 0) return 0
+    return AUDIO_TRACK_PAD_V_DP * 2 + laneCount * AUDIO_LANE_HEIGHT_DP + (laneCount - 1) * AUDIO_LANE_GAP_DP
+}
+
+@Composable
+private fun AudioTrackContent(
+    audioSegments: List<ClipAudioSegment>,
+    selectedAudioId: String?,
+    pxPerSecond: Float,
+    scrollPxState: State<Float>,
+    viewportWidthPx: Float,
+    audioLabelOf: ((ClipAudioSegment) -> String)?,
+    onSelectAudio: ((String?) -> Unit)?,
+    onMoveAudio: ((audioId: String, newStartAtMillis: Long) -> Unit)?,
+    onDeleteAudio: ((audioId: String) -> Unit)?,
+    onToggleAudioMute: ((audioId: String) -> Unit)?,
+    onToggleAudioDisabled: ((audioId: String) -> Unit)?,
+) {
+    val density = LocalDensity.current
+    val language = LocalAppLanguage.current
+    val laneLayout = remember(audioSegments) { assignAudioLanes(audioSegments) }
+    val assignments = laneLayout.first
+    val laneCount = laneLayout.second.coerceAtLeast(1)
+    val trackHeightDp = audioTrackHeightDp(laneCount).dp
+    val effectiveViewport = if (viewportWidthPx > 0f) viewportWidthPx else 1280f
+    val scrollPx = scrollPxState.value
+    val minBarWidthPx = with(density) { 8.dp.toPx() }
+    val basePadTopPx = with(density) { (AUDIO_TRACK_PAD_V_DP + 2).dp.roundToPx() }
+    val laneStepPx = with(density) { (AUDIO_LANE_HEIGHT_DP + AUDIO_LANE_GAP_DP).dp.roundToPx() }
+    val minLabelWidthPx = with(density) { 26.dp.toPx() }
+    val minVolumeWidthPx = with(density) { 64.dp.toPx() }
+    val dividerColor = EditorColors.Divider
+    val accentColor = EditorColors.Accent
+    val accentSoft = EditorColors.AccentSoft
+
+    var draggingAudioId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    val currentPxPerSecond by rememberUpdatedState(pxPerSecond)
+    val currentOnSelectAudio by rememberUpdatedState(onSelectAudio)
+    val currentOnMoveAudio by rememberUpdatedState(onMoveAudio)
+    val currentOnDeleteAudio by rememberUpdatedState(onDeleteAudio)
+    val currentOnToggleAudioMute by rememberUpdatedState(onToggleAudioMute)
+    val currentOnToggleAudioDisabled by rememberUpdatedState(onToggleAudioDisabled)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(trackHeightDp)
+            .background(EditorColors.Track)
+            .drawBehind {
+                val stroke = 1.dp.toPx()
+                drawRect(
+                    color = dividerColor,
+                    topLeft = Offset(0f, size.height - stroke),
+                    size = Size(size.width, stroke),
+                )
+            }
+            .clipToBounds()
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                    val up = waitForUpOrCancellation() ?: return@awaitEachGesture
+                    if (!up.isConsumed) {
+                        currentOnSelectAudio?.invoke(null)
+                    }
+                }
+            },
+    ) {
+        assignments.forEach { assignment ->
+            val seg = assignment.segment
+            val topOffsetPx = basePadTopPx + assignment.lane * laneStepPx
+            val isDraggingThisPre = seg.id == draggingAudioId
+            val rawLeftPre = TimelineMetrics.xForTime(seg.startAtMillis.coerceAtLeast(0L), pxPerSecond)
+            val rawWidthPre = TimelineMetrics.xForTime(seg.durationMillis.coerceAtLeast(0L), pxPerSecond)
+                .coerceAtLeast(minBarWidthPx)
+            val contentLeftPre = if (isDraggingThisPre) (rawLeftPre + dragOffsetPx).coerceAtLeast(0f) else rawLeftPre
+            val slicePre = TimelineMetrics.viewportSlice(contentLeftPre, rawWidthPre, scrollPx, effectiveViewport)
+            if (slicePre.widthPx <= 0f && !isDraggingThisPre) return@forEach
+            key(seg.id) {
+                val isSelected = seg.id == selectedAudioId
+                val isDraggingThis = isDraggingThisPre
+                val rawWidthPx = rawWidthPre
+                val contentLeftPx = contentLeftPre
+                val slice = slicePre
+
+                val localLeft = contentLeftPx - scrollPx
+                val showsLeftEdge = localLeft >= -0.5f
+                val showsRightEdge = localLeft + rawWidthPx <= effectiveViewport + 0.5f
+                val barShape = RoundedCornerShape(
+                    topStart = if (showsLeftEdge) 4.dp else 0.dp,
+                    bottomStart = if (showsLeftEdge) 4.dp else 0.dp,
+                    topEnd = if (showsRightEdge) 4.dp else 0.dp,
+                    bottomEnd = if (showsRightEdge) 4.dp else 0.dp,
+                )
+                val borderColor = if (isSelected) accentColor else accentColor.copy(alpha = 0.55f)
+                val borderWidth = if (isSelected) 1.5.dp else 1.dp
+                val label = audioLabelOf?.invoke(seg) ?: seg.source.ref.substringAfterLast('/')
+                val currentStartAtMs by rememberUpdatedState(seg.startAtMillis)
+                val nonDefaultVolume = !seg.muted && abs(seg.volume - 1f) > 0.01f
+                val volumeText = if (nonDefaultVolume) "${(seg.volume * 100f).roundToInt()}%" else null
+                val fadeInRatio = if (seg.durationMillis > 0L) (seg.fadeInMillis.toFloat() / seg.durationMillis.toFloat()).coerceIn(0f, 1f) else 0f
+                val fadeOutRatio = if (seg.durationMillis > 0L) (seg.fadeOutMillis.toFloat() / seg.durationMillis.toFloat()).coerceIn(0f, 1f) else 0f
+                val barCoords = remember(seg.id) { CoordsHolder() }
+
+                ContextMenuArea(
+                    items = {
+                        buildList {
+                            if (currentOnToggleAudioMute != null) {
+                                add(
+                                    ContextMenuItem(I18nCatalog.tr(language, if (seg.muted) "取消静音" else "静音")) {
+                                        currentOnToggleAudioMute?.invoke(seg.id)
+                                    },
+                                )
+                            }
+                            if (currentOnToggleAudioDisabled != null) {
+                                add(
+                                    ContextMenuItem(I18nCatalog.tr(language, if (seg.disabled) "启用" else "禁用")) {
+                                        currentOnToggleAudioDisabled?.invoke(seg.id)
+                                    },
+                                )
+                            }
+                            if (currentOnDeleteAudio != null) {
+                                add(
+                                    ContextMenuItem(I18nCatalog.tr(language, "删除")) {
+                                        currentOnDeleteAudio?.invoke(seg.id)
+                                    },
+                                )
+                            }
+                        }
+                    },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(slice.leftPx.roundToInt(), topOffsetPx) }
+                            .width(with(density) { slice.widthPx.toDp() }.coerceAtLeast(1.dp))
+                            .height(24.dp)
+                            .onGloballyPositioned { barCoords.coords = it }
+                            .zIndex(if (isDraggingThis) 10f else if (isSelected) 2f else 1f)
+                            .graphicsLayer { alpha = if (seg.muted || seg.disabled) 0.45f else 1f }
+                            .clip(barShape)
+                            .background(accentSoft)
+                            .drawBehind {
+                                val fadeTint = accentColor.copy(alpha = 0.22f)
+                                if (fadeInRatio > 0f && showsLeftEdge) {
+                                    val w = (rawWidthPx * fadeInRatio).coerceAtMost(size.width)
+                                    val p = Path().apply {
+                                        moveTo(0f, 0f)
+                                        lineTo(w, 0f)
+                                        lineTo(0f, size.height)
+                                        close()
+                                    }
+                                    drawPath(p, color = fadeTint)
+                                }
+                                if (fadeOutRatio > 0f && showsRightEdge) {
+                                    val w = (rawWidthPx * fadeOutRatio).coerceAtMost(size.width)
+                                    val p = Path().apply {
+                                        moveTo(size.width, 0f)
+                                        lineTo(size.width - w, 0f)
+                                        lineTo(size.width, size.height)
+                                        close()
+                                    }
+                                    drawPath(p, color = fadeTint)
+                                }
+                            }
+                            .border(borderWidth, borderColor, barShape)
+                            .pointerHoverIcon(
+                                if (onMoveAudio != null) {
+                                    PointerIcon(Cursor.getPredefinedCursor(Cursor.MOVE_CURSOR))
+                                } else {
+                                    PointerIcon.Hand
+                                },
+                            )
+                            .semantics {
+                                role = Role.Button
+                                contentDescription = label
+                            }
+                            .pointerInput(seg.id) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    if (!currentEvent.isPrimaryMouseOrTouch(down)) return@awaitEachGesture
+                                    val downCoords = barCoords.coords
+                                    val downRootX = if (downCoords != null && downCoords.isAttached) {
+                                        downCoords.localToRoot(down.position).x
+                                    } else {
+                                        Float.NaN
+                                    }
+                                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                        change.consume()
+                                    }
+                                    if (drag == null) {
+                                        val upChange = currentEvent.changes.firstOrNull { it.id == down.id && !it.pressed }
+                                        if (upChange != null) {
+                                            upChange.consume()
+                                            currentOnSelectAudio?.invoke(seg.id)
+                                        }
+                                        return@awaitEachGesture
+                                    }
+                                    currentOnSelectAudio?.invoke(seg.id)
+                                    val moveHandler = currentOnMoveAudio ?: return@awaitEachGesture
+                                    val startAtMs = currentStartAtMs.coerceAtLeast(0L)
+                                    val scalePx = currentPxPerSecond
+                                    val minOffsetPx = -TimelineMetrics.xForTime(startAtMs, scalePx)
+                                    var totalDragPx = drag.position.x - down.position.x
+                                    val startDragCoords = barCoords.coords
+                                    if (downRootX.isFinite() && startDragCoords != null && startDragCoords.isAttached) {
+                                        totalDragPx = startDragCoords.localToRoot(drag.position).x - downRootX
+                                    }
+                                    draggingAudioId = seg.id
+                                    dragOffsetPx = totalDragPx.coerceAtLeast(minOffsetPx)
+                                    try {
+                                        val completed = horizontalDrag(drag.id) { change ->
+                                            val fallbackDx = change.positionChange().x
+                                            change.consume()
+                                            val coords = barCoords.coords
+                                            totalDragPx = if (downRootX.isFinite() && coords != null && coords.isAttached) {
+                                                coords.localToRoot(change.position).x - downRootX
+                                            } else {
+                                                totalDragPx + fallbackDx
+                                            }
+                                            dragOffsetPx = totalDragPx.coerceAtLeast(minOffsetPx)
+                                        }
+                                        if (completed && scalePx > 0f) {
+                                            val clampedOffset = totalDragPx.coerceAtLeast(minOffsetPx)
+                                            val deltaMs = (clampedOffset.toDouble() / scalePx.toDouble() * 1000.0).roundToLong()
+                                            if (deltaMs != 0L) {
+                                                moveHandler(seg.id, (startAtMs + deltaMs).coerceAtLeast(0L))
+                                            }
+                                        }
+                                    } finally {
+                                        draggingAudioId = null
+                                        dragOffsetPx = 0f
+                                    }
+                                }
+                            }
+                            .padding(horizontal = 5.dp),
+                    ) {
+                        if (slice.widthPx >= minLabelWidthPx) {
+                            Row(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = accentColor,
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    color = EditorColors.TextPrimary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (seg.disabled) {
+                                    Icon(
+                                        imageVector = Icons.Default.VisibilityOff,
+                                        contentDescription = null,
+                                        tint = EditorColors.TextSecondary,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                } else if (seg.muted) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.VolumeOff,
+                                        contentDescription = null,
+                                        tint = EditorColors.TextSecondary,
+                                        modifier = Modifier.size(10.dp),
+                                    )
+                                } else if (volumeText != null && slice.widthPx >= minVolumeWidthPx) {
+                                    Text(
+                                        text = volumeText,
+                                        color = EditorColors.TextSecondary,
+                                        fontSize = 9.5.sp,
+                                        style = TabularNumberStyle,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1861,20 +2987,38 @@ private fun TrackHeadMiniIcon(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = when {
+        active -> EditorColors.AccentSoft
+        hovered -> EditorColors.Hover
+        else -> Color.Transparent
+    }
+    val tint = when {
+        active -> EditorColors.Accent
+        hovered -> EditorColors.TextPrimary
+        else -> EditorColors.TextSecondary
+    }
     AppTooltip(text = tooltip) {
         Box(
             modifier = Modifier
                 .size(18.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(if (active) EditorColors.Accent.copy(alpha = 0.20f) else Color.Transparent)
+                .clip(EditorDimens.RadiusControl)
+                .background(bg)
+                .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(role = Role.Button, onClick = onClick),
+                .clickable(
+                    interactionSource = interaction,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                ),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = tooltip,
-                tint = if (active) EditorColors.Accent else EditorColors.TextSecondary,
+                tint = tint,
                 modifier = Modifier.size(12.dp),
             )
         }
@@ -1894,10 +3038,7 @@ private fun TimelineTimecodeBadge(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(EditorColors.Raised.copy(alpha = 0.72f))
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+        modifier = Modifier.padding(horizontal = 4.dp),
     ) {
         Text(
             text = TimelineMetrics.formatPreciseTimecode(currentMs),
@@ -1943,15 +3084,15 @@ private fun TimeRuler(
     val rulerCoords = remember { CoordsHolder() }
 
     // 在 Composable 作用域捕获双主题颜色，安全传给非 Composable DrawScope
-    val labelColor = EditorColors.TextSecondary
-    val majorTickColor = EditorColors.TextSecondary.copy(alpha = 0.45f)
+    val labelColor = EditorColors.TextTertiary
+    val majorTickColor = EditorColors.TextTertiary.copy(alpha = 0.65f)
     val minorTickColor = EditorColors.Divider
     val dividerColor = EditorColors.Divider
     val measurer = rememberTextMeasurer()
     val labelStyle = remember(labelColor) {
         TextStyle(
             fontFamily = DesktopFontFamily,
-            fontSize = 11.sp,
+            fontSize = 10.5.sp,
             color = labelColor,
             fontFeatureSettings = "tnum",
         )
@@ -2068,8 +3209,8 @@ private fun TimeRuler(
         val subDivisions = TimelineMetrics.rulerSubdivisions(pxPerSecond, stepSeconds)
         val subStepMs = (stepSeconds.toLong() * 1000L) / subDivisions.toLong()
         val labelPadX = 4.dp.toPx()
-        val labelTopY = 1.dp.toPx()
-        val dividerHeight = 0.8.dp.toPx()
+        val labelTopY = 2.dp.toPx()
+        val dividerHeight = 1.dp.toPx()
         val minLabelGapPx = 6.dp.toPx()
         var lastDrawnLabelRight = Float.NEGATIVE_INFINITY
 
@@ -2174,6 +3315,8 @@ private fun TrackContent(
     onToggleMute: ((Int) -> Unit)? = null,
     canTrimLeft: Boolean = false,
     canTrimRight: Boolean = false,
+    selectedTransitionIndex: Int? = null,
+    onSelectTransition: ((seamIndex: Int) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val language = LocalAppLanguage.current
@@ -2242,11 +3385,11 @@ private fun TrackContent(
                 trackLeftInRoot = bounds.left
                 onTrackBounds(bounds)
             }
-            .background(EditorColors.Background, RoundedCornerShape(8.dp))
+            .background(EditorColors.Background)
             .then(
                 if (emptyDropHighlight) {
                     val borderColor = if (externalDropSnapped) EditorColors.SnapGuide else EditorColors.Accent
-                    Modifier.border(1.5.dp, borderColor, RoundedCornerShape(8.dp))
+                    Modifier.border(1.5.dp, borderColor, EditorDimens.RadiusControl)
                 } else {
                     Modifier
                 },
@@ -2892,6 +4035,92 @@ private fun TrackContent(
                     }
                 }
 
+                // 相邻片段接缝转场角标（仅多段、未锁轨、非剃刀模式、非隐藏、未拖拽且两侧宽度充足时显示，zIndex 5f）
+                if (onSelectTransition != null && !mainTrackLocked && toolMode != EditorToolMode.RAZOR &&
+                    segments.size >= 2 && activeDraggingIndex == -1 && resizingIndex == -1
+                ) {
+                    val badgeSizeDp = 18.dp
+                    val badgeSizePx = with(density) { badgeSizeDp.toPx() }
+                    val minNeighborWidthPx = with(density) { 28.dp.toPx() }
+                    for (seamIdx in 0 until segments.lastIndex) {
+                        val leftSpan = spans.getOrNull(seamIdx) ?: continue
+                        val rightSpan = spans.getOrNull(seamIdx + 1) ?: continue
+                        if (leftSpan.widthPx < minNeighborWidthPx || rightSpan.widthPx < minNeighborWidthPx) continue
+                        val prevSeg = segments[seamIdx]
+                        val nextSeg = segments[seamIdx + 1]
+                        if (prevSeg.disabled || nextSeg.disabled) continue
+                        val screenSeamX = rightSpan.leftPx - scrollPx
+                        if (screenSeamX < -badgeSizePx || screenSeamX > effectiveViewport + badgeSizePx) continue
+                        val activeTr = effectiveTransitionBetween(prevSeg, nextSeg)
+                        val isSelectedSeam = selectedTransitionIndex == seamIdx
+                        key("seam-tr-${prevSeg.id}-${nextSeg.id}") {
+                            val seamInteraction = remember { MutableInteractionSource() }
+                            val seamHovered by seamInteraction.collectIsHoveredAsState()
+                            val badgeBg = when {
+                                isSelectedSeam -> EditorColors.Accent
+                                activeTr != null -> EditorColors.AccentSoft
+                                seamHovered -> EditorColors.Hover
+                                else -> EditorColors.Raised.copy(alpha = 0.85f)
+                            }
+                            val badgeBorder = when {
+                                isSelectedSeam || activeTr != null -> EditorColors.Accent
+                                seamHovered -> EditorColors.TextSecondary
+                                else -> EditorColors.Divider
+                            }
+                            val iconTint = when {
+                                isSelectedSeam -> EditorColors.OnAccent
+                                activeTr != null -> EditorColors.Accent
+                                else -> EditorColors.TextSecondary
+                            }
+                            AppTooltip(
+                                text = activeTr?.let { tr("转场：{0} · {1}s", tr(it.type.label), String.format(Locale.ROOT, "%.1f", it.durationMillis / 1000.0)) }
+                                    ?: tr("点击添加片段转场"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .offset { IntOffset((screenSeamX - badgeSizePx / 2f).roundToInt(), 0) }
+                                        .size(badgeSizeDp)
+                                        .zIndex(5f)
+                                        .clip(EditorDimens.RadiusControl)
+                                        .background(badgeBg)
+                                        .border(if (isSelectedSeam || activeTr != null) 1.dp else 0.7.dp, badgeBorder, EditorDimens.RadiusControl)
+                                        .hoverable(seamInteraction)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(
+                                            interactionSource = seamInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = { onSelectTransition(seamIdx) },
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Canvas(modifier = Modifier.size(10.dp)) {
+                                        if (activeTr != null) {
+                                            val midY = size.height / 2f
+                                            val path = Path().apply {
+                                                moveTo(0f, 0f)
+                                                lineTo(size.width, size.height)
+                                                lineTo(size.width, 0f)
+                                                lineTo(0f, size.height)
+                                                close()
+                                            }
+                                            drawPath(path, color = iconTint)
+                                            drawLine(iconTint, Offset(size.width / 2f, 0f), Offset(size.width / 2f, midY * 2f), strokeWidth = 1.dp.toPx())
+                                        } else {
+                                            val c = Offset(size.width / 2f, size.height / 2f)
+                                            val arm = size.minDimension * 0.34f
+                                            val sw = 1.4.dp.toPx()
+                                            drawLine(iconTint, Offset(c.x - arm, c.y), Offset(c.x + arm, c.y), strokeWidth = sw, cap = StrokeCap.Round)
+                                            drawLine(iconTint, Offset(c.x, c.y - arm), Offset(c.x, c.y + arm), strokeWidth = sw, cap = StrokeCap.Round)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // 内部拖拽换位插入线（zIndex 15f）
                 if (activeDraggingIndex in segments.indices && dropSlot >= 0) {
                     val indicatorScreenX = dropLineX - scrollPx
@@ -3009,7 +4238,7 @@ private fun ClipBlock(
         topEnd = rightRadius,
         bottomEnd = rightRadius,
     )
-    val stroke = if (selected) EditorColors.ClipStroke else EditorColors.Divider
+    val stroke = if (selected || dragging) EditorColors.Accent else EditorColors.Divider
 
     Box(
         modifier = modifier
@@ -3022,10 +4251,10 @@ private fun ClipBlock(
                     else -> 1f
                 }
             }
-            .background(if (selected) EditorColors.ClipBase else EditorColors.Raised, shape)
+            .background(EditorColors.Raised, shape)
             .border(
-                width = if (dragging || selected) 2.dp else 1.dp,
-                color = if (dragging) EditorColors.Accent else stroke,
+                width = if (dragging || selected) 1.5.dp else 0.75.dp,
+                color = stroke,
                 shape = shape,
             )
             .clip(shape),
@@ -3034,16 +4263,16 @@ private fun ClipBlock(
             if (width >= 56.dp) {
                 Row(
                     modifier = Modifier
-                        .background(if (selected) EditorColors.ClipBase else EditorColors.Raised)
+                        .background(EditorColors.Panel)
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = tr("第 {0} 段", index + 1),
                         color = if (selected) EditorColors.TextPrimary else EditorColors.TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Clip,
                         style = TabularNumberStyle,
@@ -3053,23 +4282,23 @@ private fun ClipBlock(
                             Text(
                                 text = tr("已隐藏"),
                                 color = EditorColors.Danger,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
                         } else if (reversed) {
                             Text(
                                 text = tr("倒放"),
                                 color = EditorColors.Accent,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
                         } else if (muted) {
                             Text(
                                 text = tr("静音"),
                                 color = EditorColors.TextSecondary,
-                                fontSize = 10.5.sp,
+                                fontSize = 10.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
@@ -3081,8 +4310,8 @@ private fun ClipBlock(
                 val videoSeg = segment as? ClipSegment.Video
                 if (videoSeg != null && material != null && thumbCache != null && clippedWidthPx > 0f) {
                     val fallbackBmp = rememberCoverBitmap(coverCache, video = null, still = cover)
-                    val tint = EditorColors.ClipBase.copy(alpha = 0.85f)
-                    val sepColor = EditorColors.Background
+                    val tint = EditorColors.Raised
+                    val sepColor = EditorColors.Divider
                     MultiFrameFilmstrip(
                         material = material,
                         thumbCache = thumbCache,
@@ -3120,17 +4349,18 @@ private fun ClipBlock(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .fillMaxWidth()
-                            .fillMaxHeight(0.36f)
-                            .background(EditorColors.Background.copy(alpha = 0.50f)),
+                            .fillMaxHeight(0.32f)
+                            .background(EditorColors.Track.copy(alpha = 0.52f)),
                     )
                 }
                 if (disabled) {
+                    val hatchColor = EditorColors.Seam.copy(alpha = 0.45f)
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         val step = 12.dp.toPx()
                         var x = -size.height
                         while (x < size.width + size.height) {
                             drawLine(
-                                color = Color.Black.copy(alpha = 0.28f),
+                                color = hatchColor,
                                 start = Offset(x, size.height),
                                 end = Offset(x + size.height, 0f),
                                 strokeWidth = 2.dp.toPx(),
@@ -3157,8 +4387,8 @@ private fun Filmstrip(
 ) {
     val bitmap = rememberCoverBitmap(cache, video = null, still = cover)
     // 在 Composable 作用域预先读取双主题颜色，避免 DrawScope 访问 @Composable 属性
-    val tint = EditorColors.ClipBase.copy(alpha = 0.85f)
-    val sepColor = EditorColors.Background
+    val tint = EditorColors.Raised
+    val sepColor = EditorColors.Divider
 
     Canvas(modifier = modifier.clipToBounds()) {
         if (size.width <= 0f || size.height <= 0f) return@Canvas
@@ -3443,10 +4673,10 @@ private fun TrimHandle(
 
 /** 播放头手柄宽度（dp）。在独立坐标下保持 14.dp 舒适抓手并严格收束在 24.dp 标尺内，不压住弹幕高能条。 */
 private val PLAYHEAD_GRAB_WIDTH = 14.dp
-private val PLAYHEAD_LINE_WIDTH = 2.dp
-private val PLAYHEAD_CAP_WIDTH = 12.dp
-private val PLAYHEAD_CAP_HEIGHT = 11.dp
-private val PLAYHEAD_RULER_OVERLAP_TOP = 13.dp
+private val PLAYHEAD_LINE_WIDTH = 1.5.dp
+private val PLAYHEAD_CAP_WIDTH = 10.dp
+private val PLAYHEAD_CAP_HEIGHT = 9.dp
+private val PLAYHEAD_RULER_OVERLAP_TOP = 14.dp
 internal val TIME_RULER_HEIGHT = 24.dp
 internal val PLAYHEAD_CAP_HALO_PAD = 2.dp
 internal val PLAYHEAD_OVERLAY_TOP_PADDING = (PLAYHEAD_RULER_OVERLAP_TOP - PLAYHEAD_CAP_HALO_PAD).coerceAtLeast(0.dp)
@@ -3652,7 +4882,7 @@ private fun PlayheadOverlay(
             ) {
                 Text(
                     text = TimelineMetrics.formatPreciseTimecode(pillMs),
-                    color = Color.White,
+                    color = EditorColors.Background,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     style = TabularNumberStyle,
@@ -3854,17 +5084,17 @@ private fun TimelineHorizontalScrollbar(
     val currentViewportWidth by rememberUpdatedState(viewportWidthPx)
     val currentOnScrollTo by rememberUpdatedState(onScrollTo)
 
-    val trackColor = EditorColors.Raised.copy(alpha = 0.45f)
+    val trackColor = if (hovered || dragging) EditorColors.Hover.copy(alpha = 0.25f) else Color.Transparent
     val thumbColor = when {
         dragging -> EditorColors.Accent.copy(alpha = 0.85f)
-        hovered -> EditorColors.TextSecondary.copy(alpha = 0.65f)
-        else -> EditorColors.TextSecondary.copy(alpha = 0.38f)
+        hovered -> EditorColors.TextTertiary.copy(alpha = 0.65f)
+        else -> EditorColors.TextTertiary.copy(alpha = 0.35f)
     }
 
     Box(
         modifier = modifier
-            .padding(top = 3.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .padding(top = 3.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(3.dp))
             .background(trackColor)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
@@ -3937,7 +5167,7 @@ private fun TimelineHorizontalScrollbar(
                 }
                 .width(with(density) { thumbW.toDp() })
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(4.dp))
+                .clip(RoundedCornerShape(3.dp))
                 .background(thumbColor),
         )
     }

@@ -2,7 +2,6 @@ package com.liverec.desktop.ui.editing
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,8 +57,9 @@ fun VerticalSplitter(
 
     Box(
         modifier = modifier
-            .width(8.dp)
+            .width(4.dp)
             .fillMaxHeight()
+            .background(EditorColors.Seam)
             .keyboardResize(tr("调整左右面板宽度"), onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.E_RESIZE_CURSOR)))
             .pointerInput(Unit) {
@@ -87,21 +86,14 @@ fun VerticalSplitter(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .width(if (active) 2.dp else 1.dp)
-                .fillMaxHeight()
-                .background(if (active) EditorColors.Accent else EditorColors.Divider),
-        )
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .height(22.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(
-                    if (active) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.42f),
-                ),
-        )
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .fillMaxHeight()
+                    .background(EditorColors.Accent),
+            )
+        }
     }
 }
 
@@ -123,7 +115,8 @@ fun HorizontalSplitter(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(8.dp)
+            .height(4.dp)
+            .background(EditorColors.Seam)
             .keyboardResize(tr("调整时间线高度"), onDelta) { isFocused = it }
             .pointerHoverIcon(PointerIcon(Cursor.getPredefinedCursor(Cursor.N_RESIZE_CURSOR)))
             .pointerInput(Unit) {
@@ -150,21 +143,14 @@ fun HorizontalSplitter(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (active) 2.dp else 1.dp)
-                .background(if (active) EditorColors.Accent else EditorColors.Divider),
-        )
-        Box(
-            modifier = Modifier
-                .width(22.dp)
-                .height(3.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(
-                    if (active) EditorColors.Accent else EditorColors.TextSecondary.copy(alpha = 0.42f),
-                ),
-        )
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(EditorColors.Accent),
+            )
+        }
     }
 }
 

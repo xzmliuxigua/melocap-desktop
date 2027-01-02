@@ -239,17 +239,34 @@ internal fun clipSliceToTimelineRange(
     val localStart = ovStart - sliceStart
     val localEnd = ovEnd - sliceStart
     val speed = sanitizeSpeed(slice.speed)
-    val newIn = if (localStart == 0L) {
-        slice.inMillis
+    val (newIn, newOut) = if (slice.reversed) {
+        val revOut = if (localStart == 0L) {
+            slice.outMillis
+        } else {
+            val delta = if (speed == 1f) localStart else (localStart.toDouble() * speed.toDouble()).roundToLong()
+            (slice.outMillis - delta).coerceIn(slice.inMillis, slice.outMillis)
+        }
+        val revIn = if (localEnd == sliceDur) {
+            slice.inMillis
+        } else {
+            val delta = if (speed == 1f) localEnd else (localEnd.toDouble() * speed.toDouble()).roundToLong()
+            (slice.outMillis - delta).coerceIn(slice.inMillis, revOut)
+        }
+        revIn to revOut
     } else {
-        val delta = if (speed == 1f) localStart else (localStart.toDouble() * speed.toDouble()).roundToLong()
-        (slice.inMillis + delta).coerceIn(slice.inMillis, slice.outMillis)
-    }
-    val newOut = if (localEnd == sliceDur) {
-        slice.outMillis
-    } else {
-        val delta = if (speed == 1f) localEnd else (localEnd.toDouble() * speed.toDouble()).roundToLong()
-        (slice.inMillis + delta).coerceIn(newIn, slice.outMillis)
+        val fwdIn = if (localStart == 0L) {
+            slice.inMillis
+        } else {
+            val delta = if (speed == 1f) localStart else (localStart.toDouble() * speed.toDouble()).roundToLong()
+            (slice.inMillis + delta).coerceIn(slice.inMillis, slice.outMillis)
+        }
+        val fwdOut = if (localEnd == sliceDur) {
+            slice.outMillis
+        } else {
+            val delta = if (speed == 1f) localEnd else (localEnd.toDouble() * speed.toDouble()).roundToLong()
+            (slice.inMillis + delta).coerceIn(fwdIn, slice.outMillis)
+        }
+        fwdIn to fwdOut
     }
     if (newOut <= newIn) return null
     return slice.copy(inMillis = newIn, outMillis = newOut, atMillis = ovStart)
@@ -274,8 +291,18 @@ internal fun projectSliceRecognizedCues(
         val clampedStart = cue.startMillis.coerceIn(0L, sourceDur)
         val clampedEnd = cue.endMillis.coerceIn(clampedStart, sourceDur)
         if (clampedEnd <= clampedStart) return@mapNotNull null
-        val relOutStart = scaledOffsetMillis(clampedStart, speed).coerceIn(0L, outDur)
-        val relOutEnd = scaledOffsetMillis(clampedEnd, speed).coerceIn(relOutStart, outDur)
+        val (relOutStart, relOutEnd) = if (slice.reversed) {
+            // 语音识别读取的是正向原声，倒放片段需把源区间内的起止时间戳翻转到时间轴播放顺序
+            val revSrcStart = (sourceDur - clampedEnd).coerceIn(0L, sourceDur)
+            val revSrcEnd = (sourceDur - clampedStart).coerceIn(revSrcStart, sourceDur)
+            val outS = scaledOffsetMillis(revSrcStart, speed).coerceIn(0L, outDur)
+            val outE = scaledOffsetMillis(revSrcEnd, speed).coerceIn(outS, outDur)
+            outS to outE
+        } else {
+            val outS = scaledOffsetMillis(clampedStart, speed).coerceIn(0L, outDur)
+            val outE = scaledOffsetMillis(clampedEnd, speed).coerceIn(outS, outDur)
+            outS to outE
+        }
         if (relOutEnd <= relOutStart) return@mapNotNull null
         cue.copy(
             startMillis = slice.atMillis + relOutStart,
@@ -621,8 +648,8 @@ suspend fun recognizeTimelineSubtitles(
 
     val effectiveExtractor: suspend (ExportSlice, File, String) -> FFmpegEngine.AudioExtractStatus =
         extractSliceAudio ?: { slice, outputWav, bin ->
-            // 按原始未变速时长提取 WAV，确保倍速片段以原速语音识别，随后再按 slice.speed 投影回时间线
-            FFmpegEngine.extractSlicesAudioWavStatus(listOf(slice.copy(speed = 1f)), outputWav, bin)
+            // 按原始正向未变速时长提取 WAV，确保倍速与倒放片段均以正向原速识别，随后再按 speed/reversed 投影回时间线
+            FFmpegEngine.extractSlicesAudioWavStatus(listOf(slice.copy(speed = 1f, reversed = false)), outputWav, bin)
         }
 
     val totalSlices = plan.slices.size
