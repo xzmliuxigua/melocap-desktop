@@ -251,16 +251,17 @@ object RecordingController {
         session: RecordingSession,
         label: String? = null,
         capturedPositionMillis: Long? = null,
+        source: MarkerSource = MarkerSource.LIVE,
     ): Deferred<LiveMarkerResult>? = submitLiveMarker(session, capturedPositionMillis) { captured ->
         val outcome = SessionMarkerStore.add(
             sessionDir = captured.dir,
             positionMillis = captured.positionMillis,
             label = label,
-            source = MarkerSource.LIVE,
+            source = source,
             createdAtMillis = captured.createdAtMillis,
         )
         mutate(captured.session) { it.copy(markers = outcome.markers) }
-        AppLog.i(TAG, "直播打点 [${captured.session.label}] ${outcome.marker.label} @ ${outcome.marker.positionMillis}ms（共 ${outcome.markers.size} 个）")
+        AppLog.i(TAG, "直播打点 [${captured.session.label}] ${outcome.marker.label} @ ${outcome.marker.positionMillis}ms（source=${source.key}，共 ${outcome.markers.size} 个）")
         LiveMarkerResult(marker = outcome.marker, totalCount = outcome.markers.size)
     }
 

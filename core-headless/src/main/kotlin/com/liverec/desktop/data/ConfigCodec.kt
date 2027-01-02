@@ -913,11 +913,106 @@ object ConfigCodec {
                 put("autoReplaceOffline", clean.autoReplaceOffline)
                 put("directorCutMode", clean.directorCutMode)
                 put("autoFocusOnSurge", clean.autoFocusOnSurge)
+                put("autoPeakMarkOnSurge", clean.autoPeakMarkOnSurge)
+                put("autoCatchUpLatency", clean.autoCatchUpLatency)
+                put("showStreamHealthHud", clean.showStreamHealthHud)
+                put("audioNormalizeEnabled", clean.audioNormalizeEnabled)
+                put("multiListenDuckingEnabled", clean.multiListenDuckingEnabled)
+                put("multiListenDuckRatio", kotlin.math.round(clean.multiListenDuckRatio * 100.0) / 100.0)
                 put("soloMode", clean.soloMode)
                 put("muted", clean.muted)
                 put("popoutAlwaysOnTop", clean.popoutAlwaysOnTop)
                 put("popoutWidthDp", clean.popoutWidthDp)
                 put("popoutHeightDp", clean.popoutHeightDp)
+                clean.popoutX?.let { put("popoutX", it) }
+                clean.popoutY?.let { put("popoutY", it) }
+                put("pipWidthDp", clean.pipWidthDp)
+                put("pipHeightDp", clean.pipHeightDp)
+                clean.pipX?.let { put("pipX", it) }
+                clean.pipY?.let { put("pipY", it) }
+                put("pipOpacity", kotlin.math.round(clean.pipOpacity * 100.0) / 100.0)
+                put("hotkeysEnabled", clean.hotkeysEnabled)
+                put("hotkeyMute", clean.hotkeyMute)
+                put("hotkeyNextAudio", clean.hotkeyNextAudio)
+                put("hotkeyMarker", clean.hotkeyMarker)
+                put("hotkeySnapshot", clean.hotkeySnapshot)
+                put("hotkeyClickThrough", clean.hotkeyClickThrough)
+                clean.danmakuDisplayModeOverride?.let { put("danmakuDisplayModeOverride", it.id) }
+                clean.danmakuStyleOverride?.let { overrideStyle ->
+                    val wrapper = JSONObject()
+                    encodeDanmakuStyle(wrapper, overrideStyle)
+                    wrapper.optJSONObject("danmakuStyle")?.let { put("danmakuStyleOverride", it) }
+                }
+                clean.danmakuFilterOverride?.let { overrideFilter ->
+                    val wrapper = JSONObject()
+                    encodeDanmakuFilter(wrapper, overrideFilter)
+                    wrapper.optJSONObject("danmakuFilter")?.let { put("danmakuFilterOverride", it) }
+                }
+                if (clean.alertKeywords.isNotEmpty()) {
+                    put("alertKeywords", JSONArray(clean.alertKeywords))
+                }
+                if (clean.tileQualityPresetOverrides.isNotEmpty()) {
+                    put(
+                        "tileQualityPresetOverrides",
+                        JSONObject().apply {
+                            clean.tileQualityPresetOverrides.forEach { (id, preset) ->
+                                put(id, preset.id)
+                            }
+                        },
+                    )
+                }
+                if (clean.tileStreamQualityOverrides.isNotEmpty()) {
+                    put(
+                        "tileStreamQualityOverrides",
+                        JSONObject().apply {
+                            clean.tileStreamQualityOverrides.forEach { (id, q) ->
+                                put(id, q)
+                            }
+                        },
+                    )
+                }
+                if (clean.danmakuStreamerIds.isNotEmpty()) {
+                    put("danmakuStreamerIds", JSONArray(clean.danmakuStreamerIds.toList()))
+                }
+                if (clean.tileDanmakuModeOverrides.isNotEmpty()) {
+                    put(
+                        "tileDanmakuModeOverrides",
+                        JSONObject().apply {
+                            clean.tileDanmakuModeOverrides.forEach { (id, mode) ->
+                                put(id, mode.id)
+                            }
+                        },
+                    )
+                }
+                if (clean.gridSplitRatios.isNotEmpty()) {
+                    put(
+                        "gridSplitRatios",
+                        JSONObject().apply {
+                            clean.gridSplitRatios.forEach { (k, ratio) ->
+                                put(k, kotlin.math.round(ratio * 1000.0) / 1000.0)
+                            }
+                        },
+                    )
+                }
+                if (clean.freeformRects.isNotEmpty()) {
+                    put(
+                        "freeformRects",
+                        JSONObject().apply {
+                            clean.freeformRects.forEach { (slot, rect) ->
+                                put(
+                                    slot.toString(),
+                                    JSONObject().apply {
+                                        put("x", kotlin.math.round(rect.x * 10000.0) / 10000.0)
+                                        put("y", kotlin.math.round(rect.y * 10000.0) / 10000.0)
+                                        put("w", kotlin.math.round(rect.width * 10000.0) / 10000.0)
+                                        put("h", kotlin.math.round(rect.height * 10000.0) / 10000.0)
+                                        put("z", rect.zIndex)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
                 if (clean.tileVolumes.isNotEmpty()) {
                     put(
                         "tileVolumes",
@@ -938,6 +1033,24 @@ object ConfigCodec {
                         },
                     )
                 }
+                if (clean.tileVisualTransforms.isNotEmpty()) {
+                    put(
+                        "tileVisualTransforms",
+                        JSONObject().apply {
+                            clean.tileVisualTransforms.forEach { (id, vt) ->
+                                put(
+                                    id,
+                                    JSONObject().apply {
+                                        put("rot", vt.rotationDegrees)
+                                        put("mir", vt.mirrored)
+                                        put("zoom", kotlin.math.round(vt.zoom * 100.0) / 100.0)
+                                        put("dim", vt.nightDimmed)
+                                    },
+                                )
+                            }
+                        },
+                    )
+                }
                 if (clean.scenes.isNotEmpty()) {
                     put(
                         "scenes",
@@ -950,6 +1063,25 @@ object ConfigCodec {
                                         put("layout", sc.layout.id)
                                         put("slotStreamerIds", JSONArray(sc.slotStreamerIds))
                                         put("scaleMode", sc.scaleMode.id)
+                                        if (sc.tileScaleOverrides.isNotEmpty()) {
+                                            put(
+                                                "tileScaleOverrides",
+                                                JSONObject().apply {
+                                                    sc.tileScaleOverrides.forEach { (id, m) -> put(id, m.id) }
+                                                },
+                                            )
+                                        }
+                                        if (sc.tileQualityPresetOverrides.isNotEmpty()) {
+                                            put(
+                                                "tileQualityPresetOverrides",
+                                                JSONObject().apply {
+                                                    sc.tileQualityPresetOverrides.forEach { (id, p) -> put(id, p.id) }
+                                                },
+                                            )
+                                        }
+                                        if (sc.danmakuStreamerIds.isNotEmpty()) {
+                                            put("danmakuStreamerIds", JSONArray(sc.danmakuStreamerIds.toList()))
+                                        }
                                     },
                                 )
                             }
@@ -978,18 +1110,101 @@ object ConfigCodec {
                 scaleOverrides[k] = MultiViewScaleMode.fromId(obj.optString(k))
             }
         }
+        val visualTransforms = LinkedHashMap<String, MultiViewTileVisualTransform>()
+        json.optJSONObject("tileVisualTransforms")?.let { obj ->
+            obj.keys().forEach { k ->
+                val vt = obj.optJSONObject(k) ?: return@forEach
+                visualTransforms[k] = MultiViewTileVisualTransform(
+                    rotationDegrees = vt.optInt("rot", 0),
+                    mirrored = vt.optBoolean("mir", false),
+                    zoom = vt.optDouble("zoom", 1.0).toFloat(),
+                    nightDimmed = vt.optBoolean("dim", false),
+                ).sanitized()
+            }
+        }
+        val qualityPresetOverrides = LinkedHashMap<String, MultiViewQualityPreset>()
+        json.optJSONObject("tileQualityPresetOverrides")?.let { obj ->
+            obj.keys().forEach { k ->
+                qualityPresetOverrides[k] = MultiViewQualityPreset.fromId(obj.optString(k))
+            }
+        }
+        val streamQualityOverrides = LinkedHashMap<String, Int>()
+        json.optJSONObject("tileStreamQualityOverrides")?.let { obj ->
+            obj.keys().forEach { k ->
+                val q = obj.optInt(k, -1)
+                if (q >= 0) streamQualityOverrides[k] = q
+            }
+        }
+        val danmakuStreamerIds = LinkedHashSet<String>()
+        json.optJSONArray("danmakuStreamerIds")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val id = if (arr.isNull(i)) "" else arr.optString(i, "").trim()
+                if (id.isNotEmpty()) danmakuStreamerIds.add(id)
+            }
+        }
+        val danmakuModeOverride = if (json.has("danmakuDisplayModeOverride") && !json.isNull("danmakuDisplayModeOverride")) {
+            DanmakuDisplayMode.fromId(json.optString("danmakuDisplayModeOverride"))
+        } else {
+            null
+        }
+        val tileDanmakuModes = LinkedHashMap<String, DanmakuDisplayMode>()
+        json.optJSONObject("tileDanmakuModeOverrides")?.let { obj ->
+            obj.keys().forEach { k ->
+                tileDanmakuModes[k] = DanmakuDisplayMode.fromId(obj.optString(k))
+            }
+        }
+        val splitRatios = LinkedHashMap<String, Float>()
+        json.optJSONObject("gridSplitRatios")?.let { obj ->
+            obj.keys().forEach { k ->
+                val v = obj.optDouble(k, Double.NaN)
+                if (v.isFinite()) splitRatios[k] = v.toFloat()
+            }
+        }
+        val freeformRects = LinkedHashMap<Int, MultiViewWindowRect>()
+        json.optJSONObject("freeformRects")?.let { obj ->
+            obj.keys().forEach { k ->
+                val slot = k.toIntOrNull() ?: return@forEach
+                val r = obj.optJSONObject(k) ?: return@forEach
+                val x = r.optDouble("x", Double.NaN).toFloat()
+                val y = r.optDouble("y", Double.NaN).toFloat()
+                val w = r.optDouble("w", Double.NaN).toFloat()
+                val h = r.optDouble("h", Double.NaN).toFloat()
+                val z = r.optInt("z", slot)
+                if (x.isFinite() && y.isFinite() && w.isFinite() && h.isFinite()) {
+                    freeformRects[slot] = MultiViewWindowRect(x, y, w, h, z)
+                }
+            }
+        }
         val scenes = json.optJSONArray("scenes")?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
                 arr.optJSONObject(i)?.let { s ->
                     val sSlots = s.optJSONArray("slotStreamerIds")?.let { sa ->
                         (0 until sa.length()).map { j -> if (sa.isNull(j)) "" else sa.optString(j, "") }
                     }.orEmpty()
+                    val sScales = LinkedHashMap<String, MultiViewScaleMode>()
+                    s.optJSONObject("tileScaleOverrides")?.let { obj ->
+                        obj.keys().forEach { k -> sScales[k] = MultiViewScaleMode.fromId(obj.optString(k)) }
+                    }
+                    val sQuals = LinkedHashMap<String, MultiViewQualityPreset>()
+                    s.optJSONObject("tileQualityPresetOverrides")?.let { obj ->
+                        obj.keys().forEach { k -> sQuals[k] = MultiViewQualityPreset.fromId(obj.optString(k)) }
+                    }
+                    val sDm = LinkedHashSet<String>()
+                    s.optJSONArray("danmakuStreamerIds")?.let { da ->
+                        for (j in 0 until da.length()) {
+                            val id = if (da.isNull(j)) "" else da.optString(j, "").trim()
+                            if (id.isNotEmpty()) sDm.add(id)
+                        }
+                    }
                     MultiViewScenePreset(
                         id = s.optString("id"),
                         name = s.optString("name"),
                         layout = MultiViewLayout.fromId(s.optString("layout")),
                         slotStreamerIds = sSlots,
                         scaleMode = MultiViewScaleMode.fromId(s.optString("scaleMode")),
+                        tileScaleOverrides = sScales,
+                        tileQualityPresetOverrides = sQuals,
+                        danmakuStreamerIds = sDm,
                     )
                 }
             }
@@ -1000,17 +1215,41 @@ object ConfigCodec {
         } else {
             json.optBoolean("directorCutMode", true)
         }
+        val popoutX = if (json.has("popoutX") && !json.isNull("popoutX")) json.optInt("popoutX") else null
+        val popoutY = if (json.has("popoutY") && !json.isNull("popoutY")) json.optInt("popoutY") else null
+        val pipX = if (json.has("pipX") && !json.isNull("pipX")) json.optInt("pipX") else null
+        val pipY = if (json.has("pipY") && !json.isNull("pipY")) json.optInt("pipY") else null
+        val danmakuStyleOverride = json.optJSONObject("danmakuStyleOverride")?.let { decodeDanmakuStyle(it) }
+        val danmakuFilterOverride = json.optJSONObject("danmakuFilterOverride")?.let { decodeDanmakuFilter(it) }
+        val alertKeywords = decodeStringList(json.optJSONArray("alertKeywords"))
         return MultiViewPrefs(
             prefsVersion = MultiViewPrefs.CURRENT_PREFS_VERSION,
             layout = MultiViewLayout.fromId(json.optString("layout")),
             slotStreamerIds = slots,
             qualityPreset = MultiViewQualityPreset.fromId(json.optString("qualityPreset")),
+            tileQualityPresetOverrides = qualityPresetOverrides,
+            tileStreamQualityOverrides = streamQualityOverrides,
             scaleMode = MultiViewScaleMode.fromId(json.optString("scaleMode")),
             tileScaleOverrides = scaleOverrides,
+            tileVisualTransforms = visualTransforms,
+            danmakuStreamerIds = danmakuStreamerIds,
+            danmakuDisplayModeOverride = danmakuModeOverride,
+            tileDanmakuModeOverrides = tileDanmakuModes,
+            danmakuStyleOverride = danmakuStyleOverride,
+            danmakuFilterOverride = danmakuFilterOverride,
+            alertKeywords = alertKeywords,
+            gridSplitRatios = splitRatios,
+            freeformRects = freeformRects,
             autoFillLive = json.optBoolean("autoFillLive", false),
             autoReplaceOffline = json.optBoolean("autoReplaceOffline", false),
             directorCutMode = migratedDirectorCut,
             autoFocusOnSurge = json.optBoolean("autoFocusOnSurge", false),
+            autoPeakMarkOnSurge = json.optBoolean("autoPeakMarkOnSurge", false),
+            autoCatchUpLatency = json.optBoolean("autoCatchUpLatency", false),
+            showStreamHealthHud = json.optBoolean("showStreamHealthHud", false),
+            audioNormalizeEnabled = json.optBoolean("audioNormalizeEnabled", false),
+            multiListenDuckingEnabled = json.optBoolean("multiListenDuckingEnabled", false),
+            multiListenDuckRatio = json.optDouble("multiListenDuckRatio", 0.25).toFloat(),
             soloMode = json.optBoolean("soloMode", true),
             muted = json.optBoolean("muted", false),
             tileVolumes = volumes,
@@ -1018,6 +1257,19 @@ object ConfigCodec {
             popoutAlwaysOnTop = json.optBoolean("popoutAlwaysOnTop", false),
             popoutWidthDp = json.optInt("popoutWidthDp", 1200),
             popoutHeightDp = json.optInt("popoutHeightDp", 740),
+            popoutX = popoutX,
+            popoutY = popoutY,
+            pipWidthDp = json.optInt("pipWidthDp", 440),
+            pipHeightDp = json.optInt("pipHeightDp", 260),
+            pipX = pipX,
+            pipY = pipY,
+            pipOpacity = json.optDouble("pipOpacity", 0.94).toFloat(),
+            hotkeysEnabled = json.optBoolean("hotkeysEnabled", false),
+            hotkeyMute = json.optString("hotkeyMute", MultiViewPrefs.DEFAULT_HOTKEY_MUTE),
+            hotkeyNextAudio = json.optString("hotkeyNextAudio", MultiViewPrefs.DEFAULT_HOTKEY_NEXT_AUDIO),
+            hotkeyMarker = json.optString("hotkeyMarker", MultiViewPrefs.DEFAULT_HOTKEY_MARKER),
+            hotkeySnapshot = json.optString("hotkeySnapshot", MultiViewPrefs.DEFAULT_HOTKEY_SNAPSHOT),
+            hotkeyClickThrough = json.optString("hotkeyClickThrough", MultiViewPrefs.DEFAULT_HOTKEY_CLICK_THROUGH),
         ).sanitized()
     }
 }

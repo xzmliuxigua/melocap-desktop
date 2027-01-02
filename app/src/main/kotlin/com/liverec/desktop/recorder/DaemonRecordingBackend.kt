@@ -382,7 +382,10 @@ class DaemonRecordingBackend private constructor(
                 if (data.optString("sessionId") == targetId) {
                     val url = data.optString("relayUrl", "")
                     if (url.isNotBlank()) {
-                        relayStreamRef.set(StreamInfo(url, StreamFormat.FLV, qualityLabel = lastQualityLabel))
+                        val prev = relayStreamRef.getAndSet(StreamInfo(url, StreamFormat.FLV, qualityLabel = lastQualityLabel))
+                        if (prev == null || prev.url != url) {
+                            LiveFlvRelayHub.notifyExternalRelayReady(relayKey)
+                        }
                     }
                 }
             }
@@ -423,7 +426,10 @@ class DaemonRecordingBackend private constructor(
             spans = summary.segments.map { it.name to it.durationMillis }
         }
         if (summary.relayReady && summary.relayUrl.isNotBlank()) {
-            relayStreamRef.set(StreamInfo(summary.relayUrl, StreamFormat.FLV, qualityLabel = lastQualityLabel))
+            val prev = relayStreamRef.getAndSet(StreamInfo(summary.relayUrl, StreamFormat.FLV, qualityLabel = lastQualityLabel))
+            if (prev == null || prev.url != summary.relayUrl) {
+                LiveFlvRelayHub.notifyExternalRelayReady(relayKey)
+            }
         }
         _stats.value = summary.toRecorderStats()
     }

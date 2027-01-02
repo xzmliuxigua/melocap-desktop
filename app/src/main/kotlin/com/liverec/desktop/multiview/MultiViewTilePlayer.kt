@@ -67,15 +67,23 @@ internal class MultiViewTilePlayer(
     renderSpec: MultiViewRenderSpec,
     scaleMode: MultiViewScaleMode,
     private val previewQualityCode: Int,
+    private val bypassLocalRelay: Boolean = false,
     private val audioMixer: MultiViewAudioMixer,
     private val scope: CoroutineScope,
     private val submitCleanup: (() -> Unit) -> Unit,
     private val onFrame: (ManagedSkiaFrame?) -> Unit = {},
     private val onAudioLevel: (Float) -> Unit = {},
+    private val onHealthChanged: (MultiViewStreamHealth?) -> Unit = {},
     private val onDanmakuChanged: (List<MultiViewLiveDanmaku>) -> Unit = {},
     private val onLiveDanmakuChanged: (List<MultiViewLiveDanmakuEvent>) -> Unit = {},
+    private val onRawDanmakuIncoming: ((Streamer, DanmakuItem) -> Unit)? = null,
     private val onSurgeTriggered: (Float) -> Unit = {},
     private val onStateChanged: (TileRuntimeState) -> Unit,
+    initialAutoCatchUp: Boolean = false,
+    initialAudioNormalize: Boolean = false,
+    private val danmakuFilterProvider: () -> DanmakuFilterConfig = {
+        MonitorHost.currentConfigOrNull()?.danmakuFilter ?: DanmakuFilterConfig()
+    },
     private val hwaccelPreference: String? = defaultHwaccel(),
     private val mpvProvider: (String) -> LibMpvApi? = { ff -> LibMpvRuntime.loadOrNull(ff) },
     private val localRelayResolver: (Streamer) -> StreamInfo? = { s ->
@@ -113,6 +121,8 @@ internal class MultiViewTilePlayer(
         val message: String? = null,
         val qualityLabel: String? = null,
         val isLocalRelay: Boolean = false,
+        val candidateLineCount: Int = 1,
+        val activeLineIndex: Int = 0,
         val danmakuSurgeRatio: Float = 0f,
         val danmakuSurgeActive: Boolean = false,
         val reconnectAttempt: Int = 0,
@@ -142,7 +152,12 @@ internal class MultiViewTilePlayer(
     @Volatile private var currentRenderSpec: MultiViewRenderSpec = renderSpec
     @Volatile private var currentScaleMode: MultiViewScaleMode = scaleMode
     @Volatile private var currentRenderSuspended: Boolean = false
+    @Volatile private var currentAutoCatchUp: Boolean = initialAutoCatchUp
+    @Volatile private var currentAudioNormalize: Boolean = initialAudioNormalize
     @Volatile private var engineMode: EngineMode = EngineMode.PENDING
+    @Volatile private var preferredLineOffset: Int = 0
+    @Volatile private var lineSwitchRequested: Boolean = false
+    @Volatile private var skipLocalRelayUntilNanosVolatile: Long = 0L
 
     val slotIndex: Int
         get() = currentSlotIndex
@@ -175,6 +190,8 @@ internal class MultiViewTilePlayer(
     private var lastMessage: String? = null
     private var lastQualityLabel: String? = null
     @Volatile private var lastLocalRelay: Boolean = false
+    @Volatile private var lastCandidateCount: Int = 1
+    @Volatile private var lastActiveLineIndex: Int = 0
     private var lastSurgeRatio: Float = 0f
     private var lastSurgeActive: Boolean = false
     private var lastReconnectAttempt: Int = 0
@@ -192,6 +209,8 @@ internal class MultiViewTilePlayer(
             message = lastMessage,
             qualityLabel = lastQualityLabel,
             isLocalRelay = lastLocalRelay,
+            candidateLineCount = lastCandidateCount,
+            activeLineIndex = lastActiveLineIndex,
             danmakuSurgeRatio = lastSurgeRatio,
             danmakuSurgeActive = lastSurgeActive,
             reconnectAttempt = lastReconnectAttempt,
@@ -292,6 +311,86 @@ internal class MultiViewTilePlayer(
         }
     }
 
+    fun setAutoCatchUp(enabled: Boolean) {
+        if (disposed.get()) return
+        synchronized(sessionStateLock) {
+            currentAutoCatchUp = enabled
+            currentMpvSession?.setAutoCatchUp(enabled)
+        }
+    }
+
+    fun setAudioNormalize(enabled: Boolean) {
+        if (disposed.get()) return
+        synchronized(sessionStateLock) {
+            currentAudioNormalize = enabled
+            currentMpvSession?.setAudioNormalize(enabled)
+        }
+    }
+
+    fun triggerCatchUp(): Boolean {
+        if (disposed.get()) return false
+        val session = synchronized(sessionStateLock) { currentMpvSession } ?: return false
+        session.triggerManualCatchUp()
+        return true
+    }
+
+    /** 切换到下一条备用线路（同源中继中调用时短暂跳过中继并切平台备用线路）。 */
+    fun switchNextLine(): Boolean {
+        if (disposed.get()) return false
+        val count = lastCandidateCount.coerceAtLeast(1)
+        preferredLineOffset = (preferredLineOffset + 1) % count.coerceAtLeast(2)
+        if (lastLocalRelay) {
+            skipLocalRelayUntilNanosVolatile = System.nanoTime() + LOCAL_RELAY_COOLDOWN_NANOS
+            lastLocalRelay = false
+        }
+        lineSwitchRequested = true
+        val session = synchronized(sessionStateLock) { currentMpvSession }
+        if (session != null) {
+            session.requestStop()
+        } else {
+            runCatching { currentProcess?.terminatePlayerProcess() }
+        }
+        return true
+    }
+
+    /** 开录/开回放就绪后，将正在外网直连的 libmpv 预览平滑切至本地同源 FLV 通道（零黑屏省一半带宽）。 */
+    fun trySwitchToLocalRelay(localStream: StreamInfo): Boolean {
+        if (disposed.get() || bypassLocalRelay || lastLocalRelay) return false
+        if (System.nanoTime() < skipLocalRelayUntilNanosVolatile) return false
+        val session = synchronized(sessionStateLock) { currentMpvSession } ?: return false
+        val switched = session.switchUrlSeamless(localStream.url, localRelay = true)
+        if (switched) {
+            lastLocalRelay = true
+            if (!localStream.qualityLabel.isNullOrBlank()) {
+                lastQualityLabel = localStream.qualityLabel
+            }
+            AppLog.i(TAG, "监控室格 #$slotIndex（${streamer.label}）已平滑切换至本地同源中继，释放重复外网拉流")
+            republishCurrentState()
+        }
+        return switched
+    }
+
+    /** 实时更新弹幕过滤规则并立即裁剪已有聊天流/醒目留言缓存，确保屏蔽词/拉黑用户零滞留生效。 */
+    fun reapplyDanmakuFilter(config: DanmakuFilterConfig) {
+        if (disposed.get()) return
+        val compiled = DanmakuFilter.compile(config)
+        val snapshot: List<MultiViewLiveDanmakuEvent>? = synchronized(stateLock) {
+            liveDanmakuFilter.updateConfig(config)
+            if (!danmakuEnabled) return@synchronized null
+            val before = liveDanmakuRing.size
+            val iter = liveDanmakuRing.iterator()
+            while (iter.hasNext()) {
+                if (!compiled.acceptsStatic(iter.next().item)) {
+                    iter.remove()
+                }
+            }
+            if (liveDanmakuRing.size != before) liveDanmakuRing.toList() else null
+        }
+        if (snapshot != null && !disposed.get()) {
+            onLiveDanmakuChanged(snapshot)
+        }
+    }
+
     fun setDanmaku(enabled: Boolean) {
         if (disposed.get()) return
         val changed = synchronized(stateLock) {
@@ -323,19 +422,21 @@ internal class MultiViewTilePlayer(
             radarAttachJob = null
             surgeDecayJob?.cancel()
             surgeDecayJob = null
+            danmakuRing.clear()
+            liveDanmakuRing.clear()
+            liveDanmakuFilter.reset()
             danmakuSub.also { danmakuSub = null }
         }
-        runCatching { subToClose?.close() }
         audioMixer.clearChannel(slotIndex)
         smoothedLevel = 0f
         lastEmittedLevel = 0f
         onAudioLevel(0f)
+        onHealthChanged(null)
         onDanmakuChanged(emptyList())
         onLiveDanmakuChanged(emptyList())
         val mpvSession = synchronized(sessionStateLock) {
             currentMpvSession.also { currentMpvSession = null }
         }
-        mpvSession?.requestStop()
         val pacer = currentPacer
         currentPacer = null
         val proc = currentProcess
@@ -347,6 +448,8 @@ internal class MultiViewTilePlayer(
         onFrame(null)
         pacer?.close()
         submitCleanup {
+            runCatching { subToClose?.close() }
+            runCatching { mpvSession?.requestStop() }
             runCatching { cli?.close() }
             runCatching { srv?.close() }
             runCatching { proc?.terminatePlayerProcess() }
@@ -362,7 +465,6 @@ internal class MultiViewTilePlayer(
         var failures = 0
         var preferredMode = if (streamer.platform == PlatformId.MISSEVAN) PipeMode.AUDIO_ONLY else PipeMode.DUAL_AV
         var activeTier: VideoDecodeTier = resolveInitialDecodeTier(hwaccelPreference)
-        var skipLocalRelayUntilNanos = 0L
 
         while (!disposed.get() && scope.isActive) {
             var activeStreamUrl: String? = null
@@ -374,7 +476,7 @@ internal class MultiViewTilePlayer(
                     publishState(MultiViewTilePhase.RECONNECTING, message = null, reconnectAttempt = failures)
                 }
                 val resolvedQuality = previewQualityCode.takeIf { it != QUALITY_AUTO }
-                val localStream = if (System.nanoTime() >= skipLocalRelayUntilNanos) {
+                val localStream = if (!bypassLocalRelay && System.nanoTime() >= skipLocalRelayUntilNanosVolatile) {
                     runCatching { localRelayResolver(streamer) }.getOrNull()
                 } else {
                     null
@@ -392,12 +494,24 @@ internal class MultiViewTilePlayer(
                 lastLocalRelay = usingLocalRelay
 
                 val roundStartNanos = System.nanoTime()
-                val candidates = buildCandidateInputs(stream, streamer.label)
+                val rawCandidates = buildCandidateInputs(stream, streamer.label)
+                lastCandidateCount = rawCandidates.size.coerceAtLeast(1)
+                val startOffset = if (!usingLocalRelay && rawCandidates.size > 1) {
+                    preferredLineOffset % rawCandidates.size
+                } else {
+                    0
+                }
+                val candidates = if (startOffset == 0) {
+                    rawCandidates
+                } else {
+                    rawCandidates.drop(startOffset) + rawCandidates.take(startOffset)
+                }
                 var anyMediaInRound = false
                 var switchedModeOrHwaccel = false
 
                 candidateLoop@ for ((candIndex, candidate) in candidates.withIndex()) {
                     if (disposed.get()) return
+                    lastActiveLineIndex = (startOffset + candIndex) % rawCandidates.size.coerceAtLeast(1)
                     activeStreamUrl = if (usingLocalRelay) null else candidate.url
                     val candReportedSuccess = AtomicBoolean(false)
                     val notifySuccess: () -> Unit = {
@@ -474,12 +588,17 @@ internal class MultiViewTilePlayer(
                     }
                 }
 
+                if (lineSwitchRequested) {
+                    lineSwitchRequested = false
+                    failures = 0
+                    continue
+                }
                 if (switchedModeOrHwaccel) continue
                 if (usingLocalRelay) {
                     val ranLongEnough = (System.nanoTime() - roundStartNanos) >= LOCAL_RELAY_HEALTHY_NANOS
                     if (!anyMediaInRound || !ranLongEnough) {
                         // 本地中继无数据或秒断：冷却 10s 避开死循环，立刻回退平台直连并按正常退避保护
-                        skipLocalRelayUntilNanos = System.nanoTime() + LOCAL_RELAY_COOLDOWN_NANOS
+                        skipLocalRelayUntilNanosVolatile = System.nanoTime() + LOCAL_RELAY_COOLDOWN_NANOS
                         lastLocalRelay = false
                         if (!anyMediaInRound) {
                             failures++
@@ -566,6 +685,20 @@ internal class MultiViewTilePlayer(
             initialAudioEnabled = currentAudioEnabled,
             initialVolume = currentVolume,
             initialRenderSuspended = currentRenderSuspended,
+            initialAutoCatchUp = currentAutoCatchUp,
+            initialAudioNormalize = currentAudioNormalize,
+            onAudioLevel = { lvl ->
+                if (!disposed.get()) {
+                    smoothedLevel = lvl
+                    lastEmittedLevel = lvl
+                    onAudioLevel(lvl)
+                }
+            },
+            onHealthChanged = { health ->
+                if (!disposed.get()) {
+                    onHealthChanged(health)
+                }
+            },
             onFrame = { frame ->
                 if (!trackSkiaFrame(frame) || disposed.get()) return@LibMpvTileSession
                 onFrame(frame)
@@ -611,12 +744,14 @@ internal class MultiViewTilePlayer(
                 true
             } else {
                 currentMpvSession = session
-                // 持 sessionStateLock 原子发布并补发最新槽位、音频、缩放、渲染规格与暂停态，杜绝 TOCTOU 覆盖
+                // 持 sessionStateLock 原子发布并补发最新槽位、音频、缩放、渲染规格、暂停态、自动追帧与响度均衡，杜绝 TOCTOU 覆盖
                 session.updateSlotIndex(currentSlotIndex)
                 session.updateAudio(currentAudioEnabled, currentVolume)
                 session.updateScaleMode(currentScaleMode)
                 session.updateRenderSpec(currentRenderSpec)
                 session.setRenderSuspended(currentRenderSuspended)
+                session.setAutoCatchUp(currentAutoCatchUp)
+                session.setAudioNormalize(currentAudioNormalize)
                 false
             }
         }
@@ -1024,7 +1159,9 @@ internal class MultiViewTilePlayer(
         smoothedLevel = 0f
         lastEmittedLevel = 0f
         onAudioLevel(0f)
+        onHealthChanged(null)
         onDanmakuChanged(emptyList())
+        onLiveDanmakuChanged(emptyList())
         val subToClose = synchronized(stateLock) {
             radarAttachJob?.cancel()
             radarAttachJob = null
@@ -1032,13 +1169,16 @@ internal class MultiViewTilePlayer(
             surgeDecayJob = null
             lastSurgeActive = false
             lastSurgeRatio = 0f
+            danmakuRing.clear()
+            liveDanmakuRing.clear()
+            liveDanmakuFilter.reset()
             danmakuSub.also { danmakuSub = null }
         }
-        runCatching { subToClose?.close() }
-        onFrame(null)
         submitCleanup {
+            runCatching { subToClose?.close() }
             releaseAllSkiaFrames()
         }
+        onFrame(null)
     }
 
     private fun scheduleDanmakuRadarAttach() {
@@ -1071,10 +1211,11 @@ internal class MultiViewTilePlayer(
         var shouldPublishState = false
         var triggeredRatio: Float? = null
 
+        val filterCfg = danmakuFilterProvider()
+        var passedWallFilter = true
         if (danmakuEnabled) {
             val nowMs = MultiViewDanmakuClock.nowMillis()
             val stamped = item.copy(atMillis = nowMs)
-            val filterCfg = MonitorHost.currentConfigOrNull()?.danmakuFilter ?: DanmakuFilterConfig()
             synchronized(stateLock) {
                 if (danmakuEnabled) {
                     liveDanmakuFilter.updateConfig(filterCfg)
@@ -1106,25 +1247,15 @@ internal class MultiViewTilePlayer(
                             }
                         }
                         liveEventsSnapshot = liveDanmakuRing.toList()
-
-                        if (stamped.kind == DanmakuKind.CHAT || stamped.kind == DanmakuKind.SUPER_CHAT) {
-                            val text = stamped.text.trim()
-                            if (text.isNotEmpty()) {
-                                val entry = MultiViewLiveDanmaku(
-                                    id = seqId,
-                                    user = stamped.user.trim(),
-                                    text = text,
-                                    colorRgb = 0xFFFFFF,
-                                    isSuperChat = stamped.kind == DanmakuKind.SUPER_CHAT,
-                                )
-                                if (danmakuRing.size >= MAX_DANMAKU_ITEMS) danmakuRing.removeFirst()
-                                danmakuRing.addLast(entry)
-                                danmakuSnapshot = danmakuRing.toList()
-                            }
-                        }
+                    } else {
+                        passedWallFilter = false
                     }
                 }
             }
+        }
+
+        if (!disposed.get() && passedWallFilter) {
+            onRawDanmakuIncoming?.invoke(streamer, item)
         }
 
         val detector = surgeDetector
@@ -1184,6 +1315,8 @@ internal class MultiViewTilePlayer(
                 message = lastMessage,
                 qualityLabel = lastQualityLabel,
                 isLocalRelay = lastLocalRelay,
+                candidateLineCount = lastCandidateCount,
+                activeLineIndex = lastActiveLineIndex,
                 danmakuSurgeRatio = lastSurgeRatio,
                 danmakuSurgeActive = lastSurgeActive,
                 reconnectAttempt = lastReconnectAttempt,
@@ -1238,6 +1371,8 @@ internal class MultiViewTilePlayer(
                 message = message,
                 qualityLabel = qualityLabel,
                 isLocalRelay = lastLocalRelay,
+                candidateLineCount = lastCandidateCount,
+                activeLineIndex = lastActiveLineIndex,
                 danmakuSurgeRatio = lastSurgeRatio,
                 danmakuSurgeActive = lastSurgeActive,
                 reconnectAttempt = reconnectAttempt,

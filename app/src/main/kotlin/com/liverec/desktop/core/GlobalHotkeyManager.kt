@@ -158,17 +158,41 @@ object HotkeyParser {
     }
 }
 
+data class HotkeyBinding(
+    val id: String,
+    val enabled: Boolean,
+    val hotkeyText: String,
+    val onTriggered: () -> Unit,
+)
+
 /**
  * RegisterHotKey 的注册、热重绑和注销全部归属同一 Win32 守护线程。
- * update 异步应用，调用方通过 status 观察结果；close 后的 update 不再生效。
+ * 支持单绑定（兼容旧版 `update(enabled, hotkeyText)` 与 `status`）以及多绑定（`updateBindings` 与 `statuses`）。
+ * 全部异步应用；close 后的更新不再生效。
  */
-class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
+class GlobalHotkeyManager(private val onTriggered: () -> Unit = {}) : AutoCloseable {
     private val lock = Any()
     private val mutableStatus = MutableStateFlow<HotkeyStatus>(HotkeyStatus.Disabled)
     val status: StateFlow<HotkeyStatus> = mutableStatus.asStateFlow()
 
-    // 仅在 lock 内访问；Registered 在这里表示期望配置，不代表已经注册成功。
-    private var requestedStatus: HotkeyStatus = HotkeyStatus.Disabled
+    private val mutableStatuses = MutableStateFlow<Map<String, HotkeyStatus>>(emptyMap())
+    val statuses: StateFlow<Map<String, HotkeyStatus>> = mutableStatuses.asStateFlow()
+
+    private data class DesiredEntry(
+        val id: String,
+        val win32Id: Int,
+        val desiredStatus: HotkeyStatus,
+        val onTriggered: () -> Unit,
+    )
+
+    // 仅在 lock 内访问；Registered 表示期望配置，不代表系统已经注册成功。
+    private var requestedEntries: LinkedHashMap<String, DesiredEntry> = linkedMapOf(
+        DEFAULT_BINDING_ID to DesiredEntry(DEFAULT_BINDING_ID, HOTKEY_ID, HotkeyStatus.Disabled, onTriggered),
+    )
+    private val win32IdByBindingId = LinkedHashMap<String, Int>().apply {
+        put(DEFAULT_BINDING_ID, HOTKEY_ID)
+    }
+    private var nextWin32Id = HOTKEY_ID + 1
     private var revision = 0L
     private var closed = false
     private var messageThread: MessageThread? = null
@@ -177,47 +201,140 @@ class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
     }
 
     fun update(enabled: Boolean, hotkeyText: String) {
+        updateBinding(
+            HotkeyBinding(
+                id = DEFAULT_BINDING_ID,
+                enabled = enabled,
+                hotkeyText = hotkeyText,
+                onTriggered = onTriggered,
+            ),
+        )
+    }
+
+    fun updateBinding(binding: HotkeyBinding) {
         synchronized(lock) {
             if (closed) return
-            if (!Platform.isWindows()) {
-                mutableStatus.value = HotkeyStatus.Unsupported("当前系统不支持 Windows 全局快捷键")
-                return
+            val merged = requestedEntries.values.map { cur ->
+                if (cur.id == binding.id) binding
+                else HotkeyBinding(
+                    id = cur.id,
+                    enabled = cur.desiredStatus !is HotkeyStatus.Disabled,
+                    hotkeyText = when (val st = cur.desiredStatus) {
+                        is HotkeyStatus.Registered -> st.spec.displayText
+                        is HotkeyStatus.Invalid -> st.raw
+                        is HotkeyStatus.Conflict -> st.spec.displayText
+                        else -> ""
+                    },
+                    onTriggered = cur.onTriggered,
+                )
+            }.let { list ->
+                if (list.any { it.id == binding.id }) list else list + binding
             }
-            requestedStatus = when {
-                !enabled -> HotkeyStatus.Disabled
-                else -> HotkeyParser.parse(hotkeyText)?.let { HotkeyStatus.Registered(it) }
-                    ?: HotkeyStatus.Invalid(
-                        hotkeyText,
-                        "快捷键格式无效：请选择一个主键；普通按键必须搭配 Ctrl、Alt、Shift 或 Win",
+            applyBindingsLocked(merged)
+        }
+    }
+
+    /** 原子替换/合并一组绑定（保留未在列表中提及的其他已有绑定，如即时回放主键）。 */
+    fun updateBindings(bindings: List<HotkeyBinding>, replaceAll: Boolean = false) {
+        synchronized(lock) {
+            if (closed) return
+            val merged = if (replaceAll) {
+                bindings
+            } else {
+                val incomingById = bindings.associateBy { it.id }
+                val existing = requestedEntries.values.mapNotNull { cur ->
+                    if (cur.id in incomingById) null
+                    else HotkeyBinding(
+                        id = cur.id,
+                        enabled = cur.desiredStatus !is HotkeyStatus.Disabled,
+                        hotkeyText = when (val st = cur.desiredStatus) {
+                            is HotkeyStatus.Registered -> st.spec.displayText
+                            is HotkeyStatus.Invalid -> st.raw
+                            is HotkeyStatus.Conflict -> st.spec.displayText
+                            else -> ""
+                        },
+                        onTriggered = cur.onTriggered,
                     )
-            }
-            revision++
-            if (messageThread == null && requestedStatus !is HotkeyStatus.Registered) {
-                mutableStatus.value = requestedStatus
-                return
-            }
-            try {
-                val thread = messageThread?.takeIf { it.isAlive } ?: MessageThread().also {
-                    messageThread = it
-                    it.start()
                 }
-                check(!thread.stopping) { "全局快捷键线程正在停止，请稍后重试" }
-                check(thread.ready.await(START_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
-                    "启动全局快捷键消息线程超时"
-                }
-                thread.failure?.let { throw IllegalStateException("无法启动全局快捷键线程", it) }
-                check(thread.isAlive && thread.nativeThreadId != 0) { "全局快捷键消息线程已退出" }
-                // ready 只在 PeekMessage 已创建队列后释放，不能用 JVM Thread.id 代替。
-                if (User32.INSTANCE.PostThreadMessage(thread.nativeThreadId, WM_UPDATE, WPARAM(0), LPARAM(0)) == 0) {
-                    val errorCode = Kernel32.INSTANCE.GetLastError()
-                    error("投递快捷键更新失败（Windows 错误 $errorCode）")
-                }
-            } catch (error: Throwable) {
-                if (error is InterruptedException) Thread.currentThread().interrupt()
-                messageThread?.let { requestStop(it) }
-                mutableStatus.value = HotkeyStatus.Unsupported("全局快捷键服务不可用：${error.message}")
-                AppLog.w(TAG, "全局快捷键更新失败", error)
+                existing + bindings
             }
+            applyBindingsLocked(merged)
+        }
+    }
+
+    private fun applyBindingsLocked(bindings: List<HotkeyBinding>) {
+        if (!Platform.isWindows()) {
+            val unsup = HotkeyStatus.Unsupported("当前系统不支持 Windows 全局快捷键")
+            val map = bindings.associate { it.id to unsup }
+            mutableStatuses.value = map
+            mutableStatus.value = map[DEFAULT_BINDING_ID] ?: unsup
+            return
+        }
+
+        val nextEntries = LinkedHashMap<String, DesiredEntry>(bindings.size)
+        val claimedSpecs = HashMap<Pair<Int, Int>, String>()
+        for (b in bindings) {
+            val winId = win32IdByBindingId.getOrPut(b.id) {
+                val allocated = nextWin32Id
+                nextWin32Id = (nextWin32Id + 1).coerceAtMost(0xBFFE)
+                allocated
+            }
+            val parsedStatus: HotkeyStatus = when {
+                !b.enabled || b.hotkeyText.isBlank() -> HotkeyStatus.Disabled
+                else -> {
+                    val spec = HotkeyParser.parse(b.hotkeyText)
+                    if (spec == null) {
+                        HotkeyStatus.Invalid(
+                            b.hotkeyText,
+                            "快捷键格式无效：请选择一个主键；普通按键必须搭配 Ctrl、Alt、Shift 或 Win",
+                        )
+                    } else {
+                        val keyPair = spec.modifiers to spec.vkCode
+                        val existingOwner = claimedSpecs.putIfAbsent(keyPair, b.id)
+                        if (existingOwner != null && existingOwner != b.id) {
+                            HotkeyStatus.Conflict(spec, "快捷键 ${spec.displayText} 与应用内其他热键冲突，请换一个组合键")
+                        } else {
+                            HotkeyStatus.Registered(spec)
+                        }
+                    }
+                }
+            }
+            nextEntries[b.id] = DesiredEntry(b.id, winId, parsedStatus, b.onTriggered)
+        }
+
+        requestedEntries = nextEntries
+        revision++
+        val anyWantsRegister = nextEntries.values.any { it.desiredStatus is HotkeyStatus.Registered }
+        if (messageThread == null && !anyWantsRegister) {
+            val statusMap = nextEntries.mapValues { it.value.desiredStatus }
+            mutableStatuses.value = statusMap
+            mutableStatus.value = statusMap[DEFAULT_BINDING_ID] ?: HotkeyStatus.Disabled
+            return
+        }
+
+        try {
+            val thread = messageThread?.takeIf { it.isAlive } ?: MessageThread().also {
+                messageThread = it
+                it.start()
+            }
+            check(!thread.stopping) { "全局快捷键线程正在停止，请稍后重试" }
+            check(thread.ready.await(START_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                "启动全局快捷键消息线程超时"
+            }
+            thread.failure?.let { throw IllegalStateException("无法启动全局快捷键线程", it) }
+            check(thread.isAlive && thread.nativeThreadId != 0) { "全局快捷键消息线程已退出" }
+            if (User32.INSTANCE.PostThreadMessage(thread.nativeThreadId, WM_UPDATE, WPARAM(0), LPARAM(0)) == 0) {
+                val errorCode = Kernel32.INSTANCE.GetLastError()
+                error("投递快捷键更新失败（Windows 错误 $errorCode）")
+            }
+        } catch (error: Throwable) {
+            if (error is InterruptedException) Thread.currentThread().interrupt()
+            messageThread?.let { requestStop(it) }
+            val unsup = HotkeyStatus.Unsupported("全局快捷键服务不可用：${error.message}")
+            val statusMap = nextEntries.mapValues { unsup }
+            mutableStatuses.value = statusMap
+            mutableStatus.value = unsup
+            AppLog.w(TAG, "全局快捷键更新失败", error)
         }
     }
 
@@ -225,7 +342,7 @@ class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
         val thread = synchronized(lock) {
             if (closed) return
             closed = true
-            requestedStatus = HotkeyStatus.Disabled
+            requestedEntries = LinkedHashMap()
             revision++
             val activeThread = messageThread?.takeIf { it.isAlive }
             if (activeThread != null) {
@@ -233,6 +350,7 @@ class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
             } else {
                 messageThread = null
                 mutableStatus.value = HotkeyStatus.Disabled
+                mutableStatuses.value = emptyMap()
             }
             activeThread
         }
@@ -273,7 +391,7 @@ class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
         @Volatile var nativeThreadId = 0
         @Volatile var stopping = false
         @Volatile var failure: Throwable? = null
-        private var registeredSpec: HotkeySpec? = null
+        private val registeredByWinId = LinkedHashMap<Int, Pair<String, HotkeySpec>>()
 
         init {
             isDaemon = true
@@ -299,106 +417,136 @@ class GlobalHotkeyManager(private val onTriggered: () -> Unit) : AutoCloseable {
                         if (!closed && !stopping) {
                             when (message.message) {
                                 WM_UPDATE -> applyRequested(api)
-                                WM_HOTKEY -> if (message.wParam.toInt() == HOTKEY_ID) dispatchTrigger(message)
+                                WM_HOTKEY -> dispatchTrigger(message)
                             }
                         }
                     }
                 }
             } catch (error: Throwable) {
                 failure = error
-                // 启动失败也先释放 latch，避免 update 持锁等启动、这里反过来等锁。
                 ready.countDown()
                 synchronized(lock) {
-                    if (!closed) mutableStatus.value = HotkeyStatus.Unsupported("全局快捷键服务不可用：${error.message}")
+                    if (!closed) {
+                        val unsup = HotkeyStatus.Unsupported("全局快捷键服务不可用：${error.message}")
+                        mutableStatus.value = unsup
+                        mutableStatuses.value = requestedEntries.mapValues { unsup }
+                    }
                 }
                 AppLog.w(TAG, "全局快捷键消息线程异常退出", error)
             } finally {
                 ready.countDown()
                 synchronized(lock) {
-                    runCatching { user32?.let { unregister(it) } }
+                    runCatching { user32?.let { unregisterAll(it) } }
                         .onFailure { AppLog.w(TAG, "退出时注销全局快捷键失败，线程退出后由系统释放", it) }
-                    registeredSpec = null
+                    registeredByWinId.clear()
                     nativeThreadId = 0
                     if (messageThread === this) {
                         messageThread = null
                         if (closed) {
                             mutableStatus.value = HotkeyStatus.Disabled
+                            mutableStatuses.value = emptyMap()
                         } else if (mutableStatus.value !is HotkeyStatus.Unsupported) {
-                            mutableStatus.value = HotkeyStatus.Unsupported("全局快捷键消息线程已停止，请重新设置快捷键")
+                            val unsup = HotkeyStatus.Unsupported("全局快捷键消息线程已停止，请重新设置快捷键")
+                            mutableStatus.value = unsup
+                            mutableStatuses.value = requestedEntries.mapValues { unsup }
                         }
                     }
                 }
             }
         }
 
-        /** 由消息线程在 lock 内执行，连续更新合并为最新配置。 */
+        /** 由消息线程在 lock 内执行，连续更新合并为最新配置，仅增量注销/注册变更项。 */
         private fun applyRequested(user32: User32) {
-            val desired = requestedStatus
-            val spec = (desired as? HotkeyStatus.Registered)?.spec
-            if (spec != null && spec == registeredSpec) {
-                mutableStatus.value = HotkeyStatus.Registered(spec)
-                return
+            val desiredByWinId = requestedEntries.values.associateBy { it.win32Id }
+
+            // 1. 先注销已删除或键位变更的绑定，避免同组热键互换时假冲突
+            val toUnregister = registeredByWinId.entries.filter { (winId, pair) ->
+                val targetSpec = (desiredByWinId[winId]?.desiredStatus as? HotkeyStatus.Registered)?.spec
+                targetSpec == null || targetSpec != pair.second
+            }.map { it.key }
+            for (winId in toUnregister) {
+                unregisterOne(user32, winId)
             }
-            unregister(user32)
-            if (spec == null) {
-                mutableStatus.value = desired
-            } else if (user32.RegisterHotKey(null, HOTKEY_ID, spec.modifiers or MOD_NOREPEAT, spec.vkCode)) {
-                registeredSpec = spec
-                mutableStatus.value = HotkeyStatus.Registered(spec)
-                AppLog.i(TAG, "全局快捷键已生效：${spec.displayText}")
-            } else {
-                val errorCode = Kernel32.INSTANCE.GetLastError()
-                val reason = if (errorCode == ERROR_HOTKEY_ALREADY_REGISTERED) {
-                    "快捷键 ${spec.displayText} 已被其他程序占用（如 NVIDIA App / 录屏软件），请换一个组合键"
-                } else {
-                    "无法注册快捷键 ${spec.displayText}（Windows 错误 $errorCode），请换一个组合键"
+
+            // 2. 逐条应用目标状态
+            val nextStatuses = LinkedHashMap<String, HotkeyStatus>(requestedEntries.size)
+            for (entry in requestedEntries.values) {
+                val spec = (entry.desiredStatus as? HotkeyStatus.Registered)?.spec
+                if (spec == null) {
+                    nextStatuses[entry.id] = entry.desiredStatus
+                    continue
                 }
-                mutableStatus.value = HotkeyStatus.Conflict(spec, reason)
-                AppLog.w(TAG, reason)
+                val already = registeredByWinId[entry.win32Id]?.second
+                if (already == spec) {
+                    nextStatuses[entry.id] = HotkeyStatus.Registered(spec)
+                    continue
+                }
+                if (user32.RegisterHotKey(null, entry.win32Id, spec.modifiers or MOD_NOREPEAT, spec.vkCode)) {
+                    registeredByWinId[entry.win32Id] = entry.id to spec
+                    nextStatuses[entry.id] = HotkeyStatus.Registered(spec)
+                    AppLog.i(TAG, "全局快捷键 [${entry.id}] 已生效：${spec.displayText}")
+                } else {
+                    val errorCode = Kernel32.INSTANCE.GetLastError()
+                    val reason = if (errorCode == ERROR_HOTKEY_ALREADY_REGISTERED) {
+                        "快捷键 ${spec.displayText} 已被其他程序占用（如 NVIDIA App / 录屏软件），请换一个组合键"
+                    } else {
+                        "无法注册快捷键 ${spec.displayText}（Windows 错误 $errorCode），请换一个组合键"
+                    }
+                    nextStatuses[entry.id] = HotkeyStatus.Conflict(spec, reason)
+                    AppLog.w(TAG, reason)
+                }
+            }
+            mutableStatuses.value = nextStatuses
+            mutableStatus.value = nextStatuses[DEFAULT_BINDING_ID] ?: HotkeyStatus.Disabled
+        }
+
+        private fun unregisterOne(user32: User32, winId: Int) {
+            val existing = registeredByWinId.remove(winId) ?: return
+            if (!user32.UnregisterHotKey(null, winId)) {
+                val errorCode = Kernel32.INSTANCE.GetLastError()
+                AppLog.w(TAG, "注销快捷键 ${existing.second.displayText} 失败（Windows 错误 $errorCode）")
             }
         }
 
-        private fun unregister(user32: User32) {
-            val spec = registeredSpec ?: return
-            // JNA 5.6.0 的首参是 Pointer；null 表示当前消息线程，而不是窗口。
-            if (!user32.UnregisterHotKey(null, HOTKEY_ID)) {
-                val errorCode = Kernel32.INSTANCE.GetLastError()
-                error("注销快捷键 ${spec.displayText} 失败（Windows 错误 $errorCode）")
-            }
-            registeredSpec = null
+        private fun unregisterAll(user32: User32) {
+            registeredByWinId.keys.toList().forEach { unregisterOne(user32, it) }
         }
 
         private fun dispatchTrigger(message: MSG) {
-            val spec = registeredSpec ?: return
-            if ((requestedStatus as? HotkeyStatus.Registered)?.spec != spec) return
-            // 重绑前已排队的旧 WM_HOTKEY 不得误触发新组合键。
+            val winId = message.wParam.toInt()
+            val reg = registeredByWinId[winId] ?: return
+            val (bindingId, spec) = reg
+            val entry = requestedEntries[bindingId] ?: return
+            if ((entry.desiredStatus as? HotkeyStatus.Registered)?.spec != spec) return
             val payload = message.lParam.toLong()
             if ((payload and HOTKEY_MODIFIER_MASK.toLong()).toInt() != spec.modifiers ||
                 ((payload ushr 16) and 0xFFFF).toInt() != spec.vkCode
             ) return
             val eventRevision = revision
+            val callback = entry.onTriggered
             callbacks.execute {
                 val active = synchronized(lock) {
                     !closed && !stopping && messageThread === this && revision == eventRevision &&
-                        (mutableStatus.value as? HotkeyStatus.Registered)?.spec == spec
+                        (mutableStatuses.value[bindingId] as? HotkeyStatus.Registered)?.spec == spec
                 }
                 if (active) {
-                    runCatching { onTriggered() }
-                        .onFailure { AppLog.w(TAG, "全局快捷键回调执行失败", it) }
+                    runCatching { callback() }
+                        .onFailure { AppLog.w(TAG, "全局快捷键 [$bindingId] 回调执行失败", it) }
                 }
             }
         }
     }
 
-    private companion object {
-        const val TAG = "GlobalHotkeyManager"
-        const val HOTKEY_ID = 0x4D43
-        const val WM_HOTKEY = 0x0312
-        const val WM_UPDATE = 0x8001 // WM_APP + 1
-        const val WM_QUIT = 0x0012
-        const val PM_NOREMOVE = 0x0000
-        const val ERROR_HOTKEY_ALREADY_REGISTERED = 1409
-        const val START_TIMEOUT_MS = 2_000L
-        const val CLOSE_TIMEOUT_MS = 1_000L
+    companion object {
+        const val DEFAULT_BINDING_ID = "replay"
+        private const val TAG = "GlobalHotkeyManager"
+        private const val HOTKEY_ID = 0x4D43
+        private const val WM_HOTKEY = 0x0312
+        private const val WM_UPDATE = 0x8001 // WM_APP + 1
+        private const val WM_QUIT = 0x0012
+        private const val PM_NOREMOVE = 0x0000
+        private const val ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+        private const val START_TIMEOUT_MS = 2_000L
+        private const val CLOSE_TIMEOUT_MS = 1_000L
     }
 }

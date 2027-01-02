@@ -148,6 +148,93 @@ object DesktopUtils {
         openFile(videoFile)
     }
 
+    data class ExternalStreamLaunchResult(
+        val launched: Boolean,
+        val playerName: String? = null,
+        val message: String,
+    )
+
+    /**
+     * 使用本地专业播放器（PotPlayer / VLC / mpv 或自定义路径）直接播放直播流 URL：
+     * - 当传入本地同源中继流（`http://127.0.0.1:...flv`，无 Header 依赖）时，三款播放器均可零额外流量直接播放；
+     * - 当传入需自定义 HTTP Header 的直连直播流时，优先挑选 `mpv`（支持 `--http-header-fields`）或传递 `Referer`/`User-Agent` 给 VLC。
+     */
+    fun playStreamUrl(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        title: String? = null,
+        customPlayerPath: String? = null,
+    ): ExternalStreamLaunchResult {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) {
+            return ExternalStreamLaunchResult(false, null, "直播流地址为空")
+        }
+        val installed = detectInstalledPlayers()
+        val customExe = customPlayerPath?.trim()?.takeIf { it.isNotBlank() }?.let { File(it) }
+            ?.takeIf { it.isFile && it.canExecute() }
+        val needsHeaders = headers.isNotEmpty()
+        val playerExe: File? = when {
+            customExe != null -> customExe
+            needsHeaders -> installed.firstOrNull { it.name.equals("mpv", ignoreCase = true) }?.exeFile
+                ?: installed.firstOrNull()?.exeFile
+            else -> installed.firstOrNull()?.exeFile
+        }
+        if (playerExe == null) {
+            return ExternalStreamLaunchResult(
+                launched = false,
+                playerName = null,
+                message = "未检测到 PotPlayer、VLC 或 mpv，请在系统设置中指定外部播放器路径",
+            )
+        }
+        val exeName = playerExe.name.lowercase()
+        val cleanTitle = title?.replace("\r", "")?.replace("\n", "")?.trim().orEmpty()
+        val cmd = mutableListOf(playerExe.absolutePath)
+        when {
+            exeName.contains("mpv") -> {
+                if (cleanTitle.isNotEmpty()) {
+                    cmd += "--force-media-title=$cleanTitle"
+                }
+                headers.forEach { (k, v) ->
+                    val ck = k.replace("\r", "").replace("\n", "").trim()
+                    val cv = v.replace("\r", "").replace("\n", "").trim()
+                    if (ck.isEmpty() || cv.isEmpty()) return@forEach
+                    when {
+                        ck.equals("user-agent", ignoreCase = true) -> cmd += "--user-agent=$cv"
+                        ck.equals("referer", ignoreCase = true) -> cmd += "--referrer=$cv"
+                        else -> cmd += "--http-header-fields-append=$ck: $cv"
+                    }
+                }
+                cmd += cleanUrl
+            }
+            exeName.contains("vlc") -> {
+                headers.entries.firstOrNull { it.key.equals("referer", ignoreCase = true) }?.value?.trim()
+                    ?.takeIf { it.isNotEmpty() }?.let { cmd += "--http-referrer=$it" }
+                headers.entries.firstOrNull { it.key.equals("user-agent", ignoreCase = true) }?.value?.trim()
+                    ?.takeIf { it.isNotEmpty() }?.let { cmd += "--http-user-agent=$it" }
+                if (cleanTitle.isNotEmpty()) {
+                    cmd += "--meta-title=$cleanTitle"
+                }
+                cmd += cleanUrl
+            }
+            else -> {
+                cmd += cleanUrl
+            }
+        }
+        return try {
+            AppLog.i("DesktopUtils", "调用外部播放器播放直播流：${playerExe.name}（headers=${headers.size}）")
+            startDetached(*cmd.toTypedArray())
+            val note = if (needsHeaders && exeName.contains("potplayer")) {
+                "已交由 ${playerExe.name} 打开（若该平台校验防盗链，开启录制或回放后可通过本地同源零流量播放）"
+            } else {
+                "已交由 ${playerExe.name} 打开直播流"
+            }
+            ExternalStreamLaunchResult(true, playerExe.name, note)
+        } catch (e: Exception) {
+            AppLog.w("DesktopUtils", "调用外部播放器播放直播流失败：${e.message}")
+            ExternalStreamLaunchResult(false, playerExe.name, "启动外部播放器失败：${e.message ?: ""}")
+        }
+    }
+
     private fun startDetached(vararg cmd: String) {
         val process = ProcessBuilder(*cmd)
             .redirectOutput(ProcessBuilder.Redirect.DISCARD)

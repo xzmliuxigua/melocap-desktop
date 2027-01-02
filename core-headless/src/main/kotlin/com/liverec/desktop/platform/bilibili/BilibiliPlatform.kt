@@ -228,13 +228,36 @@ class BilibiliPlatform(
                 TAG,
                 "取到 ${picked.tier.logLabel} 流（${picked.candidate.codecName} ${picked.candidate.label}），长度 ${picked.candidate.url.length}",
             )
+            val headers = streamHeaders()
+            val decodablePool = allCandidates.filter { canDecode(it.candidate.codecName) }.ifEmpty { allCandidates }
+            val fallbackPool = if (requestedExplicitQn != null && requestedExplicitQn > 0) {
+                val withinCap = decodablePool.filter { it.candidate.achievedQn in 1..requestedExplicitQn }
+                if (withinCap.isNotEmpty()) withinCap else decodablePool
+            } else {
+                decodablePool
+            }
+            val fallbackList = fallbackPool
+                .sortedWith(TIERED_CANDIDATE_COMPARATOR.reversed())
+                .asSequence()
+                .filter { it.candidate.url != picked.candidate.url && it.candidate.url.isNotBlank() }
+                .distinctBy { it.candidate.url }
+                .take(4)
+                .map { cand ->
+                    com.liverec.desktop.platform.StreamFallback(
+                        url = cand.candidate.url,
+                        format = cand.tier.outputFormat,
+                        headers = headers,
+                    )
+                }
+                .toList()
             StreamInfo(
                 url = picked.candidate.url,
                 format = picked.tier.outputFormat,
-                headers = streamHeaders(),
+                headers = headers,
                 expiresAtMillis = System.currentTimeMillis() + STREAM_TTL_MILLIS,
                 qualityLabel = picked.candidate.label,
                 roomTitle = finalPlay.title ?: firstPlay.title,
+                fallbacks = fallbackList,
             )
         }
 
