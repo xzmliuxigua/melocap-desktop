@@ -22,8 +22,6 @@ import com.liverec.desktop.ui.theme.AppleColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.*
 import java.io.File
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -147,63 +145,54 @@ fun SubtitleDialog(
             }
         },
         onImportSrt = {
-            val chooser = JFileChooser().apply { fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "SRT 字幕"), "srt") }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val file = chooser.selectedFile
-                scope.launch {
-                    try {
-                        withContext(Dispatchers.IO) {
-                            SubtitleService.importSrt(dir!!, file.readText(Charsets.UTF_8), videoFile)
-                        }
-                        count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
-                        message = I18nCatalog.format(language, "已导入 {0} 句", count)
-                        onChanged()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        message = e.message ?: I18nCatalog.tr(language, "导入失败")
+            val file = DesktopNativeFileDialog.pickOpenFile(
+                title = I18nCatalog.tr(language, "导入 SRT 字幕"),
+                extensions = listOf("srt"),
+                filterDescription = I18nCatalog.tr(language, "SRT 字幕"),
+            ) ?: return@SubtitleDialogContent
+            scope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        SubtitleService.importSrt(dir!!, file.readText(Charsets.UTF_8), videoFile)
                     }
+                    count = withContext(Dispatchers.IO) { loadCuesFor(files.firstOrNull(), targetSession).size }
+                    message = I18nCatalog.format(language, "已导入 {0} 句", count)
+                    onChanged()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = e.message ?: I18nCatalog.tr(language, "导入失败")
                 }
             }
         },
         onImportRuntime = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)")
-                fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                fileFilter = FileNameExtensionFilter(
-                    I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
-                    "exe", "zip", "gz", "tgz", "tar", "bz2",
-                )
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleDialogContent
-                scope.launch {
-                    importingAsset = true
-                    try {
-                        val imported = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
-                        inspectTick++
-                        message = I18nCatalog.format(language, "已导入离线引擎：{0}", imported.name)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        message = I18nCatalog.format(language, "导入失败：{0}", e.message ?: I18nCatalog.tr(language, "未知错误"))
-                    } finally {
-                        importingAsset = false
-                    }
+            val chosen = DesktopNativeFileDialog.pickFileOrDirectory(
+                title = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)"),
+                extensions = listOf("exe", "zip", "gz", "tgz", "tar", "bz2"),
+                filterDescription = I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
+            ) ?: return@SubtitleDialogContent
+            scope.launch {
+                importingAsset = true
+                try {
+                    val imported = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
+                    inspectTick++
+                    message = I18nCatalog.format(language, "已导入离线引擎：{0}", imported.name)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    message = I18nCatalog.format(language, "导入失败：{0}", e.message ?: I18nCatalog.tr(language, "未知错误"))
+                } finally {
+                    importingAsset = false
                 }
             }
         },
         onImportModelArchive = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)")
-                fileSelectionMode = JFileChooser.FILES_ONLY
-                fileFilter = FileNameExtensionFilter(
-                    I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
-                    "zip", "gz", "tgz", "tar", "bz2",
-                )
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleDialogContent
+            val chosen = DesktopNativeFileDialog.pickOpenFile(
+                title = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)"),
+                extensions = listOf("zip", "gz", "tgz", "tar", "bz2"),
+                filterDescription = I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
+            )
+            if (chosen != null) {
                 scope.launch {
                     importingAsset = true
                     message = I18nCatalog.tr(language, "正在解压导入模型压缩包…")

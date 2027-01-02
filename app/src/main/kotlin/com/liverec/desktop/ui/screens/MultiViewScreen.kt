@@ -1365,44 +1365,46 @@ private fun BroadcastToolbar(
             .fillMaxWidth()
             .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f)),
     ) {
-        // 主窗口非全屏模式：顶部独立 38dp 专属标题拖动条（整片空白随便拖动/双击最大化 + 独立窗与原生窗控键），
-        // 彻底避免功能按钮挤占拖动区。
+        // 主窗口非全屏模式：顶部 56dp 专属标题拖动条（与侧栏及全站 DesktopTopBar 严格齐平，彻底消除 18dp 台阶错位）。
         if (showTitleDragBar) {
+            val titleBarBg = if (AppleColors.isDark) AppleColors.SidebarBackground else Color(0xFFFAFBFD)
             WindowDragHandleArea(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .background(AppleColors.CardBackground)
+                    .height(56.dp)
+                    .background(titleBarBg)
                     .testTag("multiview-window-drag-bar"),
                 onDoubleClick = chromeActions?.onToggleMaximize,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 16.dp, end = titleEndPadding),
+                        .padding(start = 24.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
                             text = tr("多画面监控室"),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.Bold,
                             color = AppleColors.LabelPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Box(
                             modifier = Modifier
-                                .width(1.dp)
-                                .height(11.dp)
+                                .width(1.5.dp)
+                                .height(12.dp)
+                                .clip(CircleShape)
                                 .background(AppleColors.HairlineBorderLight),
                         )
                         Text(
                             text = "$assignedCount/${mvState.layout.slotCount}",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelSecondary,
                             maxLines = 1,
@@ -1411,7 +1413,7 @@ private fun BroadcastToolbar(
                     Spacer(Modifier.weight(1f))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_POPOUT_BUTTON)) {
                             ToolbarIconAction(
@@ -1434,7 +1436,7 @@ private fun BroadcastToolbar(
                     }
                 }
             }
-            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
+            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
         }
 
         BoxWithConstraints(
@@ -2677,16 +2679,13 @@ private fun MultiViewTileCell(
                                         )
                                     },
                             ) {
-                                Slider(
+                                DesktopSlider(
                                     value = tile.volume,
                                     onValueChange = onVolumeChange,
                                     onValueChangeFinished = onVolumeCommit,
-                                    modifier = Modifier.width(58.dp).height(20.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = AppleColors.Accent,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                                    ),
+                                    modifier = Modifier.width(62.dp).height(20.dp),
+                                    activeTrackColor = AppleColors.Accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
                                 )
                             }
                         }

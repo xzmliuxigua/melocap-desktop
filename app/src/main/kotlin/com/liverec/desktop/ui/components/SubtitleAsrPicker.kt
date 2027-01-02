@@ -27,8 +27,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -94,8 +92,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 import kotlin.math.roundToInt
 
 internal const val VAD_MIN_SILENCE_MIN_SEC = 0.10f
@@ -217,31 +213,25 @@ internal fun SubtitleAsrPicker(
     }
 
     fun launchImportRuntimePicker() {
-        val chooser = JFileChooser().apply {
-            dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)")
-            fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-            fileFilter = FileNameExtensionFilter(
-                I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
-                "exe", "zip", "gz", "tgz", "tar", "bz2",
-            )
-        }
-        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-            val chosen = chooser.selectedFile ?: return
-            scope.launch {
-                isImporting = true
-                try {
-                    val dst = withContext(Dispatchers.IO) {
-                        BuiltInSubtitleRuntime.importRuntime(chosen, rootDir)
-                    }
-                    reloadLocalCatalog(notifyParent = true)
-                    localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已导入离线引擎：{0}", dst.name)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    localBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "导入引擎失败：{0}", e.message.orEmpty())
-                } finally {
-                    isImporting = false
+        val chosen = DesktopNativeFileDialog.pickFileOrDirectory(
+            title = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)"),
+            extensions = listOf("exe", "zip", "gz", "tgz", "tar", "bz2"),
+            filterDescription = I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
+        ) ?: return
+        scope.launch {
+            isImporting = true
+            try {
+                val dst = withContext(Dispatchers.IO) {
+                    BuiltInSubtitleRuntime.importRuntime(chosen, rootDir)
                 }
+                reloadLocalCatalog(notifyParent = true)
+                localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(language, "已导入离线引擎：{0}", dst.name)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                localBanner = SubtitleBannerTone.ERROR to I18nCatalog.format(language, "导入引擎失败：{0}", e.message.orEmpty())
+            } finally {
+                isImporting = false
             }
         }
     }
@@ -543,74 +533,68 @@ internal fun SubtitleAsrPicker(
                     DesktopSecondaryButton(
                         enabled = !isImporting,
                         onClick = {
-                            val chooser = JFileChooser().apply {
-                                dialogTitle = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)")
-                                fileSelectionMode = JFileChooser.FILES_ONLY
-                                fileFilter = FileNameExtensionFilter(
-                                    I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
-                                    "zip", "gz", "tgz", "tar", "bz2",
-                                )
-                            }
-                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
-                                scope.launch {
-                                    isImporting = true
-                                    try {
-                                        localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "正在解析压缩包权重文件…")
-                                        val result = LocalAsrArchiveImporter.importFromArchive(
-                                            archiveFile = chosen,
-                                            rootDir = rootDir,
-                                            targetModelId = selectedLocalId,
-                                            onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, msg) },
-                                        )
-                                        when (result) {
-                                            is ModelImportResult.Success -> {
-                                                val (freshRts, freshPreset, freshProbe) = withContext(Dispatchers.IO) {
-                                                    Triple(
-                                                        BuiltInSubtitleRuntime.inspectStorage(rootDir).availableRuntimes,
-                                                        LocalAsrModelCatalog.getPresetById(rootDir, result.modelId),
-                                                        LocalAsrModelCatalog.probe(rootDir, result.modelId),
-                                                    )
-                                                }
-                                                reloadLocalCatalog(notifyParent = true)
-                                                selectedLocalId = result.modelId
-                                                val hasRt = freshProbe.isReady && BuiltInSubtitleRuntime.selectCompatibleRuntime(
-                                                    runtimes = freshRts,
-                                                    architecture = freshPreset.architecture,
-                                                    probedFiles = freshProbe.files,
-                                                ) != null
-                                                val mb = String.format(Locale.US, "%.1f", result.totalBytes / (1024f * 1024f))
-                                                val localizedModelName = I18nCatalog.tr(language, result.modelName)
-                                                if (hasRt) {
-                                                    onSelectLocalAsr(result.modelId)
-                                                    localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(
-                                                        language,
-                                                        "已导入「{0}」（{1} 个文件 / {2}MB）并自动启用",
-                                                        localizedModelName,
-                                                        result.fileCount,
-                                                        mb,
-                                                    )
-                                                } else {
-                                                    val needRt = BuiltInSubtitleRuntime.requiredRuntimeHint(freshPreset.architecture, freshProbe.files)
-                                                    localBanner = SubtitleBannerTone.WARNING to I18nCatalog.format(
-                                                        language,
-                                                        "已导入「{0}」权重（{1} 个文件 / {2}MB），请在上方「步骤 1」补齐 {3} 后即可启用",
-                                                        localizedModelName,
-                                                        result.fileCount,
-                                                        mb,
-                                                        needRt,
-                                                    )
-                                                }
+                            val chosen = DesktopNativeFileDialog.pickOpenFile(
+                                title = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)"),
+                                extensions = listOf("zip", "gz", "tgz", "tar", "bz2"),
+                                filterDescription = I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
+                            ) ?: return@DesktopSecondaryButton
+                            scope.launch {
+                                isImporting = true
+                                try {
+                                    localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, "正在解析压缩包权重文件…")
+                                    val result = LocalAsrArchiveImporter.importFromArchive(
+                                        archiveFile = chosen,
+                                        rootDir = rootDir,
+                                        targetModelId = selectedLocalId,
+                                        onProgress = { msg -> localBanner = SubtitleBannerTone.INFO to I18nCatalog.tr(language, msg) },
+                                    )
+                                    when (result) {
+                                        is ModelImportResult.Success -> {
+                                            val (freshRts, freshPreset, freshProbe) = withContext(Dispatchers.IO) {
+                                                Triple(
+                                                    BuiltInSubtitleRuntime.inspectStorage(rootDir).availableRuntimes,
+                                                    LocalAsrModelCatalog.getPresetById(rootDir, result.modelId),
+                                                    LocalAsrModelCatalog.probe(rootDir, result.modelId),
+                                                )
                                             }
-                                            is ModelImportResult.Failure -> {
-                                                localBanner = SubtitleBannerTone.ERROR to I18nCatalog.tr(language, result.reason)
+                                            reloadLocalCatalog(notifyParent = true)
+                                            selectedLocalId = result.modelId
+                                            val hasRt = freshProbe.isReady && BuiltInSubtitleRuntime.selectCompatibleRuntime(
+                                                runtimes = freshRts,
+                                                architecture = freshPreset.architecture,
+                                                probedFiles = freshProbe.files,
+                                            ) != null
+                                            val mb = String.format(Locale.US, "%.1f", result.totalBytes / (1024f * 1024f))
+                                            val localizedModelName = I18nCatalog.tr(language, result.modelName)
+                                            if (hasRt) {
+                                                onSelectLocalAsr(result.modelId)
+                                                localBanner = SubtitleBannerTone.SUCCESS to I18nCatalog.format(
+                                                    language,
+                                                    "已导入「{0}」（{1} 个文件 / {2}MB）并自动启用",
+                                                    localizedModelName,
+                                                    result.fileCount,
+                                                    mb,
+                                                )
+                                            } else {
+                                                val needRt = BuiltInSubtitleRuntime.requiredRuntimeHint(freshPreset.architecture, freshProbe.files)
+                                                localBanner = SubtitleBannerTone.WARNING to I18nCatalog.format(
+                                                    language,
+                                                    "已导入「{0}」权重（{1} 个文件 / {2}MB），请在上方「步骤 1」补齐 {3} 后即可启用",
+                                                    localizedModelName,
+                                                    result.fileCount,
+                                                    mb,
+                                                    needRt,
+                                                )
                                             }
                                         }
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } finally {
-                                        isImporting = false
+                                        is ModelImportResult.Failure -> {
+                                            localBanner = SubtitleBannerTone.ERROR to I18nCatalog.tr(language, result.reason)
+                                        }
                                     }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } finally {
+                                    isImporting = false
                                 }
                             }
                         },
@@ -620,12 +604,10 @@ internal fun SubtitleAsrPicker(
                     DesktopSecondaryButton(
                         enabled = !isImporting,
                         onClick = {
-                            val chooser = JFileChooser().apply {
-                                dialogTitle = I18nCatalog.tr(language, "选择本地模型文件或目录")
-                                fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                            }
-                            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                                val chosen = chooser.selectedFile ?: return@DesktopSecondaryButton
+                            val chosen = DesktopNativeFileDialog.pickFileOrDirectory(
+                                title = I18nCatalog.tr(language, "选择本地模型文件或目录"),
+                            )
+                            if (chosen != null) {
                                 scope.launch {
                                     isImporting = true
                                     try {
@@ -1080,7 +1062,7 @@ internal fun SubtitleAsrPicker(
                     },
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = vadMinSilence.coerceIn(VAD_MIN_SILENCE_MIN_SEC, VAD_MIN_SILENCE_MAX_SEC),
                 onValueChange = { raw ->
                     vadMinSilence = ((raw * 20f).roundToInt() / 20f)
@@ -1089,11 +1071,9 @@ internal fun SubtitleAsrPicker(
                 onValueChangeFinished = { onUpdateVad(vadMinSilence, vadMaxSpeech) },
                 valueRange = VAD_MIN_SILENCE_MIN_SEC..VAD_MIN_SILENCE_MAX_SEC,
                 steps = 27,
-                colors = SliderDefaults.colors(
-                    thumbColor = AppleColors.Accent,
-                    activeTrackColor = AppleColors.Accent,
-                    inactiveTrackColor = AppleColors.SurfaceElevated,
-                ),
+                activeTrackColor = AppleColors.Accent,
+                inactiveTrackColor = AppleColors.SurfaceElevated,
+                modifier = Modifier.fillMaxWidth().height(26.dp),
             )
             Text(
                 text = tr("越小分句越碎实时性越强；越大句子更完整，避免半截断句（范围 0.10 ~ 1.50 秒，点右上角数值可直输）"),
@@ -1130,7 +1110,7 @@ internal fun SubtitleAsrPicker(
                     },
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = vadMaxSpeech.coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC).toFloat(),
                 onValueChange = {
                     vadMaxSpeech = it.roundToInt().coerceIn(VAD_MAX_SPEECH_MIN_SEC, VAD_MAX_SPEECH_MAX_SEC)
@@ -1138,11 +1118,9 @@ internal fun SubtitleAsrPicker(
                 onValueChangeFinished = { onUpdateVad(vadMinSilence, vadMaxSpeech) },
                 valueRange = VAD_MAX_SPEECH_MIN_SEC.toFloat()..VAD_MAX_SPEECH_MAX_SEC.toFloat(),
                 steps = 13,
-                colors = SliderDefaults.colors(
-                    thumbColor = AppleColors.Accent,
-                    activeTrackColor = AppleColors.Accent,
-                    inactiveTrackColor = AppleColors.SurfaceElevated,
-                ),
+                activeTrackColor = AppleColors.Accent,
+                inactiveTrackColor = AppleColors.SurfaceElevated,
+                modifier = Modifier.fillMaxWidth().height(26.dp),
             )
             Text(
                 text = tr("主播连续语速不停顿超过此时长也会自动切片输出，保证双语字幕节奏清晰（范围 1 ~ 15 秒，点右上角数值可直输）。"),

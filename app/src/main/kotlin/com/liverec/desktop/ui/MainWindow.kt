@@ -2348,8 +2348,13 @@ private fun SidebarLanguagePill(
     var expanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(7.dp)
     val bg by animateColorAsState(
-        targetValue = if (hovered || expanded) AppleColors.CardHover else AppleColors.CardBackground,
+        targetValue = when {
+            expanded -> AppleColors.AccentSoft
+            hovered -> AppleColors.SurfaceElevated
+            else -> AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        },
         animationSpec = AppMotion.quickTween(),
         label = "lang_toggle_bg",
     )
@@ -2364,18 +2369,18 @@ private fun SidebarLanguagePill(
                         pressScale = 0.94f,
                         dockScaleCap = if (compact) 1.18f else 1.08f,
                     )
-                    .clip(CircleShape)
+                    .clip(pillShape)
                     .background(bg)
                     .border(
-                        0.6.dp,
-                        if (expanded) AppleColors.Accent else AppleColors.HairlineBorder,
-                        CircleShape,
+                        0.7.dp,
+                        if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.85f),
+                        pillShape,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                         expanded = !expanded
                     }
-                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 5.dp),
+                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -2477,8 +2482,13 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val toggleCenterHolder = remember { OffsetHolder() }
     val themeInteraction = remember { MutableInteractionSource() }
     val themeHovered by themeInteraction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(7.dp)
     val themeBg by animateColorAsState(
-        targetValue = if (themeHovered) AppleColors.CardHover else AppleColors.CardBackground,
+        targetValue = if (themeHovered) {
+            AppleColors.SurfaceElevated
+        } else {
+            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        },
         animationSpec = AppMotion.quickTween(),
         label = "theme_toggle_bg",
     )
@@ -2500,9 +2510,9 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                     pressScale = 0.94f,
                     dockScaleCap = if (compact) 1.18f else 1.08f,
                 )
-                .clip(CircleShape)
+                .clip(pillShape)
                 .background(themeBg)
-                .border(0.6.dp, AppleColors.HairlineBorder, CircleShape)
+                .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.85f), pillShape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = themeInteraction, indication = null, role = Role.Button) {
                     val nextMode = if (isDark) "light" else "dark"
@@ -2512,7 +2522,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                         MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                     }
                 }
-                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 5.dp else 4.dp),
+                .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {

@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -213,18 +211,15 @@ private fun ReplaySurgeParamSliderRow(
                 modifier = Modifier.testTag("$sliderTag-readout"),
             )
         }
-        Slider(
+        DesktopSlider(
             value = value.coerceIn(valueRange.start, valueRange.endInclusive),
             onValueChange = onValueChange,
             valueRange = valueRange,
-            colors = SliderDefaults.colors(
-                thumbColor = AppleColors.Accent,
-                activeTrackColor = AppleColors.Accent,
-                inactiveTrackColor = if (AppleColors.isDark) AppleColors.SurfaceHover else AppleColors.SurfaceElevated,
-            ),
+            activeTrackColor = AppleColors.Accent,
+            inactiveTrackColor = if (AppleColors.isDark) AppleColors.SurfaceHover else AppleColors.SurfaceElevated,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(30.dp)
+                .height(26.dp)
                 .testTag(sliderTag),
         )
         Text(

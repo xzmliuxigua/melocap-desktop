@@ -50,7 +50,7 @@ data class EditorPalette(
     val subtitleClipBase: Color = Color(0xFF362810),
     val subtitleClipStroke: Color = Color(0xFFF5B041),
     val subtitleClipSelected: Color = Color(0xFFFFD07B),
-    val waveformFill: Color = Color(0xFF5CE1A6),
+    val waveformFill: Color = Color(0xFF34D399),
     val waveformMuted: Color = Color(0xFF6B7280),
     val rulerHover: Color = Color(0xFF94A3B8),
     val seam: Color = Color(0xFF0D0D0D),
