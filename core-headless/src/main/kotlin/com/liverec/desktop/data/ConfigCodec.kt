@@ -529,6 +529,9 @@ object ConfigCodec {
                 put("textColorArgb", clean.textColorArgb)
                 put("bgOpacityPercent", clean.bgOpacityPercent)
                 put("hasShadow", clean.hasShadow)
+                if (clean.fancyPresetId != "classic") put("fancyPresetId", clean.fancyPresetId)
+                if (clean.karaokeMode != "off") put("karaokeMode", clean.karaokeMode)
+                if (clean.highlightColorArgb != 0xFFFFD600L) put("highlightColorArgb", clean.highlightColorArgb)
             },
         )
     }
@@ -545,6 +548,9 @@ object ConfigCodec {
             textColorArgb = json.optLong("textColorArgb", 0xFFFFFFFFL),
             bgOpacityPercent = json.optInt("bgOpacityPercent", 65),
             hasShadow = json.optBoolean("hasShadow", true),
+            fancyPresetId = json.optString("fancyPresetId", "classic"),
+            karaokeMode = json.optString("karaokeMode", "off"),
+            highlightColorArgb = json.optLong("highlightColorArgb", 0xFFFFD600L),
         ).sanitized()
     }
 
@@ -721,12 +727,23 @@ object ConfigCodec {
                 put("materialWeight", clean.materialWeight.toDouble())
                 put("previewWeight", clean.previewWeight.toDouble())
                 put("inspectorWeight", clean.inspectorWeight.toDouble())
+                if (clean.popoutAlwaysOnTop) put("popoutAlwaysOnTop", true)
+                if (clean.popoutWidthDp != ClipEditorLayoutPrefs.DEFAULT_POPOUT_WIDTH_DP) {
+                    put("popoutWidthDp", clean.popoutWidthDp)
+                }
+                if (clean.popoutHeightDp != ClipEditorLayoutPrefs.DEFAULT_POPOUT_HEIGHT_DP) {
+                    put("popoutHeightDp", clean.popoutHeightDp)
+                }
+                clean.popoutX?.let { put("popoutX", it) }
+                clean.popoutY?.let { put("popoutY", it) }
             },
         )
     }
 
     private fun decodeClipEditorLayout(json: JSONObject?): ClipEditorLayoutPrefs {
         if (json == null) return ClipEditorLayoutPrefs()
+        val popoutX = if (json.has("popoutX") && !json.isNull("popoutX")) json.optInt("popoutX") else null
+        val popoutY = if (json.has("popoutY") && !json.isNull("popoutY")) json.optInt("popoutY") else null
         return ClipEditorLayoutPrefs(
             leftCollapsed = json.optBoolean("leftCollapsed", false),
             inspectorCollapsed = json.optBoolean("inspectorCollapsed", false),
@@ -746,6 +763,11 @@ object ConfigCodec {
                 "inspectorWeight",
                 ClipEditorLayoutPrefs.DEFAULT_INSPECTOR_WEIGHT.toDouble(),
             ).toFloat(),
+            popoutAlwaysOnTop = json.optBoolean("popoutAlwaysOnTop", false),
+            popoutWidthDp = json.optInt("popoutWidthDp", ClipEditorLayoutPrefs.DEFAULT_POPOUT_WIDTH_DP),
+            popoutHeightDp = json.optInt("popoutHeightDp", ClipEditorLayoutPrefs.DEFAULT_POPOUT_HEIGHT_DP),
+            popoutX = popoutX,
+            popoutY = popoutY,
         ).sanitized()
     }
 

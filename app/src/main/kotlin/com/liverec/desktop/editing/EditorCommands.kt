@@ -1380,7 +1380,7 @@ class EditorCommands(
         val id = requireProjectId(params)
         val proj = store.read(id) ?: return EditorCommandResult.fail("找不到草稿：$id")
         val resolver = newResolver(id)
-        val plan = planExport(proj, materialOf = { resolver.resolve(it) })
+        val plan = planExport(proj, materialOf = { resolver.resolve(it) }, includeDisabled = false, lutFileOf = { resolver.resolveLutFile(it) })
         return when (plan) {
             is ExportPlan.Blocked -> EditorCommandResult.success(
                 JSONObject()
@@ -1405,7 +1405,7 @@ class EditorCommands(
         val proj = store.read(id) ?: return EditorCommandResult.fail("找不到草稿：$id")
         val preview = params.optBoolean("preview", false)
         val resolver = newResolver(id)
-        val plan = planExport(proj, materialOf = { resolver.resolve(it) })
+        val plan = planExport(proj, materialOf = { resolver.resolve(it) }, includeDisabled = false, lutFileOf = { resolver.resolveLutFile(it) })
         if (plan is ExportPlan.Blocked) {
             return EditorCommandResult.fail("当前草稿无法导出：${plan.problems.joinToString("；")}")
         }

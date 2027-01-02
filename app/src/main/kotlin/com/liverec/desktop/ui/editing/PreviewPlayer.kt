@@ -2,8 +2,14 @@ package com.liverec.desktop.ui.editing
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.WindowsTimerPrecision
+import com.liverec.desktop.editing.AudioEnhanceFilters
+import com.liverec.desktop.editing.ClipAudioDucking
+import com.liverec.desktop.editing.ClipKeyframes
+import com.liverec.desktop.editing.DuckingEnvelope
 import com.liverec.desktop.editing.ExportAudioSlice
 import com.liverec.desktop.editing.ExportSlice
+import com.liverec.desktop.editing.KeyframeProperty
+import com.liverec.desktop.editing.SfxSynthesizer
 import com.liverec.desktop.editing.sanitizeFadePair
 import com.liverec.desktop.player.AudioOutput
 import com.liverec.desktop.player.FfmpegVideoSource
@@ -83,17 +89,22 @@ internal fun computePreviewSliceStart(
     sliceDurationMillis: Long,
     speed: Float = 1f,
 ): Pair<Long, Long> {
-    val safeSpeed = speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    val safeSpeed = com.liverec.desktop.editing.sanitizeSpeed(speed)
     val clampedCursor = cursorMillis.coerceIn(sliceAtMillis, sliceAtMillis + sliceDurationMillis)
     val localIn = sliceInMillis + ((clampedCursor - sliceAtMillis) * safeSpeed).toLong()
     return clampedCursor to localIn
 }
 
-/** 把成片时间 [millis] 映射到切片对应素材的本地时间点（考虑倍速、倒放与切片边界）。 */
+/** 把成片时间 [millis] 映射到切片对应素材的本地时间点（考虑倍速、曲线变速、倒放与切片边界）。 */
 internal fun computeScrubLocalMillis(millis: Long, slice: ExportSlice): Long {
-    val safeSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
     val offsetInTimeline = (millis - slice.atMillis).coerceAtLeast(0L)
-    val sourceOffset = (offsetInTimeline * safeSpeed).toLong()
+    val curve = slice.speedCurve
+    val sourceOffset = if (curve != null && !slice.isStill) {
+        curve.timelineToSourceMillis(offsetInTimeline, slice.sourceDurationMillis)
+    } else {
+        val safeSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+        (offsetInTimeline * safeSpeed).toLong()
+    }
     val safeOut = slice.outMillis.coerceAtLeast(slice.inMillis)
     val rawLocal = if (slice.reversed) {
         safeOut - sourceOffset
@@ -103,21 +114,24 @@ internal fun computeScrubLocalMillis(millis: Long, slice: ExportSlice): Long {
     return rawLocal.coerceIn(slice.inMillis, safeOut)
 }
 
-/** 计算 J/K/L 穿梭倍速切换：正向 `1 -> 2 -> 4`，反向 `-1 -> -2 -> -4`，暂停归 `0`。 */
-internal fun nextShuttleSpeed(current: Float, direction: Int): Float = when {
-    direction > 0 -> when {
-        current >= 3.5f -> 4f
-        current >= 1.5f -> 4f
-        current >= 0.5f -> 2f
-        else -> 1f
+/** 计算 J/K/L 穿梭倍速切换：默认 `1 -> 2 -> 4`，支持 [maxRate] 扩展到 `8×`，暂停归 `0`。 */
+internal fun nextShuttleSpeed(current: Float, direction: Int, maxRate: Float = 4f): Float {
+    val cap = maxRate.coerceIn(1f, 8f)
+    return when {
+        direction > 0 -> when {
+            current >= 3.5f -> if (cap >= 8f) 8f else 4f
+            current >= 1.5f -> minOf(4f, cap)
+            current >= 0.5f -> minOf(2f, cap)
+            else -> 1f
+        }
+        direction < 0 -> when {
+            current <= -3.5f -> if (cap >= 8f) -8f else -4f
+            current <= -1.5f -> -minOf(4f, cap)
+            current <= -0.5f -> -minOf(2f, cap)
+            else -> -1f
+        }
+        else -> 0f
     }
-    direction < 0 -> when {
-        current <= -3.5f -> -4f
-        current <= -1.5f -> -4f
-        current <= -0.5f -> -2f
-        else -> -1f
-    }
-    else -> 0f
 }
 
 /**
@@ -211,8 +225,13 @@ private fun applyPcm16GainWithFadeDouble(
     totalDurationMs: Long,
     fadeInMs: Long,
     fadeOutMs: Long,
+    volumeKeyframes: ClipKeyframes = ClipKeyframes.EMPTY,
+    duckingEnvelope: DuckingEnvelope? = null,
+    sliceGlobalStartMs: Long = 0L,
 ) {
-    if (fadeInMs <= 0L && fadeOutMs <= 0L) {
+    val hasVolKf = volumeKeyframes.hasTrack(KeyframeProperty.VOLUME)
+    val hasDuck = duckingEnvelope != null && !duckingEnvelope.isEmpty
+    if (fadeInMs <= 0L && fadeOutMs <= 0L && !hasVolKf && !hasDuck) {
         applyPcm16Gain(buffer, length, baseVolume)
         return
     }
@@ -223,12 +242,12 @@ private fun applyPcm16GainWithFadeDouble(
         return
     }
     val (safeIn, safeOut) = sanitizeFadePair(fadeInMs, fadeOutMs, totalDurationMs)
-    if (safeIn <= 0L && safeOut <= 0L) {
+    if (safeIn <= 0L && safeOut <= 0L && !hasVolKf && !hasDuck) {
         applyPcm16Gain(buffer, usable, baseVolume)
         return
     }
     val safeBase = baseVolume.coerceIn(0f, MAX_PREVIEW_VOLUME)
-    if (safeBase <= SILENT_VOLUME_THRESHOLD) {
+    if (!hasVolKf && safeBase <= SILENT_VOLUME_THRESHOLD) {
         buffer.fill(0, 0, usable)
         return
     }
@@ -249,7 +268,17 @@ private fun applyPcm16GainWithFadeDouble(
         val elapsed = (frameStartElapsedMs + f * msPerFrame).coerceIn(0.0, durD)
         val inGain = if (safeIn > 0L && elapsed < inD) (elapsed / inD).toFloat() else 1f
         val outGain = if (safeOut > 0L && elapsed > outStart) ((durD - elapsed) / outD).toFloat() else 1f
-        val gain = (safeBase * minOf(inGain, outGain).coerceIn(0f, 1f)).coerceIn(0f, MAX_PREVIEW_VOLUME)
+        val volNow = if (hasVolKf) {
+            volumeKeyframes.evaluate(KeyframeProperty.VOLUME, elapsed.toLong(), safeBase)
+        } else {
+            safeBase
+        }
+        val duckMul = if (hasDuck) {
+            duckingEnvelope!!.sampleAt(sliceGlobalStartMs + elapsed.toLong())
+        } else {
+            1f
+        }
+        val gain = (volNow * minOf(inGain, outGain).coerceIn(0f, 1f) * duckMul).coerceIn(0f, MAX_PREVIEW_VOLUME)
         val frameByteOffset = f * frameSize
         if (gain <= SILENT_VOLUME_THRESHOLD) {
             buffer.fill(0, frameByteOffset, frameByteOffset + frameSize)
@@ -308,12 +337,14 @@ internal inline fun drainAlignedPcmFrames(
  */
 internal fun canContinueSeamlessSlice(prev: ExportSlice, next: ExportSlice): Boolean {
     if (prev.isStill || next.isStill || prev.reversed || next.reversed || prev.disabled || next.disabled) return false
+    if (prev.speedCurve != null || next.speedCurve != null) return false
+    if (prev.audioEnhance != next.audioEnhance) return false
     if (prev.file.absolutePath != next.file.absolutePath) return false
     val prevSpeed = prev.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
     val nextSpeed = next.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
     if (abs(prevSpeed - nextSpeed) > 0.001f) return false
-    val prevSilent = prev.muted || prev.volume <= SILENT_VOLUME_THRESHOLD
-    val nextSilent = next.muted || next.volume <= SILENT_VOLUME_THRESHOLD
+    val prevSilent = prev.muted || !prev.keyframes.hasNonZeroVolume(prev.volume)
+    val nextSilent = next.muted || !next.keyframes.hasNonZeroVolume(next.volume)
     if (prevSilent != nextSilent) return false
     if (prev.audioFadeInMillis > 0L || prev.audioFadeOutMillis > 0L ||
         next.audioFadeInMillis > 0L || next.audioFadeOutMillis > 0L
@@ -366,6 +397,7 @@ internal fun slicesDifferOnlyByAudio(
             a.atMillis != b.atMillis ||
             a.isStill != b.isStill ||
             abs(a.speed - b.speed) > 0.0005f ||
+            a.speedCurve != b.speedCurve ||
             a.reversed != b.reversed ||
             a.disabled != b.disabled
         ) {
@@ -417,8 +449,8 @@ internal class BoundedLruCache<K, V>(
     fun size(): Int = synchronized(lock) { entries.size }
 }
 
-private const val MIN_PREVIEW_SPEED = 0.25f
-private const val MAX_PREVIEW_SPEED = 4f
+private const val MIN_PREVIEW_SPEED = 0.15f
+private const val MAX_PREVIEW_SPEED = 8f
 private const val MAX_PREVIEW_VOLUME = 2f
 private const val SILENT_VOLUME_THRESHOLD = 0.001f
 private const val SEAMLESS_GAP_TOLERANCE_MS = 50L
@@ -459,6 +491,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private var audioSlices: List<ExportAudioSlice> = emptyList()
 
     private val bgmEngine = BgmPreviewEngine(ffmpegPath)
+
+    /** 可选的实时自动闪避包络提供者（由 UI 层根据主轨已缓存波形实时预计算并热替换）。 */
+    @Volatile
+    private var duckingEnvelopeProvider: ((ExportAudioSlice) -> DuckingEnvelope?)? = null
+
+    fun setDuckingEnvelopeProvider(provider: ((ExportAudioSlice) -> DuckingEnvelope?)?) {
+        duckingEnvelopeProvider = provider
+    }
 
     private var job: Job? = null
 
@@ -547,7 +587,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
     @Volatile private var mpvActiveGen: Int = -1
     @Volatile private var mpvTrimGen: Long = -1L
     @Volatile private var mpvPlayingActive: Boolean = false
-    @Volatile private var mpvLoadingInFlight: Boolean = false
+    @Volatile private var mpvInFlightToken: Long = 0L
     @Volatile private var mpvNeedsRedrawAfterNonMpv: Boolean = false
     private val mpvTokenSeq = AtomicLong(0L)
 
@@ -611,7 +651,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
     private fun pauseMpvKeepWarm(markNonMpvOverlay: Boolean = false) {
         val eng = mpvEngine ?: return
         val needCancelLoad = synchronized(mpvLock) {
-            if (mpvLoadingInFlight) {
+            if (mpvInFlightToken != 0L) {
                 mpvLoadedPath = null
                 true
             } else {
@@ -672,13 +712,15 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (playingNow && curSlice != null && !curSlice.isStill && !curSlice.reversed &&
             abs(_shuttleSpeed.value) < 0.05f
         ) {
-            val wantsAudio = !curSlice.muted && curSlice.volume > SILENT_VOLUME_THRESHOLD
+            val localOut = (_positionMillis.value - curSlice.atMillis).coerceIn(0L, curSlice.durationMillis)
+            val baseVol = curSlice.keyframes.evaluate(KeyframeProperty.VOLUME, localOut, curSlice.volume)
+            val wantsAudio = !curSlice.muted && (baseVol > SILENT_VOLUME_THRESHOLD || curSlice.keyframes.hasNonZeroVolume(curSlice.volume))
             if (mpvPlayingNow) {
                 mpvEngine?.let { mpv ->
                     mpv.setMuted(!wantsAudio)
-                    val localOut = (_positionMillis.value - curSlice.atMillis).coerceIn(0L, curSlice.durationMillis)
                     val fadeMul = computeFadeGain(localOut, curSlice.durationMillis, curSlice.audioFadeInMillis, curSlice.audioFadeOutMillis)
-                    mpv.setGain(if (wantsAudio) curSlice.volume * fadeMul else 0f)
+                    mpv.setGain(if (wantsAudio) baseVol * fadeMul else 0f)
+                    mpv.setAudioFilter(AudioEnhanceFilters.buildMpvLavfiSpec(curSlice.audioEnhance))
                 }
                 return true
             }
@@ -688,7 +730,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     if (hasAudioByPath[curSlice.file.absolutePath] != false) return false
                 }
                 AUDIO_STATE_RUNNING -> {
-                    val gain = if (wantsAudio) curSlice.volume else 0f
+                    val gain = if (wantsAudio) baseVol else 0f
                     engine?.setVolume(gain)
                     engine?.setFades(curSlice.audioFadeInMillis, curSlice.audioFadeOutMillis)
                 }
@@ -770,26 +812,42 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (_playing.value) pause() else play()
     }
 
-    /** L 键正向穿梭倍速（1× → 2× → 4×）。 */
+    /** L 键正向穿梭倍速（1× → 2× → 4× → 8×）。 */
     fun shuttleForward() {
         if (released) return
         val snap = timeline
         if (snap.slices.isEmpty()) return
-        val next = nextShuttleSpeed(_shuttleSpeed.value, +1)
+        val next = nextShuttleSpeed(_shuttleSpeed.value, +1, maxRate = 8f)
         val from = if (_positionMillis.value >= snap.totalMillis) 0L else _positionMillis.value
         _shuttleSpeed.value = next
         _playing.value = true
         restart(from)
     }
 
-    /** J 键反向穿梭倒放（-1× → -2× → -4×）。 */
+    /** J 键反向穿梭倒放（-1× → -2× → -4× → -8×）。 */
     fun shuttleBackward() {
         if (released) return
         val snap = timeline
         if (snap.slices.isEmpty() || snap.totalMillis <= 0L) return
-        val next = nextShuttleSpeed(_shuttleSpeed.value, -1)
+        val next = nextShuttleSpeed(_shuttleSpeed.value, -1, maxRate = 8f)
         val from = if (_positionMillis.value <= 0L) snap.totalMillis else _positionMillis.value
         _shuttleSpeed.value = next
+        _playing.value = true
+        restart(from)
+    }
+
+    /** K+L / K+J 慢速 0.5× 穿梭预览。 */
+    fun shuttleSlow(direction: Int) {
+        if (released) return
+        val snap = timeline
+        if (snap.slices.isEmpty() || snap.totalMillis <= 0L) return
+        val rate = if (direction >= 0) 0.5f else -0.5f
+        val from = when {
+            direction > 0 && _positionMillis.value >= snap.totalMillis -> 0L
+            direction < 0 && _positionMillis.value <= 0L -> snap.totalMillis
+            else -> _positionMillis.value
+        }
+        _shuttleSpeed.value = rate
         _playing.value = true
         restart(from)
     }
@@ -797,6 +855,73 @@ class PreviewPlayer(private val ffmpegPath: String) {
     /** K 键停止穿梭并暂停。 */
     fun shuttlePause() {
         pause()
+    }
+
+    /**
+     * 精准逐帧微调（← / →）：
+     * 同视频片段内且 `libmpv` 已热加载时优先调用原生 `frame-step` / `frame-back-step` 避免 60fps 跳两帧，
+     * 跨段边界或静止图/倒放片段自动回退至 `±33ms` 精准寻帧。
+     */
+    fun stepFrame(forward: Boolean, fallbackStepMillis: Long = FRAME_STEP_MILLIS) {
+        if (released) return
+        if (_playing.value) pause()
+        val snap = timeline
+        if (snap.slices.isEmpty() || snap.totalMillis <= 0L) return
+        val curPos = _positionMillis.value.coerceIn(0L, snap.totalMillis)
+        val slice = sliceAt(snap, curPos)
+        val delta = if (forward) fallbackStepMillis else -fallbackStepMillis
+        val mpv = mpvEngine
+        val (loadedPath, loadInFlight) = synchronized(mpvLock) { mpvLoadedPath to (mpvInFlightToken != 0L) }
+        if (!loadInFlight &&
+            slice != null &&
+            !slice.isStill &&
+            !slice.disabled &&
+            !slice.reversed &&
+            slice.speedCurve == null &&
+            mpv != null &&
+            loadedPath == slice.file.absolutePath
+        ) {
+            val curLocal = computeScrubLocalMillis(curPos, slice)
+            val nearEdge = if (forward) {
+                curPos + fallbackStepMillis >= slice.atMillis + slice.durationMillis
+            } else {
+                curPos - fallbackStepMillis <= slice.atMillis
+            }
+            if (!nearEdge && abs(mpv.currentLocalMillis() - curLocal) <= 120L) {
+                val activeGen = synchronized(frameLock) {
+                    if (released) return
+                    generation++
+                    scrubQueue.clear()
+                    scrubJob?.cancel()
+                    scrubJob = null
+                    trimPreviewRequest = null
+                    trimPreviewGeneration++
+                    trimPreviewJob?.cancel()
+                    trimPreviewJob = null
+                    mpvPlayingActive = false
+                    mpvTrimGen = -1L
+                    mpvActiveGen = generation
+                    mpvNeedsRedrawAfterNonMpv = false
+                    generation
+                }
+                if (mpv.stepFrame(forward)) {
+                    scope.launch {
+                        delay(28L)
+                        val observedLocal = mpv.currentLocalMillis()
+                        val safeSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                        val nextGlobal = (slice.atMillis + ((observedLocal - slice.inMillis).coerceAtLeast(0L) / safeSpeed).toLong())
+                            .coerceIn(slice.atMillis, (slice.atMillis + slice.durationMillis).coerceAtMost(snap.totalMillis))
+                        synchronized(frameLock) {
+                            if (!released && generation == activeGen && !_playing.value) {
+                                _positionMillis.value = if (nextGlobal != curPos) nextGlobal else (curPos + delta).coerceIn(0L, snap.totalMillis)
+                            }
+                        }
+                    }
+                    return
+                }
+            }
+        }
+        seekTo((curPos + delta).coerceIn(0L, snap.totalMillis))
     }
 
     /** 跳转。播着就接着播，暂停着就只把那一帧画出来。 */
@@ -987,11 +1112,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
         synchronized(mpvLock) {
             mpvLoadedToken = token
             mpvLoadedPath = null
-            mpvLoadingInFlight = true
+            mpvInFlightToken = token
         }
         synchronized(frameLock) {
             if (released || _playing.value || trimPreviewGeneration != reqGen) {
-                mpvLoadingInFlight = false
+                synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
                 return true
             }
             mpvActiveGen = -1
@@ -1011,7 +1136,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 loadToken = token,
             )
         } finally {
-            mpvLoadingInFlight = false
+            synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
         }
         if (outcome == MpvLoadOutcome.LOADED) {
             synchronized(mpvLock) {
@@ -1369,11 +1494,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
         synchronized(mpvLock) {
             mpvLoadedToken = token
             mpvLoadedPath = null
-            mpvLoadingInFlight = true
+            mpvInFlightToken = token
         }
         synchronized(frameLock) {
             if (released || gen != generation || scrubQueue.isCleared()) {
-                mpvLoadingInFlight = false
+                synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
                 return true
             }
             mpvPlayingActive = false
@@ -1395,7 +1520,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 loadToken = token,
             )
         } finally {
-            mpvLoadingInFlight = false
+            synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
         }
         if (outcome == MpvLoadOutcome.LOADED) {
             synchronized(mpvLock) {
@@ -1641,15 +1766,21 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     continue
                 }
 
-                val clipSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                val clipSpeed = slice.speedCurve?.averageSpeed()?.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                    ?: slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
                 val effectivePlaySpeed = (clipSpeed * shuttleMul).coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
-                val (streamStartGlobal, streamLocalIn) = computePreviewSliceStart(
-                    cursorMillis = cursorMillis,
-                    sliceAtMillis = slice.atMillis,
-                    sliceInMillis = slice.inMillis,
-                    sliceDurationMillis = slice.durationMillis,
-                    speed = clipSpeed,
-                )
+                val streamStartGlobal = cursorMillis.coerceIn(slice.atMillis, sliceEnd)
+                val streamLocalIn = if (slice.speedCurve != null) {
+                    computeScrubLocalMillis(streamStartGlobal, slice)
+                } else {
+                    computePreviewSliceStart(
+                        cursorMillis = cursorMillis,
+                        sliceAtMillis = slice.atMillis,
+                        sliceInMillis = slice.inMillis,
+                        sliceDurationMillis = slice.durationMillis,
+                        speed = clipSpeed,
+                    ).second
+                }
                 if (streamStartGlobal >= sliceEnd) {
                     cursorMillis = sliceEnd
                     index++
@@ -1662,7 +1793,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         slice to false
                     } else {
                         val cur = timeline.slices.getOrNull(index) ?: slice
-                        val wants = info.hasAudio && !cur.muted && cur.volume > SILENT_VOLUME_THRESHOLD
+                        val wants = info.hasAudio && !cur.muted && cur.keyframes.hasNonZeroVolume(cur.volume)
                         activeSliceAudioState = if (wants) AUDIO_STATE_RUNNING else AUDIO_STATE_SILENT
                         cur to wants
                     }
@@ -2047,15 +2178,21 @@ class PreviewPlayer(private val ffmpegPath: String) {
         var index = initialIndex
         var slice = initialSlice
         var sliceEnd = slice.atMillis + slice.durationMillis
-        var clipSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+        var clipSpeed = slice.speedCurve?.speedAtSourceMillis(
+            (initialLocalIn - slice.inMillis).coerceAtLeast(0L),
+            slice.sourceDurationMillis,
+        )?.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+            ?: slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
         var effectivePlaySpeed = (clipSpeed * shuttleMul).coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
         var bgmSynced = bgmAlreadySynced
 
-        val wantsAudio0 = info.hasAudio && !slice.muted && slice.volume > SILENT_VOLUME_THRESHOLD
         val localOut0 = (initialCursorMillis - slice.atMillis).coerceIn(0L, slice.durationMillis)
+        val initVol0 = slice.keyframes.evaluate(KeyframeProperty.VOLUME, localOut0, slice.volume)
+        val wantsAudio0 = info.hasAudio && !slice.muted && slice.keyframes.hasNonZeroVolume(slice.volume)
         val initGain = if (wantsAudio0) {
-            slice.volume * computeFadeGain(localOut0, slice.durationMillis, slice.audioFadeInMillis, slice.audioFadeOutMillis)
+            initVol0 * computeFadeGain(localOut0, slice.durationMillis, slice.audioFadeInMillis, slice.audioFadeOutMillis)
         } else 0f
+        var lastAfSpec = AudioEnhanceFilters.buildMpvLavfiSpec(slice.audioEnhance)
 
         val path = slice.file.absolutePath
         val reuseLoaded = synchronized(mpvLock) { mpvLoadedPath == path && mpvLoadedToken > 0L }
@@ -2077,13 +2214,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
             mpv.setSpeed(effectivePlaySpeed)
             mpv.setMuted(!wantsAudio0)
             mpv.setGain(initGain)
+            mpv.setAudioFilter(lastAfSpec)
             mpv.setPaused(false)
         } else {
             val token = mpvTokenSeq.incrementAndGet()
             synchronized(mpvLock) {
                 mpvLoadedToken = token
                 mpvLoadedPath = null
-                mpvLoadingInFlight = true
+                mpvInFlightToken = token
             }
             val active = synchronized(frameLock) {
                 if (released || gen != generation) {
@@ -2097,7 +2235,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 }
             }
             if (!active) {
-                mpvLoadingInFlight = false
+                synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
                 return MpvSlicesOutcome(index, initialCursorMillis, bgmSynced)
             }
             val outcome = try {
@@ -2114,14 +2252,22 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     loadToken = token,
                 )
             } finally {
-                mpvLoadingInFlight = false
+                synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
             }
             when (outcome) {
                 MpvLoadOutcome.LOADED -> {
-                    synchronized(mpvLock) {
-                        if (mpvLoadedToken == token) mpvLoadedPath = path
+                    val stillCurrent = synchronized(mpvLock) {
+                        if (mpvLoadedToken == token) {
+                            mpvLoadedPath = path
+                            true
+                        } else {
+                            false
+                        }
                     }
-                    if (initGain > 1f) mpv.setGain(initGain)
+                    if (stillCurrent) {
+                        if (initGain > 1f) mpv.setGain(initGain)
+                        mpv.setAudioFilter(lastAfSpec)
+                    }
                 }
                 MpvLoadOutcome.CANCELLED -> {
                     pauseMpvIfCurrentGen(gen)
@@ -2138,6 +2284,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         var lastMuted = !wantsAudio0
         var lastGain = initGain
         var lastLocal = initialLocalIn
+        var lastCurveSpeedUpdateNs = System.nanoTime()
         var lastProgressNanos = System.nanoTime()
         if (!bgmSynced && activeShuttle == 0f) {
             bgmEngine.sync(audioSlices, initialCursorMillis)
@@ -2147,7 +2294,13 @@ class PreviewPlayer(private val ffmpegPath: String) {
         try {
             while (!released && gen == generation && scope.isActive) {
                 val localMs = mpv.currentLocalMillis()
-                val rawGlobal = slice.atMillis + ((localMs - slice.inMillis).coerceAtLeast(0L) / clipSpeed).toLong()
+                val activeCurve = slice.speedCurve
+                val rawGlobal = if (activeCurve != null) {
+                    val srcOff = (localMs - slice.inMillis).coerceIn(0L, slice.sourceDurationMillis)
+                    slice.atMillis + activeCurve.sourceToTimelineMillis(srcOff, slice.sourceDurationMillis)
+                } else {
+                    slice.atMillis + ((localMs - slice.inMillis).coerceAtLeast(0L) / clipSpeed).toLong()
+                }
                 val maxSliceGlobal = minOf(sliceEnd, currentTotal)
                 val globalMs = advanceMonotonicPreviewClock(rawGlobal, lastGlobal).coerceIn(slice.atMillis, maxSliceGlobal)
                 if (localMs != lastLocal) {
@@ -2157,12 +2310,28 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 lastGlobal = globalMs
                 _positionMillis.value = globalMs
 
-                // 实时更新音量/静音/淡入淡出增益
+                // 曲线变速动态调速（≥32ms 节流 + 3% 死区，防止高频刷新 scaletempo2 引发爆音）
+                if (activeCurve != null) {
+                    val nowNs = System.nanoTime()
+                    if (nowNs - lastCurveSpeedUpdateNs >= 32_000_000L) {
+                        val srcOff = (localMs - slice.inMillis).coerceIn(0L, slice.sourceDurationMillis)
+                        val targetSpeed = (activeCurve.speedAtSourceMillis(srcOff, slice.sourceDurationMillis) * shuttleMul)
+                            .coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                        if (abs(targetSpeed - effectivePlaySpeed) / effectivePlaySpeed.coerceAtLeast(0.1f) > 0.03f) {
+                            mpv.setSpeed(targetSpeed)
+                            effectivePlaySpeed = targetSpeed
+                        }
+                        lastCurveSpeedUpdateNs = nowNs
+                    }
+                }
+
+                // 实时更新音量关键帧 / 静音 / 淡入淡出增益 / 实时音频增强滤镜
                 val liveSlice = synchronized(frameLock) { timeline.slices.getOrNull(index) ?: slice }
-                val liveWantsAudio = info.hasAudio && !liveSlice.muted && liveSlice.volume > SILENT_VOLUME_THRESHOLD
                 val liveLocalOut = (globalMs - slice.atMillis).coerceIn(0L, slice.durationMillis)
+                val liveVol = liveSlice.keyframes.evaluate(KeyframeProperty.VOLUME, liveLocalOut, liveSlice.volume)
+                val liveWantsAudio = info.hasAudio && !liveSlice.muted && liveSlice.keyframes.hasNonZeroVolume(liveSlice.volume)
                 val liveGain = if (liveWantsAudio) {
-                    liveSlice.volume * computeFadeGain(
+                    liveVol * computeFadeGain(
                         liveLocalOut,
                         slice.durationMillis,
                         liveSlice.audioFadeInMillis,
@@ -2174,9 +2343,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     mpv.setMuted(wantMuted)
                     lastMuted = wantMuted
                 }
-                if (abs(liveGain - lastGain) > 0.015f) {
+                if (abs(liveGain - lastGain) > 0.005f) {
                     mpv.setGain(liveGain)
                     lastGain = liveGain
+                }
+                val liveAfSpec = AudioEnhanceFilters.buildMpvLavfiSpec(liveSlice.audioEnhance)
+                if (liveAfSpec != lastAfSpec) {
+                    mpv.setAudioFilter(liveAfSpec)
+                    lastAfSpec = liveAfSpec
                 }
 
                 val eof = mpv.isEofReachedForActiveToken()
@@ -2185,6 +2359,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     val nextSlice = synchronized(frameLock) { timeline.slices.getOrNull(index + 1) }
                     val canSeamless = !eof &&
                         nextSlice != null &&
+                        slice.speedCurve == null &&
+                        nextSlice.speedCurve == null &&
+                        nextSlice.audioEnhance == slice.audioEnhance &&
                         !nextSlice.isStill &&
                         !nextSlice.disabled &&
                         !nextSlice.reversed &&
@@ -2296,6 +2473,76 @@ class PreviewPlayer(private val ffmpegPath: String) {
         return !released && gen == generation
     }
 
+    private fun tryMpvShuttleSeek(file: File, localMillis: Long, info: MediaInfo, gen: Int): Boolean {
+        if (!file.isFile) return false
+        val mpv = ensureMpvEngine() ?: return false
+        val path = file.absolutePath
+        val alreadyLoaded = synchronized(mpvLock) { mpvLoadedPath == path && mpvLoadedToken > 0L }
+        if (alreadyLoaded) {
+            var forceRedraw = false
+            val active = synchronized(frameLock) {
+                if (released || gen != generation) false
+                else {
+                    mpvPlayingActive = false
+                    mpvTrimGen = -1L
+                    mpvActiveGen = gen
+                    forceRedraw = mpvNeedsRedrawAfterNonMpv
+                    mpvNeedsRedrawAfterNonMpv = false
+                    true
+                }
+            }
+            if (!active) return true
+            mpv.setMuted(true)
+            mpv.setPaused(true)
+            mpv.seekLocal(localMillis, exact = false)
+            if (forceRedraw) mpv.requestRedraw()
+            return true
+        }
+        val token = mpvTokenSeq.incrementAndGet()
+        synchronized(mpvLock) {
+            mpvLoadedToken = token
+            mpvLoadedPath = null
+            mpvInFlightToken = token
+        }
+        val active = synchronized(frameLock) {
+            if (released || gen != generation) false
+            else {
+                mpvPlayingActive = false
+                mpvTrimGen = -1L
+                mpvActiveGen = gen
+                mpvNeedsRedrawAfterNonMpv = false
+                true
+            }
+        }
+        if (!active) {
+            synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
+            return true
+        }
+        val outcome = try {
+            mpv.loadFile(
+                file = file,
+                startMillis = localMillis,
+                startPaused = true,
+                speed = 1f,
+                volume = 0f,
+                muted = true,
+                videoWidth = info.width,
+                videoHeight = info.height,
+                fps = info.fps,
+                loadToken = token,
+            )
+        } finally {
+            synchronized(mpvLock) { if (mpvInFlightToken == token) mpvInFlightToken = 0L }
+        }
+        if (outcome == MpvLoadOutcome.LOADED) {
+            synchronized(mpvLock) {
+                if (mpvLoadedToken == token) mpvLoadedPath = path
+            }
+            return true
+        }
+        return false
+    }
+
     private suspend fun decodePlaybackFrameForSlice(
         millis: Long,
         slice: ExportSlice,
@@ -2309,6 +2556,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
         val info = probeOf(slice.file)
         if (!info.hasVideo || info.width <= 0) return
         val local = computeScrubLocalMillis(millis, slice)
+        // 优先走常驻 libmpv 进程内零启停寻帧，彻底告别每 66ms 拉起 FFmpeg 进程的倒放/超快穿梭卡顿
+        if (tryMpvShuttleSeek(slice.file, local, info, gen)) {
+            return
+        }
         val bucket = (local / SCRUB_BUCKET_MS) * SCRUB_BUCKET_MS
         val frameKey = "video:${slice.file.absolutePath}:${slice.file.lastModified()}:$bucket:$SCRUB_MAX_WIDTH"
         acquireCachedFrame(scrubFrameCache, frameKey)?.let { cached ->
@@ -3006,6 +3257,15 @@ class PreviewPlayer(private val ffmpegPath: String) {
      * 独立音频 / BGM 轨预览引擎：使用独立 [SourceDataLine]（48kHz/2ch/16bit LE），
      * 仅跟随主播放器时间轴位置进行混音输出，不参与视频主时钟；无声卡或出错时静默降级。
      */
+    private data class BgmLiveParams(
+        val slice: ExportAudioSlice,
+        val volume: Float,
+        val fadeInMs: Long,
+        val fadeOutMs: Long,
+        val keyframes: ClipKeyframes,
+        val ducking: ClipAudioDucking,
+    )
+
     private class BgmSyncState(
         val gen: Long,
         val slices: List<ExportAudioSlice>,
@@ -3051,13 +3311,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private var playingSlice: ExportAudioSlice? = null
 
         @Volatile
-        private var liveVolume: Float = 1f
+        private var liveParams: BgmLiveParams? = null
 
-        @Volatile
-        private var liveFadeInMs: Long = 0L
-
-        @Volatile
-        private var liveFadeOutMs: Long = 0L
+        private val shortWavCache = ConcurrentHashMap<String, Pair<Int, ShortArray>>()
 
         @Volatile
         private var failedSliceKey: String? = null
@@ -3118,11 +3374,16 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 val current = playingSlice
                 val replacement = findActiveBgmSlice(newSlices, posMs.coerceAtLeast(0L))
                 if (current != null && replacement != null && isSameBgmSource(current, replacement)) {
-                    // 同段仅音量或淡入淡出变更时直接热更新，免重启 FFmpeg 进程
+                    // 同段仅音量/关键帧/闪避/淡入淡出变更时直接热更新，免重启 FFmpeg 进程
                     playingSlice = replacement
-                    liveVolume = replacement.volume
-                    liveFadeInMs = replacement.fadeInMillis
-                    liveFadeOutMs = replacement.fadeOutMillis
+                    liveParams = BgmLiveParams(
+                        slice = replacement,
+                        volume = replacement.volume,
+                        fadeInMs = replacement.fadeInMillis,
+                        fadeOutMs = replacement.fadeOutMillis,
+                        keyframes = replacement.keyframes,
+                        ducking = replacement.ducking,
+                    )
                     return
                 }
                 sliceSwitchGen++
@@ -3180,11 +3441,13 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 sessionGen++
                 sliceSwitchGen++
                 playingSlice = null
+                liveParams = null
                 procToKill = activeProcess
                 closeLineHere = !workerRunning
                 lineToClose = if (closeLineHere) line.also { line = null } else line
                 signal.signalAll()
             }
+            shortWavCache.clear()
             runCatching {
                 lineToClose?.stop()
                 lineToClose?.flush()
@@ -3209,6 +3472,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     val targetPosMs = _positionMillis.value.coerceAtLeast(0L)
                     val match = findActiveBgmSlice(state.slices, targetPosMs)
                     if (match == null) {
+                        val wavOnly = findActiveShortWavSlices(state.slices, targetPosMs, excludeKey = null)
+                        if (wavOnly.isNotEmpty()) {
+                            playMemoryWavMixWindow(state.slices, targetPosMs, state.gen)
+                            continue
+                        }
                         waitBriefly(state.gen, findNextBgmStart(state.slices, targetPosMs), targetPosMs)
                         continue
                     }
@@ -3262,9 +3530,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
             val mySwitchGen = lock.withLock {
                 if (closed || !active || sessionGen != runGen) return
                 playingSlice = slice
-                liveVolume = slice.volume
-                liveFadeInMs = slice.fadeInMillis
-                liveFadeOutMs = slice.fadeOutMillis
+                liveParams = BgmLiveParams(
+                    slice = slice,
+                    volume = slice.volume,
+                    fadeInMs = slice.fadeInMillis,
+                    fadeOutMs = slice.fadeOutMillis,
+                    keyframes = slice.keyframes,
+                    ducking = slice.ducking,
+                )
                 sliceSwitchGen
             }
 
@@ -3276,6 +3549,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 speed = 1f,
                 sampleRate = sampleRate,
                 channels = channels,
+                extraAudioFilters = AudioEnhanceFilters.buildLivePreviewFilterSteps(slice.audioEnhance),
             )
             val proc = runCatching {
                 ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
@@ -3355,17 +3629,40 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         if (bytesToWrite <= 0) return@drainAlignedPcmFrames
                         val chunkElapsedMs = offsetInSliceMs.toDouble() +
                             (writtenFrames.toDouble() * 1000.0) / sampleRate.toDouble()
+                        val snapLive = liveParams ?: BgmLiveParams(
+                            slice = slice,
+                            volume = slice.volume,
+                            fadeInMs = slice.fadeInMillis,
+                            fadeOutMs = slice.fadeOutMillis,
+                            keyframes = slice.keyframes,
+                            ducking = slice.ducking,
+                        )
+                        val duckEnv = if (snapLive.ducking.enabled) {
+                            duckingEnvelopeProvider?.invoke(snapLive.slice)
+                        } else null
                         applyPcm16GainWithFadeDouble(
                             buffer = chunk,
                             length = bytesToWrite,
-                            baseVolume = liveVolume,
+                            baseVolume = snapLive.volume,
                             frameStartElapsedMs = chunkElapsedMs,
                             sampleRate = sampleRate,
                             channels = channels,
                             speed = 1f,
-                            totalDurationMs = slice.durationMillis,
-                            fadeInMs = liveFadeInMs,
-                            fadeOutMs = liveFadeOutMs,
+                            totalDurationMs = snapLive.slice.durationMillis,
+                            fadeInMs = snapLive.fadeInMs,
+                            fadeOutMs = snapLive.fadeOutMs,
+                            volumeKeyframes = snapLive.keyframes,
+                            duckingEnvelope = duckEnv,
+                            sliceGlobalStartMs = snapLive.slice.atMillis,
+                        )
+                        // 叠加同时间重叠播放的短 WAV 音效（内存零 FFmpeg 直混，与导出 amix 听感一致）
+                        val chunkGlobalStartMs = slice.atMillis + chunkElapsedMs.toLong()
+                        mixOverlappingShortWavsIntoChunk(
+                            buffer = chunk,
+                            lengthBytes = bytesToWrite,
+                            chunkGlobalStartMs = chunkGlobalStartMs,
+                            allSlices = slices,
+                            excludeKey = sliceKey,
                         )
                         if (isBgmAborted(runGen, mySwitchGen)) {
                             aborted = true
@@ -3447,10 +3744,137 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
 
         private fun isPlayableBgmSlice(slice: ExportAudioSlice): Boolean =
-            !slice.disabled && !slice.muted && slice.volume > SILENT_VOLUME_THRESHOLD && slice.durationMillis > 0L
+            !slice.disabled &&
+                !slice.muted &&
+                slice.keyframes.hasNonZeroVolume(slice.volume) &&
+                slice.durationMillis > 0L
+
+        private fun isShortInMemoryWav(slice: ExportAudioSlice): Boolean =
+            slice.audioEnhance.isDefault &&
+                slice.file.extension.equals("wav", ignoreCase = true) &&
+                slice.file.isFile &&
+                slice.file.length() in 45L..(8L * 1024L * 1024L)
+
+        private fun loadShortWavPcm(file: File): Pair<Int, ShortArray>? {
+            val key = "${file.absolutePath}|${file.lastModified()}|${file.length()}"
+            shortWavCache[key]?.let { return it.takeIf { p -> p.first > 0 && p.second.isNotEmpty() } }
+            if (shortWavCache.size >= 32) {
+                shortWavCache.clear()
+            }
+            return shortWavCache.computeIfAbsent(key) {
+                SfxSynthesizer.readWavPcm16Stereo(file) ?: (0 to ShortArray(0))
+            }.takeIf { it.first > 0 && it.second.isNotEmpty() }
+        }
+
+        private fun findActiveShortWavSlices(
+            list: List<ExportAudioSlice>,
+            tMs: Long,
+            excludeKey: String?,
+        ): List<ExportAudioSlice> = list.filter { s ->
+            isPlayableBgmSlice(s) &&
+                isShortInMemoryWav(s) &&
+                (excludeKey == null || bgmSliceKey(s) != excludeKey) &&
+                tMs in s.atMillis until (s.atMillis + s.durationMillis)
+        }
+
+        private fun mixOverlappingShortWavsIntoChunk(
+            buffer: ByteArray,
+            lengthBytes: Int,
+            chunkGlobalStartMs: Long,
+            allSlices: List<ExportAudioSlice>,
+            excludeKey: String?,
+        ) {
+            val frames = lengthBytes / frameSize
+            if (frames <= 0) return
+            val chunkDurMs = ((frames.toLong() * 1000L) / sampleRate.toLong()).coerceAtLeast(1L)
+            val chunkGlobalEndMs = chunkGlobalStartMs + chunkDurMs
+            val overlapping = allSlices.filter { s ->
+                isPlayableBgmSlice(s) &&
+                    isShortInMemoryWav(s) &&
+                    (excludeKey == null || bgmSliceKey(s) != excludeKey) &&
+                    s.atMillis < chunkGlobalEndMs &&
+                    (s.atMillis + s.durationMillis) > chunkGlobalStartMs
+            }
+            if (overlapping.isEmpty()) return
+            val msPerFrame = 1000.0 / sampleRate.toDouble()
+            for (sfx in overlapping) {
+                val decoded = loadShortWavPcm(sfx.file) ?: continue
+                val wavSr = decoded.first
+                val wavPcm = decoded.second
+                val wavFrames = wavPcm.size / 2
+                if (wavFrames <= 0) continue
+                val duckEnv = if (sfx.ducking.enabled) duckingEnvelopeProvider?.invoke(sfx) else null
+                for (f in 0 until frames) {
+                    val globalMs = chunkGlobalStartMs.toDouble() + f * msPerFrame
+                    val localMs = globalMs - sfx.atMillis.toDouble()
+                    if (localMs < 0.0 || localMs >= sfx.durationMillis.toDouble()) continue
+                    val srcMs = sfx.inMillis.toDouble() + localMs
+                    val srcFrame = ((srcMs * wavSr.toDouble()) / 1000.0).toInt()
+                    if (srcFrame !in 0 until wavFrames) continue
+                    val fade = computeFadeGain(localMs.toLong(), sfx.durationMillis, sfx.fadeInMillis, sfx.fadeOutMillis)
+                    val vol = sfx.keyframes.evaluate(KeyframeProperty.VOLUME, localMs.toLong(), sfx.volume)
+                    val duckMul = duckEnv?.sampleAt(globalMs.toLong()) ?: 1f
+                    val gain = (vol * fade * duckMul).coerceIn(0f, MAX_PREVIEW_VOLUME)
+                    if (gain <= SILENT_VOLUME_THRESHOLD) continue
+                    val byteOff = f * frameSize
+                    for (ch in 0 until minOf(channels, 2)) {
+                        val idx = byteOff + ch * 2
+                        val base = ((buffer[idx + 1].toInt() shl 8) or (buffer[idx].toInt() and 0xFF)).toShort().toInt()
+                        val add = (wavPcm[srcFrame * 2 + ch].toInt() * gain).toInt()
+                        val mixed = (base + add).coerceIn(-32768, 32767)
+                        buffer[idx] = (mixed and 0xFF).toByte()
+                        buffer[idx + 1] = ((mixed shr 8) and 0xFF).toByte()
+                    }
+                }
+            }
+        }
+
+        private fun playMemoryWavMixWindow(
+            allSlices: List<ExportAudioSlice>,
+            startPosMs: Long,
+            runGen: Long,
+        ) {
+            val l = ensureLine() ?: return
+            val mySwitchGen = lock.withLock {
+                if (closed || !active || sessionGen != runGen) return
+                sliceSwitchGen
+            }
+            val framesPerChunk = 960 // 20ms @ 48kHz
+            val chunk = ByteArray(framesPerChunk * frameSize)
+            var cursorMs = startPosMs
+            runCatching {
+                l.stop()
+                l.flush()
+                l.start()
+            }.onFailure {
+                lineUnavailable = true
+                return
+            }
+            while (!isBgmAborted(runGen, mySwitchGen)) {
+                val curSlices = slices
+                // 一旦进入非短 WAV 主 BGM 段，立即让出控制权给 FFmpeg 流主循环（主循环也会自动叠混短 WAV）
+                if (findActiveBgmSlice(curSlices, cursorMs) != null) break
+                val activeWavs = findActiveShortWavSlices(curSlices, cursorMs, excludeKey = null)
+                if (activeWavs.isEmpty()) break
+                if (abs(_positionMillis.value - cursorMs) > BGM_DRIFT_RESYNC_MS) break
+                chunk.fill(0)
+                mixOverlappingShortWavsIntoChunk(
+                    buffer = chunk,
+                    lengthBytes = chunk.size,
+                    chunkGlobalStartMs = cursorMs,
+                    allSlices = curSlices,
+                    excludeKey = null,
+                )
+                if (isBgmAborted(runGen, mySwitchGen)) break
+                l.write(chunk, 0, chunk.size)
+                cursorMs += (framesPerChunk * 1000L) / sampleRate.toLong()
+            }
+        }
 
         private fun findActiveBgmSlice(list: List<ExportAudioSlice>, tMs: Long): ExportAudioSlice? =
-            list.firstOrNull { isPlayableBgmSlice(it) && tMs in it.atMillis until (it.atMillis + it.durationMillis) }
+            list.firstOrNull {
+                isPlayableBgmSlice(it) && !isShortInMemoryWav(it) && tMs in it.atMillis until (it.atMillis + it.durationMillis)
+            }
 
         private fun findNextBgmStart(list: List<ExportAudioSlice>, tMs: Long): Long? =
             list.asSequence()
@@ -3463,10 +3887,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 a.file.absolutePath == b.file.absolutePath &&
                 a.inMillis == b.inMillis &&
                 a.outMillis == b.outMillis &&
-                a.atMillis == b.atMillis
+                a.atMillis == b.atMillis &&
+                a.audioEnhance == b.audioEnhance
 
         private fun bgmSliceKey(slice: ExportAudioSlice): String =
-            "${slice.file.absolutePath}|${slice.inMillis}|${slice.outMillis}|${slice.atMillis}"
+            "${slice.file.absolutePath}|${slice.inMillis}|${slice.outMillis}|${slice.atMillis}|${slice.audioEnhance}"
     }
 
     private companion object {

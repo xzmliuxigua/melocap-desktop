@@ -29,7 +29,10 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
             }
             val speed = sanitizeSpeed(segment.speed)
             val sourceDuration = segment.sourceDurationMillis
-            val sourceOffset = if (speed == 1f) {
+            val curve = segment.speedCurve
+            val sourceOffset = if (curve != null) {
+                curve.timelineToSourceMillis(splitOffsetMs, sourceDuration)
+            } else if (speed == 1f) {
                 splitOffsetMs
             } else {
                 kotlin.math.round(splitOffsetMs.toDouble() * speed.toDouble()).toLong()
@@ -42,12 +45,18 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 val splitPoint = segment.range.startMillis + sourceOffset
                 ClipRange(segment.range.startMillis, splitPoint) to ClipRange(splitPoint, segment.range.endMillis)
             }
-            val firstOutDur = scaledDurationMillis(firstRange.endMillis - firstRange.startMillis, speed)
-            val secondOutDur = scaledDurationMillis(secondRange.endMillis - secondRange.startMillis, speed)
+            val uSplit = (sourceOffset.toDouble() / sourceDuration.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+            val firstCurve = curve?.sliceForSubRange(0f, uSplit, reversed = false)
+            val secondCurve = curve?.sliceForSubRange(uSplit, 1f, reversed = false)
+            val firstSrcDur = firstRange.endMillis - firstRange.startMillis
+            val secondSrcDur = secondRange.endMillis - secondRange.startMillis
+            val firstOutDur = firstCurve?.outputDurationMillis(firstSrcDur) ?: scaledDurationMillis(firstSrcDur, speed)
+            val secondOutDur = secondCurve?.outputDurationMillis(secondSrcDur) ?: scaledDurationMillis(secondSrcDur, speed)
             val (firstVFIn, firstVFOut) = sanitizeFadePair(segment.fadeInMillis, 0L, firstOutDur)
             val (firstAFIn, firstAFOut) = sanitizeFadePair(segment.audioFadeInMillis, 0L, firstOutDur)
             val (secondVFIn, secondVFOut) = sanitizeFadePair(0L, segment.fadeOutMillis, secondOutDur)
             val (secondAFIn, secondAFOut) = sanitizeFadePair(0L, segment.audioFadeOutMillis, secondOutDur)
+            val (firstKf, secondKf) = segment.keyframes.splitAt(splitOffsetMs, duration)
             val first = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
@@ -64,6 +73,9 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 transform = segment.transform,
                 colorAdjust = segment.colorAdjust,
                 transitionOut = null,
+                audioEnhance = segment.audioEnhance,
+                keyframes = firstKf,
+                speedCurve = firstCurve,
             )
             val second = ClipSegment.Video(
                 id = UUID.randomUUID().toString(),
@@ -81,6 +93,9 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 transform = segment.transform,
                 colorAdjust = segment.colorAdjust,
                 transitionOut = segment.transitionOut,
+                audioEnhance = segment.audioEnhance,
+                keyframes = secondKf,
+                speedCurve = secondCurve,
             )
             if (first.durationMillis < MIN_VIDEO_MILLIS || second.durationMillis < MIN_VIDEO_MILLIS) {
                 return null
@@ -96,6 +111,7 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
             ) {
                 return null
             }
+            val (firstKf, secondKf) = segment.keyframes.splitAt(splitOffsetMs, duration)
             val first = ClipSegment.Still(
                 id = UUID.randomUUID().toString(),
                 source = segment.source,
@@ -104,6 +120,7 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 transform = segment.transform,
                 colorAdjust = segment.colorAdjust,
                 transitionOut = null,
+                keyframes = firstKf,
             )
             val second = ClipSegment.Still(
                 id = UUID.randomUUID().toString(),
@@ -113,6 +130,7 @@ fun splitSegment(segment: ClipSegment, splitOffsetMs: Long): Pair<ClipSegment, C
                 transform = segment.transform,
                 colorAdjust = segment.colorAdjust,
                 transitionOut = segment.transitionOut,
+                keyframes = secondKf,
             )
             Pair(first, second)
         }
@@ -221,5 +239,14 @@ class UndoStack<T>(private val capacity: Int = 20) {
     fun reset() {
         items.clear()
         redoItems.clear()
+    }
+
+    fun exportState(): Pair<List<T>, List<T>> = items.toList() to redoItems.toList()
+
+    fun restoreState(undoItems: List<T>, redoItems: List<T>) {
+        items.clear()
+        this.redoItems.clear()
+        undoItems.takeLast(capacity).forEach { items.addLast(it) }
+        redoItems.takeLast(capacity).forEach { this.redoItems.addLast(it) }
     }
 }

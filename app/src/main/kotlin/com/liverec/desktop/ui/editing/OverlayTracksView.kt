@@ -54,12 +54,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
@@ -79,6 +81,7 @@ import com.liverec.desktop.editing.ClipMarker
 import com.liverec.desktop.editing.ClipMaterial
 import com.liverec.desktop.editing.ClipPipOverlay
 import com.liverec.desktop.editing.ClipTextOverlay
+import com.liverec.desktop.editing.KeyframeProperty
 import com.liverec.desktop.editing.MIN_OVERLAY_MILLIS
 import com.liverec.desktop.editing.sanitizeClipPipOverlay
 import com.liverec.desktop.editing.sanitizeClipTextOverlay
@@ -186,13 +189,21 @@ internal fun TextOverlayTrackContent(
     onMove: (id: String, newStartMs: Long) -> Unit,
     onDelete: (id: String) -> Unit,
     onToggleDisabled: (id: String) -> Unit,
+    magnetActive: Boolean = false,
+    snapTargets: List<MagnetTarget> = emptyList(),
+    onSnapGuideChange: ((Long?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scrollPx = scrollPxState.value
     val effectiveVp = viewportWidthPx.coerceAtLeast(1280f)
     val latestMove by rememberUpdatedState(onMove)
     val latestPx by rememberUpdatedState(pxPerSecond)
+    val latestMagnetActive by rememberUpdatedState(magnetActive)
+    val latestSnapTargets by rememberUpdatedState(snapTargets)
+    val latestSnapGuide by rememberUpdatedState(onSnapGuideChange)
+    val snapThresholdPx = with(density) { 10.dp.toPx() }
     val language = LocalAppLanguage.current
+    val kfColor = EditorColors.Warning
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -227,6 +238,7 @@ internal fun TextOverlayTrackContent(
                         )
                     },
                 ) {
+                    val kfTimes = remember(item.keyframes) { item.keyframes.allTimesMillis() }
                     Row(
                         modifier = Modifier
                             .offset { IntOffset((leftPx + dragDeltaPx).roundToInt(), with(density) { 3.dp.roundToPx() }) }
@@ -236,20 +248,60 @@ internal fun TextOverlayTrackContent(
                             .background(bg)
                             .border(if (isSelected) 1.dp else 0.7.dp, border, EditorDimens.RadiusControl)
                             .alpha(if (item.disabled) 0.55f else 1f)
+                            .drawWithContent {
+                                drawContent()
+                                if (kfTimes.isNotEmpty() && item.durationMillis > 0L) {
+                                    val r = 2.4.dp.toPx()
+                                    val cy = size.height - r - 1.dp.toPx()
+                                    for (tMs in kfTimes) {
+                                        val cx = (tMs.toFloat() / item.durationMillis.toFloat()).coerceIn(0f, 1f) * size.width
+                                        val path = androidx.compose.ui.graphics.Path().apply {
+                                            moveTo(cx, cy - r); lineTo(cx + r, cy); lineTo(cx, cy + r); lineTo(cx - r, cy); close()
+                                        }
+                                        drawPath(path, color = kfColor)
+                                    }
+                                }
+                            }
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(item.id) }
                             .pointerInput(item.id) {
+                                var rawDeltaPx = 0f
                                 detectHorizontalDragGestures(
-                                    onDragStart = { dragDeltaPx = 0f },
-                                    onDragCancel = { dragDeltaPx = 0f },
-                                    onDragEnd = {
-                                        val deltaMs = (dragDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
+                                    onDragStart = {
+                                        rawDeltaPx = 0f
                                         dragDeltaPx = 0f
+                                    },
+                                    onDragCancel = {
+                                        rawDeltaPx = 0f
+                                        dragDeltaPx = 0f
+                                        latestSnapGuide?.invoke(null)
+                                    },
+                                    onDragEnd = {
+                                        val finalDeltaPx = dragDeltaPx
+                                        rawDeltaPx = 0f
+                                        dragDeltaPx = 0f
+                                        latestSnapGuide?.invoke(null)
+                                        val deltaMs = (finalDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
                                         if (deltaMs != 0L) latestMove(item.id, (originStart + deltaMs).coerceAtLeast(0L))
                                     },
                                     onHorizontalDrag = { change, amount ->
                                         change.consume()
-                                        dragDeltaPx += amount
+                                        rawDeltaPx += amount
+                                        val safePx = latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND)
+                                        val rawMs = (originStart + (rawDeltaPx / safePx * 1000f).roundToLong()).coerceAtLeast(0L)
+                                        if (latestMagnetActive && latestSnapTargets.isNotEmpty()) {
+                                            val snapped = MagnetSnap.snapTargetsDetailed(rawMs, latestSnapTargets, safePx, thresholdPx = snapThresholdPx)
+                                            if (snapped.snapped) {
+                                                dragDeltaPx = TimelineMetrics.xForTime(snapped.millis, safePx) - TimelineMetrics.xForTime(originStart, safePx)
+                                                latestSnapGuide?.invoke(snapped.millis)
+                                            } else {
+                                                dragDeltaPx = rawDeltaPx
+                                                latestSnapGuide?.invoke(null)
+                                            }
+                                        } else {
+                                            dragDeltaPx = rawDeltaPx
+                                            latestSnapGuide?.invoke(null)
+                                        }
                                     },
                                 )
                             }
@@ -285,13 +337,21 @@ internal fun PipOverlayTrackContent(
     onMove: (id: String, newStartMs: Long) -> Unit,
     onDelete: (id: String) -> Unit,
     onToggleDisabled: (id: String) -> Unit,
+    magnetActive: Boolean = false,
+    snapTargets: List<MagnetTarget> = emptyList(),
+    onSnapGuideChange: ((Long?) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val scrollPx = scrollPxState.value
     val effectiveVp = viewportWidthPx.coerceAtLeast(1280f)
     val latestMove by rememberUpdatedState(onMove)
     val latestPx by rememberUpdatedState(pxPerSecond)
+    val latestMagnetActive by rememberUpdatedState(magnetActive)
+    val latestSnapTargets by rememberUpdatedState(snapTargets)
+    val latestSnapGuide by rememberUpdatedState(onSnapGuideChange)
+    val snapThresholdPx = with(density) { 10.dp.toPx() }
     val language = LocalAppLanguage.current
+    val kfColor = EditorColors.Warning
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -326,6 +386,7 @@ internal fun PipOverlayTrackContent(
                         )
                     },
                 ) {
+                    val kfTimes = remember(item.keyframes) { item.keyframes.allTimesMillis() }
                     Row(
                         modifier = Modifier
                             .offset { IntOffset((leftPx + dragDeltaPx).roundToInt(), with(density) { 3.dp.roundToPx() }) }
@@ -335,20 +396,60 @@ internal fun PipOverlayTrackContent(
                             .background(bg)
                             .border(if (isSelected) 1.dp else 0.7.dp, border, EditorDimens.RadiusControl)
                             .alpha(if (item.disabled) 0.55f else 1f)
+                            .drawWithContent {
+                                drawContent()
+                                if (kfTimes.isNotEmpty() && item.durationMillis > 0L) {
+                                    val r = 2.4.dp.toPx()
+                                    val cy = size.height - r - 1.dp.toPx()
+                                    for (tMs in kfTimes) {
+                                        val cx = (tMs.toFloat() / item.durationMillis.toFloat()).coerceIn(0f, 1f) * size.width
+                                        val path = androidx.compose.ui.graphics.Path().apply {
+                                            moveTo(cx, cy - r); lineTo(cx + r, cy); lineTo(cx, cy + r); lineTo(cx - r, cy); close()
+                                        }
+                                        drawPath(path, color = kfColor)
+                                    }
+                                }
+                            }
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(item.id) }
                             .pointerInput(item.id) {
+                                var rawDeltaPx = 0f
                                 detectHorizontalDragGestures(
-                                    onDragStart = { dragDeltaPx = 0f },
-                                    onDragCancel = { dragDeltaPx = 0f },
-                                    onDragEnd = {
-                                        val deltaMs = (dragDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
+                                    onDragStart = {
+                                        rawDeltaPx = 0f
                                         dragDeltaPx = 0f
+                                    },
+                                    onDragCancel = {
+                                        rawDeltaPx = 0f
+                                        dragDeltaPx = 0f
+                                        latestSnapGuide?.invoke(null)
+                                    },
+                                    onDragEnd = {
+                                        val finalDeltaPx = dragDeltaPx
+                                        rawDeltaPx = 0f
+                                        dragDeltaPx = 0f
+                                        latestSnapGuide?.invoke(null)
+                                        val deltaMs = (finalDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
                                         if (deltaMs != 0L) latestMove(item.id, (originStart + deltaMs).coerceAtLeast(0L))
                                     },
                                     onHorizontalDrag = { change, amount ->
                                         change.consume()
-                                        dragDeltaPx += amount
+                                        rawDeltaPx += amount
+                                        val safePx = latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND)
+                                        val rawMs = (originStart + (rawDeltaPx / safePx * 1000f).roundToLong()).coerceAtLeast(0L)
+                                        if (latestMagnetActive && latestSnapTargets.isNotEmpty()) {
+                                            val snapped = MagnetSnap.snapTargetsDetailed(rawMs, latestSnapTargets, safePx, thresholdPx = snapThresholdPx)
+                                            if (snapped.snapped) {
+                                                dragDeltaPx = TimelineMetrics.xForTime(snapped.millis, safePx) - TimelineMetrics.xForTime(originStart, safePx)
+                                                latestSnapGuide?.invoke(snapped.millis)
+                                            } else {
+                                                dragDeltaPx = rawDeltaPx
+                                                latestSnapGuide?.invoke(null)
+                                            }
+                                        } else {
+                                            dragDeltaPx = rawDeltaPx
+                                            latestSnapGuide?.invoke(null)
+                                        }
                                     },
                                 )
                             }
@@ -445,6 +546,7 @@ internal fun PreviewPipOverlayLayer(
                 val centerY = rect.top + pip.posY * rect.height + dragOffsetPx.y
                 val isSelected = selectedId == pip.id
 
+                val latestPlayhead by rememberUpdatedState(playheadMsProvider)
                 Box(
                     modifier = Modifier
                         .offset {
@@ -454,7 +556,31 @@ internal fun PreviewPipOverlayLayer(
                             )
                         }
                         .size(with(density) { drawW.toDp() }, with(density) { drawH.toDp() })
-                        .alpha(pip.opacity.coerceIn(0f, 1f))
+                        .graphicsLayer {
+                            val kf = pip.keyframes
+                            val localMs = (latestPlayhead() - pip.startAtMillis).coerceIn(0L, pip.durationMillis)
+                            val effX = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OFFSET_X)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OFFSET_X, localMs, pip.posX)
+                            } else pip.posX
+                            val effY = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OFFSET_Y)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OFFSET_Y, localMs, pip.posY)
+                            } else pip.posY
+                            val effScale = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.SCALE)) {
+                                (kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.SCALE, localMs, pip.scale) / pip.scale.coerceAtLeast(0.05f)).coerceIn(0.1f, 5f)
+                            } else 1f
+                            val effRot = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.ROTATION)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.ROTATION, localMs, pip.rotationDeg)
+                            } else pip.rotationDeg
+                            val effOpacity = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OPACITY)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OPACITY, localMs, pip.opacity)
+                            } else pip.opacity
+                            translationX = (effX - pip.posX) * rect.width
+                            translationY = (effY - pip.posY) * rect.height
+                            scaleX = effScale
+                            scaleY = effScale
+                            rotationZ = effRot
+                            alpha = effOpacity.coerceIn(0f, 1f)
+                        }
                         .then(
                             if (isSelected) Modifier.border(1.5.dp, EditorColors.Accent, EditorDimens.RadiusControl)
                             else Modifier,
@@ -552,6 +678,36 @@ internal fun PreviewTextOverlayLayer(
                 val textPx = (item.fontSize * fontScale).coerceIn(10f, 96f)
                 val density = LocalDensity.current
                 val textSp = with(density) { textPx.toSp() }
+                val latestPlayhead by rememberUpdatedState(playheadMsProvider)
+                val preset = remember(item.presetId) { com.liverec.desktop.editing.FancyTextPreset.fromId(item.presetId) }
+                val useSkiaFancy = preset != com.liverec.desktop.editing.FancyTextPreset.CLASSIC
+                val fancyBitmap = remember(
+                    useSkiaFancy,
+                    item.text,
+                    preset,
+                    textPx.roundToInt(),
+                    item.colorHex,
+                    (item.bgAlpha * 100f).roundToInt(),
+                    rect.width.roundToInt(),
+                ) {
+                    if (!useSkiaFancy) null
+                    else runCatching {
+                        val rgb = com.liverec.desktop.editing.sanitizeColorHex(item.colorHex).removePrefix("#").toInt(16)
+                        val argb = (0xFF shl 24) or rgb
+                        com.liverec.desktop.editing.FancyTextSkiaRenderer.renderOverlayPng(
+                            text = item.text,
+                            preset = preset,
+                            fontSizePx = textPx.coerceIn(12f, 120f),
+                            primaryColorArgb = argb,
+                            bgAlpha = item.bgAlpha,
+                            maxWidthPx = (rect.width * 0.88f).roundToInt().coerceAtLeast(64),
+                        ).use { rendered ->
+                            if (rendered.pngBytes.isNotEmpty()) {
+                                SkiaImage.makeFromEncoded(rendered.pngBytes).use { it.toComposeImageBitmap() }
+                            } else null
+                        }
+                    }.getOrNull()
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -560,6 +716,31 @@ internal fun PreviewTextOverlayLayer(
                             val x = (centerX - placeable.width / 2f).roundToInt()
                             val y = (centerY - placeable.height / 2f).roundToInt()
                             layout(placeable.width, placeable.height) { placeable.place(x, y) }
+                        }
+                        .graphicsLayer {
+                            val kf = item.keyframes
+                            val localMs = (latestPlayhead() - item.startAtMillis).coerceIn(0L, item.durationMillis)
+                            val effX = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OFFSET_X)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OFFSET_X, localMs, item.posX)
+                            } else item.posX
+                            val effY = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OFFSET_Y)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OFFSET_Y, localMs, item.posY)
+                            } else item.posY
+                            val effScale = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.SCALE)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.SCALE, localMs, item.scale)
+                            } else item.scale
+                            val effRot = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.ROTATION)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.ROTATION, localMs, item.rotationDeg)
+                            } else item.rotationDeg
+                            val effOpacity = if (kf.hasTrack(com.liverec.desktop.editing.KeyframeProperty.OPACITY)) {
+                                kf.evaluate(com.liverec.desktop.editing.KeyframeProperty.OPACITY, localMs, item.opacity)
+                            } else item.opacity
+                            translationX = (effX - item.posX) * rect.width
+                            translationY = (effY - item.posY) * rect.height
+                            scaleX = effScale.coerceIn(0.2f, 4f)
+                            scaleY = effScale.coerceIn(0.2f, 4f)
+                            rotationZ = effRot
+                            alpha = effOpacity.coerceIn(0f, 1f)
                         }
                         .pointerHoverIcon(PointerIcon.Hand)
                         .pointerInput(item.id, rect.width, rect.height) {
@@ -581,25 +762,45 @@ internal fun PreviewTextOverlayLayer(
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(EditorDimens.RadiusControl)
-                            .background(Color.Black.copy(alpha = item.bgAlpha.coerceIn(0f, 1f)))
-                            .then(
-                                if (isSelected) Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
-                                else Modifier,
+                    if (fancyBitmap != null) {
+                        Box(
+                            modifier = Modifier
+                                .then(
+                                    if (isSelected) Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                                    else Modifier,
+                                )
+                                .clickable { onSelect?.invoke(item.id) },
+                        ) {
+                            Image(
+                                bitmap = fancyBitmap,
+                                contentDescription = item.text,
+                                modifier = Modifier.size(
+                                    with(density) { fancyBitmap.width.toDp() },
+                                    with(density) { fancyBitmap.height.toDp() },
+                                ),
                             )
-                            .clickable { onSelect?.invoke(item.id) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = item.text,
-                            color = parseColorOrWhite(item.colorHex),
-                            fontSize = textSp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                            fontFamily = DesktopFontFamily,
-                        )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .clip(EditorDimens.RadiusControl)
+                                .background(Color.Black.copy(alpha = item.bgAlpha.coerceIn(0f, 1f)))
+                                .then(
+                                    if (isSelected) Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                                    else Modifier,
+                                )
+                                .clickable { onSelect?.invoke(item.id) }
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                        ) {
+                            Text(
+                                text = item.text,
+                                color = parseColorOrWhite(item.colorHex),
+                                fontSize = textSp,
+                                fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
+                                fontFamily = DesktopFontFamily,
+                            )
+                        }
                     }
                 }
             }
@@ -615,6 +816,8 @@ internal fun TextOverlayDetailsCard(
     onUpdate: (ClipTextOverlay) -> Unit,
     onDelete: (String) -> Unit,
     onTextEditingChange: (Boolean) -> Unit,
+    readPlayheadMs: () -> Long = { overlay.startAtMillis },
+    onSeekPlayhead: ((Long) -> Unit)? = null,
 ) {
     var draftText by remember(overlay.id) { mutableStateOf(overlay.text) }
     LaunchedEffect(overlay.id, overlay.text) {
@@ -694,6 +897,10 @@ internal fun TextOverlayDetailsCard(
             Text(tr("显示"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
             DesktopSwitch(checked = !overlay.disabled, onCheckedChange = { applyStyleUpdate { o -> o.copy(disabled = !it) } })
         }
+        FancyTextPresetRow(
+            selectedPresetId = overlay.presetId,
+            onSelectPreset = { preset -> applyStyleUpdate { o -> o.copy(presetId = preset.id) } },
+        )
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(tr("文字颜色"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -742,6 +949,102 @@ internal fun TextOverlayDetailsCard(
                 }
             }
         }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("缩放"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${(overlay.scale * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.SCALE,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.scale,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> applyStyleUpdate { o -> o.copy(keyframes = kf) } },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f).forEach { sc ->
+                OverlayMiniChip("${(sc * 100f).roundToInt()}%", kotlin.math.abs(overlay.scale - sc) < 0.03f) {
+                    applyStyleUpdate { o -> o.copy(scale = sc) }
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("旋转"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${overlay.rotationDeg.roundToInt()}°", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.ROTATION,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.rotationDeg,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> applyStyleUpdate { o -> o.copy(keyframes = kf) } },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(-15f, 0f, 15f, -90f, 90f).forEach { deg ->
+                OverlayMiniChip("${deg.roundToInt()}°", kotlin.math.abs(overlay.rotationDeg - deg) < 0.5f) {
+                    applyStyleUpdate { o -> o.copy(rotationDeg = deg) }
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("不透明度"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${(overlay.opacity * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OPACITY,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.opacity,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> applyStyleUpdate { o -> o.copy(keyframes = kf) } },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(0f, 0.5f, 0.8f, 1.0f).forEach { op ->
+                OverlayMiniChip("${(op * 100f).roundToInt()}%", kotlin.math.abs(overlay.opacity - op) < 0.03f) {
+                    applyStyleUpdate { o -> o.copy(opacity = op) }
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("位置关键帧"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("X", color = EditorColors.TextTertiary, fontSize = 10.sp)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OFFSET_X,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.posX,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> applyStyleUpdate { o -> o.copy(keyframes = kf) } },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+                Text("Y", color = EditorColors.TextTertiary, fontSize = 10.sp)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OFFSET_Y,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.posY,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> applyStyleUpdate { o -> o.copy(keyframes = kf) } },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
+        }
         Text(tr("拖动预览画面中的文字可直接调整位置"), color = EditorColors.TextTertiary, fontSize = 10.5.sp)
     }
 }
@@ -754,6 +1057,8 @@ internal fun PipOverlayDetailsCard(
     title: String,
     onUpdate: (ClipPipOverlay) -> Unit,
     onDelete: (String) -> Unit,
+    readPlayheadMs: () -> Long = { overlay.startAtMillis },
+    onSeekPlayhead: ((Long) -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -774,9 +1079,21 @@ internal fun PipOverlayDetailsCard(
             Text(tr("显示"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
             DesktopSwitch(checked = !overlay.disabled, onCheckedChange = { onUpdate(overlay.copy(disabled = !it)) })
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(tr("缩放"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
-            Text("${(overlay.scale * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${(overlay.scale * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.SCALE,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.scale,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> sanitizeClipPipOverlay(overlay.copy(keyframes = kf))?.let(onUpdate) },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             listOf(0.15f, 0.25f, 0.35f, 0.5f, 0.75f).forEach { s ->
@@ -785,15 +1102,77 @@ internal fun PipOverlayDetailsCard(
                 }
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("旋转"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${overlay.rotationDeg.roundToInt()}°", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.ROTATION,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.rotationDeg,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> sanitizeClipPipOverlay(overlay.copy(keyframes = kf))?.let(onUpdate) },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            listOf(-90f, -15f, 0f, 15f, 90f, 180f).forEach { deg ->
+                OverlayMiniChip("${deg.roundToInt()}°", kotlin.math.abs(overlay.rotationDeg - deg) < 0.5f) {
+                    sanitizeClipPipOverlay(overlay.copy(rotationDeg = deg))?.let(onUpdate)
+                }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text(tr("不透明度"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
-            Text("${(overlay.opacity * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("${(overlay.opacity * 100f).roundToInt()}%", color = EditorColors.TextPrimary, fontSize = 11.5.sp, style = TabularNumberStyle)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OPACITY,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.opacity,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> sanitizeClipPipOverlay(overlay.copy(keyframes = kf))?.let(onUpdate) },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+            }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             listOf(0.3f, 0.5f, 0.8f, 1.0f).forEach { o ->
                 OverlayMiniChip("${(o * 100f).roundToInt()}%", kotlin.math.abs(overlay.opacity - o) < 0.02f) {
                     onUpdate(overlay.copy(opacity = o))
                 }
+            }
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text(tr("位置关键帧"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("X", color = EditorColors.TextTertiary, fontSize = 10.sp)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OFFSET_X,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.posX,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> sanitizeClipPipOverlay(overlay.copy(keyframes = kf))?.let(onUpdate) },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
+                Text("Y", color = EditorColors.TextTertiary, fontSize = 10.sp)
+                KeyframeDiamondControls(
+                    property = KeyframeProperty.OFFSET_Y,
+                    keyframes = overlay.keyframes,
+                    segmentStartMs = overlay.startAtMillis,
+                    segmentDurationMs = overlay.durationMillis,
+                    currentValue = overlay.posY,
+                    readPlayheadMs = readPlayheadMs,
+                    onUpdateKeyframes = { kf -> sanitizeClipPipOverlay(overlay.copy(keyframes = kf))?.let(onUpdate) },
+                    onSeekPlayhead = onSeekPlayhead,
+                )
             }
         }
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

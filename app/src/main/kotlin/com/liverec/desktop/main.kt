@@ -91,6 +91,7 @@ private data class TrayUiFlags(
     val multiViewPoppedOut: Boolean,
     val multiViewPipMode: Boolean = false,
     val multiViewPipClickThrough: Boolean = false,
+    val editorPoppedOut: Boolean = false,
 )
 
 private data class TraySnapshot(
@@ -233,6 +234,8 @@ private fun finishBackendShutdown(hotkeyManager: GlobalHotkeyManager) {
             if (!com.liverec.desktop.editing.EditingExportController.shutdownAndJoin(5_000L)) {
                 AppLog.w(TAG, "剪辑任务退出等待超时，残余临时文件将在下次启动时检查")
             }
+            // 等待进行中的剪辑草稿与字幕保存落盘，避免退出截断。
+            com.liverec.desktop.ui.screens.MediaScreenCache.awaitAllPendingProjectSaves(2_000L)
             // 关闭字幕队列并持久化状态。
             com.liverec.desktop.translate.SubtitleService.shutdown()
             MonitorHost.shutdownAndFlush(2_000L)
@@ -499,6 +502,12 @@ fun main(args: Array<String>) {
         var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         var multiViewPopoutWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         var multiViewPipWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
+        var editorPopoutWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
+        LaunchedEffect(Unit) {
+            com.liverec.desktop.ui.editing.ClipEditorWindowController.syncFromConfig(
+                MonitorHost.config.value.clipEditorLayout,
+            )
+        }
         // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
         // AGENTS.md 要求最小 980x640 dp；本机 150% 缩放下即 1470x960 px，屏幕 1707x1067 能放下。
         val windowState = rememberWindowState(
@@ -549,9 +558,18 @@ fun main(args: Array<String>) {
                 }
             }
         })
+        val latestFocusEditorPopout by rememberUpdatedState<() -> Unit>({
+            SwingUtilities.invokeLater {
+                editorPopoutWindowRef?.let(::bringFrameToFront)
+            }
+        })
         DisposableEffect(Unit) {
             com.liverec.desktop.ui.onOpenMultiViewRequested = { latestOpenMultiView() }
-            onDispose { com.liverec.desktop.ui.onOpenMultiViewRequested = null }
+            com.liverec.desktop.ui.onFocusEditorPopoutWindowRequested = { latestFocusEditorPopout() }
+            onDispose {
+                com.liverec.desktop.ui.onOpenMultiViewRequested = null
+                com.liverec.desktop.ui.onFocusEditorPopoutWindowRequested = null
+            }
         }
 
         // 应用顶层只订阅主题模式与界面语言，避免录制/回放高频状态发射触发根部重组。
@@ -723,11 +741,15 @@ fun main(args: Array<String>) {
             val multiViewWindowFlow = com.liverec.desktop.multiview.MultiViewController.state
                 .map { Triple(it.poppedOut, it.pipMode, it.pipClickThrough) }
                 .distinctUntilChanged()
+            val editorPopoutFlow = com.liverec.desktop.ui.editing.ClipEditorWindowController.state
+                .map { it.poppedOut }
+                .distinctUntilChanged()
             val uiFlagsFlow = combine(
                 MonitorHost.config.map { (it.themeMode != "light") to AppLanguage.fromCode(it.appLanguage) }.distinctUntilChanged(),
                 windowVisibleFlow,
                 multiViewWindowFlow,
-            ) { (isDark, lang), visible, (mvPopped, mvPip, mvClickThrough) ->
+                editorPopoutFlow,
+            ) { (isDark, lang), visible, (mvPopped, mvPip, mvClickThrough), editorPopped ->
                 TrayUiFlags(
                     isDark = isDark,
                     language = lang,
@@ -735,6 +757,7 @@ fun main(args: Array<String>) {
                     multiViewPoppedOut = mvPopped,
                     multiViewPipMode = mvPip,
                     multiViewPipClickThrough = mvClickThrough,
+                    editorPoppedOut = editorPopped,
                 )
             }.distinctUntilChanged()
 
@@ -908,6 +931,24 @@ fun main(args: Array<String>) {
                                 },
                             ),
                         )
+                        if (snapshot.ui.editorPoppedOut) {
+                            add(
+                                TrayMenuEntry.Action(
+                                    label = I18nCatalog.tr(lang, "剪辑工作台"),
+                                    icon = TrayMenuIcon.WINDOW,
+                                    badgeText = I18nCatalog.tr(lang, "独立窗"),
+                                    badgeTone = TrayBadgeTone.ACCENT,
+                                    onClick = {
+                                        val editorPop = editorPopoutWindowRef
+                                        if (editorPop != null) {
+                                            bringFrameToFront(editorPop)
+                                        } else {
+                                            navigateToMainTab(NavItem.EDITING)
+                                        }
+                                    },
+                                ),
+                            )
+                        }
                         add(
                             TrayMenuEntry.Action(
                                 label = if (isMonitoring) I18nCatalog.tr(lang, "暂停监控") else I18nCatalog.tr(lang, "启动监控"),
@@ -1617,13 +1658,27 @@ fun main(args: Array<String>) {
                             },
                             onOpenEditor = { projectId ->
                                 com.liverec.desktop.ui.onOpenEditorProjectRequested?.invoke(projectId)
-                                activateMainWindow()
+                                if (!com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.poppedOut) {
+                                    activateMainWindow()
+                                }
                             },
                         )
                     }
                 }
             }
         }
+
+        // 剪辑工作台独立弹出窗口（无边框单顶栏，支持双屏工作与主窗无缝召回）
+        com.liverec.desktop.ui.editing.ClipEditorPopoutWindow(
+            applicationScope = this,
+            isExiting = isExiting,
+            themeMode = themeMode,
+            currentLanguage = currentLanguage,
+            appIconPainter = appIconPainter,
+            onWindowRefChanged = { editorPopoutWindowRef = it },
+            onActivateMainWindow = activateMainWindow,
+            onNavigateMainTab = navigateToMainTab,
+        )
     }
 }
 

@@ -78,7 +78,8 @@ fun resizeSegment(
 ): ClipSegment =
     when (segment) {
         is ClipSegment.Video -> {
-            val speed = sanitizeSpeed(segment.speed)
+            val oldDur = segment.durationMillis
+            val speed = segment.speedCurve?.averageSpeed() ?: sanitizeSpeed(segment.speed)
             val minSourceMillis = if (speed == 1f) {
                 MIN_VIDEO_MILLIS
             } else {
@@ -90,19 +91,18 @@ fun resizeSegment(
                 kotlin.math.round(deltaMillis.toDouble() * speed.toDouble()).toLong()
             }
             val maxBound = maxOutMillis.coerceAtLeast(segment.inMillis + minSourceMillis)
-            if (segment.reversed) {
+            val nextRange = if (segment.reversed) {
                 when (edge) {
-                    // 倒放片段左边缘对应 outMillis，右边缘对应 inMillis。
                     TrimEdge.LEFT -> {
                         val end = (segment.outMillis - sourceDelta)
                             .coerceIn(segment.inMillis + minSourceMillis, maxBound)
-                        segment.copy(range = ClipRange(segment.inMillis, end))
+                        ClipRange(segment.inMillis, end)
                     }
                     TrimEdge.RIGHT -> {
                         val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
                         val start = (segment.inMillis - sourceDelta).coerceIn(0L, maxStart)
                         val end = maxOf(segment.outMillis, start + minSourceMillis)
-                        segment.copy(range = ClipRange(start, end))
+                        ClipRange(start, end)
                     }
                 }
             } else {
@@ -110,25 +110,48 @@ fun resizeSegment(
                     TrimEdge.RIGHT -> {
                         val end = (segment.outMillis + sourceDelta)
                             .coerceIn(segment.inMillis + minSourceMillis, maxBound)
-                        segment.copy(range = ClipRange(segment.inMillis, end))
+                        ClipRange(segment.inMillis, end)
                     }
                     TrimEdge.LEFT -> {
                         val maxStart = (segment.outMillis - minSourceMillis).coerceAtLeast(0L)
                         val start = (segment.inMillis + sourceDelta).coerceIn(0L, maxStart)
                         val end = maxOf(segment.outMillis, start + minSourceMillis)
-                        segment.copy(range = ClipRange(start, end))
+                        ClipRange(start, end)
                     }
                 }
             }
+            val resizedBase = segment.copy(range = nextRange)
+            val newDur = resizedBase.durationMillis
+            val nextKf = if (segment.keyframes.isEmpty) ClipKeyframes.EMPTY else {
+                when (edge) {
+                    TrimEdge.LEFT -> {
+                        val shift = (oldDur - newDur).coerceAtLeast(0L)
+                        if (newDur <= oldDur) segment.keyframes.trimRange(shift, newDur)
+                        else segment.keyframes.sanitized(newDur)
+                    }
+                    TrimEdge.RIGHT -> segment.keyframes.trimRange(0L, newDur)
+                }
+            }
+            resizedBase.copy(keyframes = nextKf)
         }
         is ClipSegment.Still -> {
+            val oldDur = segment.durationMillis
             val raw = when (edge) {
-                TrimEdge.RIGHT -> segment.durationMillis + deltaMillis
-                TrimEdge.LEFT -> segment.durationMillis - deltaMillis
+                TrimEdge.RIGHT -> oldDur + deltaMillis
+                TrimEdge.LEFT -> oldDur - deltaMillis
             }
-            segment.copy(
-                durationMillis = raw.coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS),
-            )
+            val newDur = raw.coerceIn(ClipProject.MIN_STILL_MILLIS, ClipProject.MAX_STILL_MILLIS)
+            val nextKf = if (segment.keyframes.isEmpty) ClipKeyframes.EMPTY else {
+                when (edge) {
+                    TrimEdge.LEFT -> {
+                        val shift = (oldDur - newDur).coerceAtLeast(0L)
+                        if (newDur <= oldDur) segment.keyframes.trimRange(shift, newDur)
+                        else segment.keyframes.sanitized(newDur)
+                    }
+                    TrimEdge.RIGHT -> segment.keyframes.trimRange(0L, newDur)
+                }
+            }
+            segment.copy(durationMillis = newDur, keyframes = nextKf)
         }
     }
 
@@ -156,7 +179,13 @@ fun trimSegmentToPlayhead(
                 TrimEdge.RIGHT -> offset
             }
             if (kept < ClipProject.MIN_STILL_MILLIS) return null
-            target.copy(durationMillis = kept)
+            val nextKf = if (target.keyframes.isEmpty) ClipKeyframes.EMPTY else {
+                when (edge) {
+                    TrimEdge.LEFT -> target.keyframes.trimRange(offset, kept)
+                    TrimEdge.RIGHT -> target.keyframes.trimRange(0L, kept)
+                }
+            }
+            target.copy(durationMillis = kept, keyframes = nextKf)
         }
         is ClipSegment.Video -> {
             val speed = sanitizeSpeed(target.speed)
@@ -165,12 +194,21 @@ fun trimSegmentToPlayhead(
                 TrimEdge.RIGHT -> offset
             }
             if (keptTimeline < MIN_VIDEO_MILLIS) return null
-            val sourceOffset = if (speed == 1f) {
+            val sourceDuration = target.sourceDurationMillis
+            val curve = target.speedCurve
+            val sourceOffset = if (curve != null) {
+                curve.timelineToSourceMillis(offset, sourceDuration)
+            } else if (speed == 1f) {
                 offset
             } else {
                 kotlin.math.round(offset.toDouble() * speed.toDouble()).toLong()
             }
-            if (sourceOffset <= 0L || sourceOffset >= target.sourceDurationMillis) return null
+            if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return null
+            val uCut = (sourceOffset.toDouble() / sourceDuration.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+            val nextCurve = when (edge) {
+                TrimEdge.LEFT -> curve?.sliceForSubRange(uCut, 1f, reversed = false)
+                TrimEdge.RIGHT -> curve?.sliceForSubRange(0f, uCut, reversed = false)
+            }
             val nextRange = when (edge) {
                 TrimEdge.LEFT -> if (target.reversed) {
                     ClipRange(target.inMillis, target.outMillis - sourceOffset)
@@ -183,9 +221,16 @@ fun trimSegmentToPlayhead(
                     ClipRange(target.inMillis, target.inMillis + sourceOffset)
                 }
             }
-            val candidate = target.copy(range = nextRange)
-            if (candidate.durationMillis < MIN_VIDEO_MILLIS) return null
-            candidate
+            val baseCandidate = target.copy(range = nextRange, speedCurve = nextCurve)
+            val candidateDur = baseCandidate.durationMillis
+            if (candidateDur < MIN_VIDEO_MILLIS) return null
+            val nextKf = if (target.keyframes.isEmpty) ClipKeyframes.EMPTY else {
+                when (edge) {
+                    TrimEdge.LEFT -> target.keyframes.trimRange(offset, candidateDur)
+                    TrimEdge.RIGHT -> target.keyframes.trimRange(0L, candidateDur)
+                }
+            }
+            baseCandidate.copy(keyframes = nextKf)
         }
     }
     val nextSegments = segments.toMutableList().apply { set(index, trimmed) }
@@ -260,16 +305,25 @@ fun canSplitAt(segments: List<ClipSegment>, playheadMs: Long): Boolean {
             if (splitOffsetMs < MIN_VIDEO_MILLIS || duration - splitOffsetMs < MIN_VIDEO_MILLIS) {
                 return false
             }
-            val speed = sanitizeSpeed(target.speed)
             val sourceDuration = target.sourceDurationMillis
-            val sourceOffset = if (speed == 1f) {
+            val curve = target.speedCurve
+            val speed = sanitizeSpeed(target.speed)
+            val sourceOffset = if (curve != null) {
+                curve.timelineToSourceMillis(splitOffsetMs, sourceDuration)
+            } else if (speed == 1f) {
                 splitOffsetMs
             } else {
                 kotlin.math.round(splitOffsetMs.toDouble() * speed.toDouble()).toLong()
             }
             if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return false
-            scaledDurationMillis(sourceOffset, speed) >= MIN_VIDEO_MILLIS &&
-                scaledDurationMillis(sourceDuration - sourceOffset, speed) >= MIN_VIDEO_MILLIS
+            if (curve != null) {
+                val uSplit = (sourceOffset.toDouble() / sourceDuration.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+                curve.sliceForSubRange(0f, uSplit).outputDurationMillis(sourceOffset) >= MIN_VIDEO_MILLIS &&
+                    curve.sliceForSubRange(uSplit, 1f).outputDurationMillis(sourceDuration - sourceOffset) >= MIN_VIDEO_MILLIS
+            } else {
+                scaledDurationMillis(sourceOffset, speed) >= MIN_VIDEO_MILLIS &&
+                    scaledDurationMillis(sourceDuration - sourceOffset, speed) >= MIN_VIDEO_MILLIS
+            }
         }
     }
 }
@@ -297,18 +351,30 @@ fun canTrimSegmentAtPlayhead(
             val speed = sanitizeSpeed(target.speed)
             val keptTimeline = if (edge == TrimEdge.LEFT) segDuration - offset else offset
             if (keptTimeline < MIN_VIDEO_MILLIS) return false
-            val sourceOffset = if (speed == 1f) {
+            val sourceDuration = target.sourceDurationMillis
+            val curve = target.speedCurve
+            val sourceOffset = if (curve != null) {
+                curve.timelineToSourceMillis(offset, sourceDuration)
+            } else if (speed == 1f) {
                 offset
             } else {
                 kotlin.math.round(offset.toDouble() * speed.toDouble()).toLong()
             }
-            val sourceDuration = target.sourceDurationMillis
             if (sourceOffset <= 0L || sourceOffset >= sourceDuration) return false
-            val keptSource = when (edge) {
-                TrimEdge.LEFT -> sourceDuration - sourceOffset
-                TrimEdge.RIGHT -> sourceOffset
+            if (curve != null) {
+                val uCut = (sourceOffset.toDouble() / sourceDuration.coerceAtLeast(1L).toDouble()).toFloat().coerceIn(0f, 1f)
+                val keptOut = when (edge) {
+                    TrimEdge.LEFT -> curve.sliceForSubRange(uCut, 1f).outputDurationMillis(sourceDuration - sourceOffset)
+                    TrimEdge.RIGHT -> curve.sliceForSubRange(0f, uCut).outputDurationMillis(sourceOffset)
+                }
+                keptOut >= MIN_VIDEO_MILLIS
+            } else {
+                val keptSource = when (edge) {
+                    TrimEdge.LEFT -> sourceDuration - sourceOffset
+                    TrimEdge.RIGHT -> sourceOffset
+                }
+                scaledDurationMillis(keptSource, speed) >= MIN_VIDEO_MILLIS
             }
-            scaledDurationMillis(keptSource, speed) >= MIN_VIDEO_MILLIS
         }
     }
 }
@@ -404,5 +470,29 @@ fun duplicateSegmentsByIds(
         result.addAll(segments.subList(lastSelectedIndex + 1, segments.size))
     }
     return result
+}
+
+/**
+ * 将 [ids] 对应的多选片段（保持它们原有相对顺序）作为一个整体移动到目标插入槽位 [targetSlot]
+ *（`0..remaining.size`，对应移走选中组后剩余列表中的插入位置）。
+ */
+fun reorderSegmentsGroup(
+    segments: List<ClipSegment>,
+    ids: Set<String>,
+    targetSlot: Int,
+): List<ClipSegment> {
+    if (ids.isEmpty() || segments.size <= 1) return segments
+    val selected = ArrayList<ClipSegment>(ids.size)
+    val remaining = ArrayList<ClipSegment>(segments.size)
+    for (seg in segments) {
+        if (seg.id in ids) selected += seg else remaining += seg
+    }
+    if (selected.isEmpty() || remaining.isEmpty()) return segments
+    val safeSlot = targetSlot.coerceIn(0, remaining.size)
+    val out = ArrayList<ClipSegment>(segments.size)
+    out.addAll(remaining.subList(0, safeSlot))
+    out.addAll(selected)
+    out.addAll(remaining.subList(safeSlot, remaining.size))
+    return if (out == segments) segments else out
 }
 

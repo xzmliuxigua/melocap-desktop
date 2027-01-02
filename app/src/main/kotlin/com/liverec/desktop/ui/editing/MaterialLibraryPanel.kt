@@ -107,6 +107,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.editing.BuiltInSfxCatalog
+import com.liverec.desktop.editing.BuiltInSfxItem
 import com.liverec.desktop.editing.ClipSourceKind
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
@@ -320,8 +322,10 @@ fun MaterialLibraryPanel(
     dragCancelToken: Int = 0,
     sessionState: MaterialLibrarySessionState = remember { MaterialLibrarySessionState() },
     allowCoverExtraction: Boolean = true,
+    onAddBuiltInSfx: ((BuiltInSfxItem) -> Unit)? = null,
 ) {
     var internalTab by remember { mutableStateOf(MaterialTab.RECORDING) }
+    var audioSubFilter by remember { mutableStateOf(0) } // 0=全部, 1=内置音效, 2=我的音频
     val tab = selectedTab ?: internalTab
     val setTab: (MaterialTab) -> Unit = { next ->
         internalTab = next
@@ -371,6 +375,30 @@ fun MaterialLibraryPanel(
                 placeholder = tr("搜索{0}…", localizedTabLabel),
                 onFocusChanged = { currentOnTextEditingChange(it) },
             )
+
+            if (tab == MaterialTab.AUDIO && onAddBuiltInSfx != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ProMiniChip(
+                        label = tr("全部"),
+                        selected = audioSubFilter == 0,
+                        onClick = { audioSubFilter = 0 },
+                    )
+                    ProMiniChip(
+                        label = tr("内置音效 ({0})", BuiltInSfxCatalog.all.size),
+                        selected = audioSubFilter == 1,
+                        onClick = { audioSubFilter = 1 },
+                    )
+                    ProMiniChip(
+                        label = tr("我的音频 ({0})", visible.size),
+                        selected = audioSubFilter == 2,
+                        onClick = { audioSubFilter = 2 },
+                    )
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -517,9 +545,81 @@ fun MaterialLibraryPanel(
                 }
             }
 
+            val showBuiltInSfxOnly = tab == MaterialTab.AUDIO && onAddBuiltInSfx != null &&
+                (audioSubFilter == 1 || (audioSubFilter == 0 && visible.isEmpty() && !loading))
+            val showAudioSplitBoth = tab == MaterialTab.AUDIO && onAddBuiltInSfx != null &&
+                audioSubFilter == 0 && visible.isNotEmpty() && !loading
+
             when {
                 loading -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = EditorColors.Accent, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                }
+                showBuiltInSfxOnly -> BuiltInSfxLibrarySection(
+                    searchQuery = searchQuery,
+                    onAddBuiltInSfx = onAddBuiltInSfx!!,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+                showAudioSplitBoth -> Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(modifier = Modifier.weight(0.46f).fillMaxWidth()) {
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Adaptive(108.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            contentPadding = PaddingValues(end = 8.dp, bottom = 4.dp),
+                            modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
+                        ) {
+                            items(visible, key = { it.id }) { item ->
+                                val isAdded = item.id in addedIds
+                                val isBusy = item.id in busyItemIds
+                                val isHighlighted = item.id == highlightedId
+                                MaterialCard(
+                                    item = item,
+                                    added = isAdded,
+                                    highlighted = isHighlighted,
+                                    busy = isBusy,
+                                    coverCache = coverCache,
+                                    onHighlight = {
+                                        sessionState.highlightedId = item.id
+                                        onCardHighlight?.invoke()
+                                    },
+                                    onAdd = {
+                                        if (!isBusy) {
+                                            sessionState.highlightedId = item.id
+                                            onAdd(item)
+                                        }
+                                    },
+                                    onInsertAtPlayhead = onInsertAtPlayhead?.let { cb -> { if (!isBusy) cb(item) } },
+                                    onAddAsPip = null,
+                                    onOpenSourceRange = onOpenSourceRange?.let { cb -> { if (!isBusy) cb(item) } },
+                                    onOpenFolder = onOpenFolder?.let { cb -> { cb(item) } },
+                                    onDeleteExternal = if (item.source.kind == ClipSourceKind.FILE && !isAdded && onDeleteExternal != null) {
+                                        { onDeleteExternal(item) }
+                                    } else {
+                                        null
+                                    },
+                                    onDrag = { dragged, offset -> if (!isBusy) onDrag(dragged, offset) },
+                                    onDragEnd = { dragged, offset -> if (!isBusy) onDragEnd(dragged, offset) },
+                                    onDragCancel = onDragCancel,
+                                    dragCancelToken = dragCancelToken,
+                                    allowCoverExtraction = allowCoverExtraction,
+                                )
+                            }
+                        }
+                        AppVerticalScrollbar(
+                            gridState = gridState,
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(),
+                        )
+                    }
+                    Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(EditorColors.Divider))
+                    BuiltInSfxLibrarySection(
+                        searchQuery = searchQuery,
+                        onAddBuiltInSfx = onAddBuiltInSfx!!,
+                        modifier = Modifier.weight(0.54f).fillMaxWidth(),
+                    )
                 }
                 visible.isEmpty() -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(

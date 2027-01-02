@@ -89,13 +89,18 @@ data class ExportSlice(
     val colorAdjust: ClipColorAdjust = ClipColorAdjust(),
     /** 仅挂在所属片段最后一张切片上的段尾转场（指向下一可用片段）。 */
     val transitionOut: ClipTransition? = null,
+    val audioEnhance: ClipAudioEnhance = ClipAudioEnhance(),
+    val keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
+    val speedCurve: ClipSpeedCurve? = null,
+    val resolvedLutFile: File? = null,
 ) {
     val sourceDurationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
     val durationMillis: Long
         get() = if (isStill) {
             sourceDurationMillis
         } else {
-            scaledDurationMillis(sourceDurationMillis, speed)
+            speedCurve?.outputDurationMillis(sourceDurationMillis)
+                ?: scaledDurationMillis(sourceDurationMillis, speed)
         }
 }
 
@@ -121,6 +126,9 @@ data class ExportAudioSlice(
     val fadeInMillis: Long = 0L,
     val fadeOutMillis: Long = 0L,
     val disabled: Boolean = false,
+    val audioEnhance: ClipAudioEnhance = ClipAudioEnhance(),
+    val keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
+    val ducking: ClipAudioDucking = ClipAudioDucking(),
 ) {
     val durationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
 }
@@ -135,6 +143,8 @@ data class ExportPipSlice(
     val scale: Float = 0.28f,
     val opacity: Float = 1f,
     val isStill: Boolean = false,
+    val rotationDeg: Float = 0f,
+    val keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
 )
 
 sealed interface ExportPlan {
@@ -182,6 +192,7 @@ fun planExport(
     project: ClipProject,
     materialOf: (ClipSource) -> ClipMaterial?,
     includeDisabled: Boolean,
+    lutFileOf: (String) -> File? = { null },
 ): ExportPlan {
     if (project.segments.isEmpty()) {
         return ExportPlan.Blocked(listOf("这个剪辑还没有素材，先加几段再导出"))
@@ -217,6 +228,8 @@ fun planExport(
                 continue
             }
             estimated += file.length().coerceAtLeast(0L)
+            val cleanColor = sanitizeClipColorAdjust(segment.colorAdjust)
+            val lutFile = cleanColor.lutRef?.let(lutFileOf)
             slices += ExportSlice(
                 file = file,
                 inMillis = 0L,
@@ -225,8 +238,10 @@ fun planExport(
                 isStill = true,
                 disabled = segment.disabled,
                 transform = sanitizeClipTransform(segment.transform),
-                colorAdjust = sanitizeClipColorAdjust(segment.colorAdjust),
+                colorAdjust = cleanColor,
                 transitionOut = sanitizeClipTransition(segment.transitionOut),
+                keyframes = segment.keyframes.sanitized(segment.durationMillis),
+                resolvedLutFile = lutFile,
             )
             at += segment.durationMillis
             continue
@@ -248,6 +263,7 @@ fun planExport(
             continue
         }
 
+        val cleanVideoColor = sanitizeClipColorAdjust(video.colorAdjust)
         val cut = cutMaterial(
             parts = parts,
             inMillis = video.inMillis,
@@ -263,8 +279,12 @@ fun planExport(
             audioFadeInMillis = video.audioFadeInMillis,
             audioFadeOutMillis = video.audioFadeOutMillis,
             transform = sanitizeClipTransform(video.transform),
-            colorAdjust = sanitizeClipColorAdjust(video.colorAdjust),
+            colorAdjust = cleanVideoColor,
             transitionOut = sanitizeClipTransition(video.transitionOut),
+            audioEnhance = video.audioEnhance.sanitized(),
+            keyframes = video.keyframes,
+            speedCurve = video.speedCurve?.sanitized(),
+            resolvedLutFile = cleanVideoColor.lutRef?.let(lutFileOf),
         )
         // 一片都没切出来：用户标的那一段整个落在素材外面了。
         // 给它硬凑一片出来就是凭空造画面
@@ -314,7 +334,7 @@ fun planExport(
     for ((audioIdx, rawAudio) in project.audioSegments.withIndex()) {
         val audio = sanitizeClipAudioSegment(rawAudio) ?: continue
         if (!includeDisabled && audio.disabled) continue
-        if (!includeDisabled && (audio.muted || audio.volume <= 0.001f)) continue
+        if (!includeDisabled && (audio.muted || !audio.keyframes.hasNonZeroVolume(audio.volume))) continue
         if (audio.startAtMillis >= at) {
             audioSkippedCount++
             continue
@@ -342,6 +362,9 @@ fun planExport(
             if (end <= start) continue
             val segDur = end - start
             estimated += part.estimatedBytesFor(segDur)
+            val subKf = if (audio.keyframes.isEmpty) ClipKeyframes.EMPTY else {
+                audio.keyframes.trimRange(producedDur, segDur)
+            }
             partSlices += ExportAudioSlice(
                 file = part.file,
                 inMillis = part.mediaOffsetMillis + (start - part.startMillis).coerceAtLeast(0L),
@@ -352,6 +375,9 @@ fun planExport(
                 fadeInMillis = 0L,
                 fadeOutMillis = 0L,
                 disabled = audio.disabled,
+                audioEnhance = audio.audioEnhance.sanitized(),
+                keyframes = subKf,
+                ducking = audio.ducking.sanitized(),
             )
             cursorAt += segDur
             producedDur += segDur
@@ -407,6 +433,8 @@ fun planExport(
             scale = pip.scale,
             opacity = pip.opacity,
             isStill = isStill,
+            rotationDeg = pip.rotationDeg,
+            keyframes = if (pip.keyframes.isEmpty) ClipKeyframes.EMPTY else pip.keyframes.trimRange(0L, effectiveDur),
         )
     }
 
@@ -449,12 +477,17 @@ private fun cutMaterial(
     transform: ClipTransformSettings = ClipTransformSettings(),
     colorAdjust: ClipColorAdjust = ClipColorAdjust(),
     transitionOut: ClipTransition? = null,
+    audioEnhance: ClipAudioEnhance = ClipAudioEnhance(),
+    keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
+    speedCurve: ClipSpeedCurve? = null,
+    resolvedLutFile: File? = null,
 ): Cut {
     val slices = ArrayList<ExportSlice>(parts.size)
     var at = atMillis
     var producedSource = 0L
     var producedOutput = 0L
     var bytes = 0L
+    val totalWantedSrc = (outMillis - inMillis).coerceAtLeast(1L).toDouble()
     val orderedParts = if (reversed) parts.asReversed() else parts
     for (part in orderedParts) {
         // 取「要的区间」和「这一段素材」的交集。区间是**含开头、不含结尾**的，
@@ -464,6 +497,19 @@ private fun cutMaterial(
         if (end <= start) continue
         val sliceSourceMillis = end - start
         bytes += part.estimatedBytesFor(sliceSourceMillis)
+        val subCurve = speedCurve?.let { curve ->
+            val uStart = ((start - inMillis).toDouble() / totalWantedSrc).toFloat().coerceIn(0f, 1f)
+            val uEnd = ((end - inMillis).toDouble() / totalWantedSrc).toFloat().coerceIn(0f, 1f)
+            if (reversed) {
+                curve.sliceForSubRange((1f - uEnd).coerceIn(0f, 1f), (1f - uStart).coerceIn(0f, 1f), reversed = false)
+            } else {
+                curve.sliceForSubRange(uStart, uEnd, reversed = false)
+            }
+        }
+        val sliceOutDur = subCurve?.outputDurationMillis(sliceSourceMillis) ?: scaledDurationMillis(sliceSourceMillis, speed)
+        val subKeyframes = if (keyframes.isEmpty) ClipKeyframes.EMPTY else {
+            keyframes.trimRange(producedOutput, sliceOutDur)
+        }
         val slice = ExportSlice(
             file = part.file,
             inMillis = part.mediaOffsetMillis + (start - part.startMillis),
@@ -476,6 +522,10 @@ private fun cutMaterial(
             disabled = disabled,
             transform = transform,
             colorAdjust = colorAdjust,
+            audioEnhance = audioEnhance,
+            keyframes = subKeyframes,
+            speedCurve = subCurve,
+            resolvedLutFile = resolvedLutFile,
         )
         slices += slice
         val outDur = slice.durationMillis

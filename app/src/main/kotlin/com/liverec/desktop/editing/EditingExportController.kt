@@ -1322,12 +1322,25 @@ object EditingExportController {
                 }
             }
             val orderedWindows = if (segment.reversed) windows.asReversed() else windows
+            val segCurve = segment.speedCurve
+            val segSrcTotalD = segment.sourceDurationMillis.coerceAtLeast(1L).toDouble()
             var partOffset = projectOffset
             for ((spanStart, start, end) in orderedWindows) {
                 val effectiveStart = start - danmakuOffsetMillis
                 val effectiveEnd = end - danmakuOffsetMillis
                 val span = (effectiveEnd - effectiveStart).coerceAtLeast(0L)
-                val windowDur = scaledDurationMillis(span, speed)
+                val subCurve = segCurve?.let { c ->
+                    val u0 = ((start - segment.inMillis).toDouble() / segSrcTotalD).toFloat().coerceIn(0f, 1f)
+                    val u1 = ((end - segment.inMillis).toDouble() / segSrcTotalD).toFloat().coerceIn(0f, 1f)
+                    if (segment.reversed) c.sliceForSubRange((1f - u1).coerceIn(0f, 1f), (1f - u0).coerceIn(0f, 1f))
+                    else c.sliceForSubRange(u0, u1)
+                }
+                val windowDur = subCurve?.outputDurationMillis(span) ?: scaledDurationMillis(span, speed)
+                fun mapWinOffset(off: Long): Long = if (subCurve != null) {
+                    subCurve.sourceToTimelineMillis(off.coerceIn(0L, span), span).coerceIn(0L, windowDur)
+                } else {
+                    scaledOffsetMillis(off.coerceIn(0L, span), speed).coerceIn(0L, windowDur)
+                }
                 if (span <= 0L) continue
                 for (item in source.scrollingAndSuperChats) {
                     if (item.kind == DanmakuKind.SUPER_CHAT) {
@@ -1338,8 +1351,8 @@ object EditingExportController {
                             if (segment.reversed) {
                                 val revStart = (effectiveEnd - visibleEnd).coerceIn(0L, span)
                                 val revEnd = (effectiveEnd - visibleStart).coerceIn(revStart, span)
-                                val atOut = partOffset + scaledOffsetMillis(revStart, speed)
-                                val endOut = minOf(partOffset + windowDur, partOffset + scaledOffsetMillis(revEnd, speed))
+                                val atOut = partOffset + mapWinOffset(revStart)
+                                val endOut = minOf(partOffset + windowDur, partOffset + mapWinOffset(revEnd))
                                 if (endOut > atOut) {
                                     projectedScrollingAndSuperChats += item.copy(
                                         atMillis = atOut,
@@ -1347,18 +1360,19 @@ object EditingExportController {
                                     )
                                 }
                             } else {
+                                val atOut = partOffset + mapWinOffset(visibleStart - effectiveStart)
+                                val endOut = partOffset + mapWinOffset(visibleEnd - effectiveStart)
                                 projectedScrollingAndSuperChats += item.copy(
-                                    atMillis = partOffset + scaledOffsetMillis(visibleStart - effectiveStart, speed),
-                                    holdMillis = scaledDurationMillis(visibleEnd - visibleStart, speed),
+                                    atMillis = atOut,
+                                    holdMillis = (endOut - atOut).coerceAtLeast(1L),
                                 )
                             }
                         }
                     } else if (item.atMillis >= effectiveStart && item.atMillis < effectiveEnd) {
                         val atOut = if (segment.reversed) {
-                            partOffset + scaledOffsetMillis((effectiveEnd - item.atMillis).coerceIn(0L, span), speed)
-                                .coerceIn(0L, windowDur)
+                            partOffset + mapWinOffset((effectiveEnd - item.atMillis).coerceIn(0L, span))
                         } else {
-                            partOffset + scaledOffsetMillis(item.atMillis - effectiveStart, speed)
+                            partOffset + mapWinOffset(item.atMillis - effectiveStart)
                         }
                         projectedScrollingAndSuperChats += item.copy(atMillis = atOut)
                     }

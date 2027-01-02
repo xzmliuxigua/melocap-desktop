@@ -177,6 +177,7 @@ private fun <T, R> projectOntoTimeline(
             continue
         }
         val speed = sanitizeSpeed(video.speed)
+        val curve = video.speedCurve
         if (video.source.kind != ClipSourceKind.SESSION) {
             offset += video.durationMillis
             continue
@@ -198,7 +199,13 @@ private fun <T, R> projectOntoTimeline(
             false
         }
 
-        fun emitRange(start: Long, end: Long, baseOffset: Long, spanDur: Long) {
+        fun mapLocalSrc(off: Long, span: Long, subCurve: ClipSpeedCurve?, spanDur: Long): Long = if (subCurve != null) {
+            subCurve.sourceToTimelineMillis(off.coerceIn(0L, span), span).coerceIn(0L, spanDur)
+        } else {
+            scaledOffsetMillis(off.coerceIn(0L, span), speed).coerceIn(0L, spanDur)
+        }
+
+        fun emitRange(start: Long, end: Long, baseOffset: Long, spanDur: Long, subCurve: ClipSpeedCurve?) {
             val span = (end - start).coerceAtLeast(0L)
             if (sourceSorted) {
                 var i = lowerBoundAt(sourceItems, start, atMillisOf)
@@ -207,9 +214,9 @@ private fun <T, R> projectOntoTimeline(
                     val at = atMillisOf(item)
                     if (at >= end) break
                     val outAt = if (video.reversed) {
-                        baseOffset + scaledOffsetMillis((end - at).coerceIn(0L, span), speed).coerceIn(0L, spanDur)
+                        baseOffset + mapLocalSrc((end - at).coerceIn(0L, span), span, subCurve, spanDur)
                     } else {
-                        baseOffset + scaledOffsetMillis(at - start, speed)
+                        baseOffset + mapLocalSrc(at - start, span, subCurve, spanDur)
                     }
                     out += place(item, outAt)
                     i++
@@ -219,9 +226,9 @@ private fun <T, R> projectOntoTimeline(
                     val at = atMillisOf(item)
                     if (at < start || at >= end) continue
                     val outAt = if (video.reversed) {
-                        baseOffset + scaledOffsetMillis((end - at).coerceIn(0L, span), speed).coerceIn(0L, spanDur)
+                        baseOffset + mapLocalSrc((end - at).coerceIn(0L, span), span, subCurve, spanDur)
                     } else {
-                        baseOffset + scaledOffsetMillis(at - start, speed)
+                        baseOffset + mapLocalSrc(at - start, span, subCurve, spanDur)
                     }
                     out += place(item, outAt)
                 }
@@ -229,6 +236,7 @@ private fun <T, R> projectOntoTimeline(
         }
 
         if (usableParts.isNotEmpty()) {
+            val totalSrcD = video.sourceDurationMillis.coerceAtLeast(1L).toDouble()
             val orderedParts = if (video.reversed) usableParts.asReversed() else usableParts
             var partOutOffset = offset
             for (part in orderedParts) {
@@ -236,8 +244,14 @@ private fun <T, R> projectOntoTimeline(
                 val end = minOf(video.range.endMillis, part.endMillis)
                 if (end <= start) continue
                 val span = end - start
-                val partDur = scaledDurationMillis(span, speed)
-                emitRange(start, end, partOutOffset, partDur)
+                val subCurve = curve?.let { c ->
+                    val u0 = ((start - video.inMillis).toDouble() / totalSrcD).toFloat().coerceIn(0f, 1f)
+                    val u1 = ((end - video.inMillis).toDouble() / totalSrcD).toFloat().coerceIn(0f, 1f)
+                    if (video.reversed) c.sliceForSubRange((1f - u1).coerceIn(0f, 1f), (1f - u0).coerceIn(0f, 1f))
+                    else c.sliceForSubRange(u0, u1)
+                }
+                val partDur = subCurve?.outputDurationMillis(span) ?: scaledDurationMillis(span, speed)
+                emitRange(start, end, partOutOffset, partDur, subCurve)
                 partOutOffset += partDur
             }
             offset = partOutOffset
@@ -246,7 +260,7 @@ private fun <T, R> projectOntoTimeline(
             val end = video.range.endMillis
             val segDur = video.durationMillis
             if (end > start) {
-                emitRange(start, end, offset, segDur)
+                emitRange(start, end, offset, segDur, curve)
             }
             offset += segDur
         }

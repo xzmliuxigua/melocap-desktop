@@ -248,6 +248,7 @@ var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
 var onOpenMultiViewRequested: (() -> Unit)? = null
 var onOpenPlaybackRequested: ((PlaybackRequest) -> Unit)? = null
 var onOpenEditorProjectRequested: ((String) -> Unit)? = null
+var onFocusEditorPopoutWindowRequested: (() -> Unit)? = null
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -427,8 +428,9 @@ fun MainWindow(
         }
     }
 
-    // 剪辑工作台是页内层级：从列表进去、返回时回到列表，不接管侧边栏选中态
-    var editingProjectId by remember { mutableStateOf<String?>(null) }
+    // 剪辑工作台托管于 ClipEditorWindowController：支持页内编辑与独立弹出窗口无缝切换
+    val editorWindowState by com.liverec.desktop.ui.editing.ClipEditorWindowController.state.collectAsState()
+    val editingProjectId = editorWindowState.projectId.takeIf { editorWindowState.activeInMain }
     var demoEditorSession by remember { mutableStateOf<GuideDemoEditorSession?>(null) }
     LaunchedEffect(Unit) {
         onNavRequested = {
@@ -458,17 +460,21 @@ fun MainWindow(
             usageOpen = false
             playback = null
             demoEditorSession = null
-            editingProjectId = projectId
-            selectedNav = NavItem.EDITING
+            val openedInPopout = com.liverec.desktop.ui.editing.ClipEditorWindowController.openProject(projectId)
+            if (openedInPopout) {
+                onFocusEditorPopoutWindowRequested?.invoke()
+            } else {
+                selectedNav = NavItem.EDITING
+            }
         }
     }
 
-    // 离开剪辑专区再回来时回到列表页。
-    // 不重置的话，用户点去媒体库找一下素材再点回来，看到的是上次那个草稿的
-    // 工作台 —— 而他刚才明明是从列表点进来的，会以为"列表不见了"。
+    // 离开剪辑专区再回来时回到列表页（仅关闭主窗内嵌态，不影响已弹出的独立剪辑窗口）。
     LaunchedEffect(selectedNav) {
         if (selectedNav != NavItem.EDITING) {
-            editingProjectId = null
+            if (com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.activeInMain) {
+                com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+            }
             demoEditorSession = null
         }
     }
@@ -565,7 +571,9 @@ fun MainWindow(
                 }
                 when (dest.demoMode) {
                     GuideDemoMode.PLAYER -> {
-                        editingProjectId = null
+                        if (com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.activeInMain) {
+                            com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                        }
                         demoEditorSession = null
                         selectedNav = dest.nav
                         if (playback?.demoSession == null) {
@@ -574,7 +582,9 @@ fun MainWindow(
                     }
                     GuideDemoMode.CLIP_EDITOR -> {
                         playback = null
-                        editingProjectId = null
+                        if (com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.activeInMain) {
+                            com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                        }
                         if (demoEditorSession == null) {
                             demoEditorSession = GuideDemoFixtures.createDemoEditorSession(latestLanguage)
                         }
@@ -582,7 +592,9 @@ fun MainWindow(
                     }
                     GuideDemoMode.NONE -> {
                         playback = null
-                        editingProjectId = null
+                        if (com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.activeInMain) {
+                            com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                        }
                         demoEditorSession = null
                         if (dest.nav == NavItem.SETTINGS && dest.settingsTab != null) {
                             settingsInitialTab = dest.settingsTab
@@ -604,7 +616,9 @@ fun MainWindow(
             onOpenHubAfterFinish = {
                 playback = null
                 usageOpen = false
-                editingProjectId = null
+                if (com.liverec.desktop.ui.editing.ClipEditorWindowController.state.value.activeInMain) {
+                    com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                }
                 demoEditorSession = null
                 navChangedByKeyboard = false
                 settingsInitialTab = SettingsTab.GENERAL
@@ -852,6 +866,8 @@ fun MainWindow(
                     targetState = shellStage,
                     transitionSpec = {
                         when {
+                            editorWindowState.isTransferring || editorWindowState.poppedOut ->
+                                EnterTransition.None togetherWith ExitTransition.None
                             initialState == MainShellStage.EDITOR || targetState == MainShellStage.EDITOR ->
                                 AppMotion.drillTransitionSpec(isForward = targetState == MainShellStage.EDITOR)
                             else ->
@@ -864,22 +880,35 @@ fun MainWindow(
                 when (stage) {
                     MainShellStage.EDITOR -> {
                         activeEditingProjectId?.let { projId ->
-                            ClipEditorScreen(
-                                projectId = projId,
-                                demoSession = activeDemoEditorSession,
-                                guideForceSpeechCut = guideController.currentStep?.destination?.editorOpenSpeechCut == true,
-                                onBack = {
-                                    editingProjectId = null
-                                    demoEditorSession = null
-                                },
-                                onNavigateToExports = {
-                                    navChangedByKeyboard = false
-                                    editingProjectId = null
-                                    demoEditorSession = null
-                                    selectedNav = NavItem.EXPORT
-                                },
-                                onRegisterDropHandler = { handler -> editorDropHandler = handler },
-                            )
+                            val mainEditorWindowActions = remember(projId, activeDemoEditorSession) {
+                                com.liverec.desktop.ui.editing.ClipEditorWindowActions(
+                                    isPopoutWindow = false,
+                                    canPopout = activeDemoEditorSession == null,
+                                    onTogglePopout = {
+                                        com.liverec.desktop.ui.editing.ClipEditorWindowController.popOut(projId)
+                                    },
+                                )
+                            }
+                            CompositionLocalProvider(
+                                com.liverec.desktop.ui.editing.LocalClipEditorWindowActions provides mainEditorWindowActions,
+                            ) {
+                                ClipEditorScreen(
+                                    projectId = projId,
+                                    demoSession = activeDemoEditorSession,
+                                    guideForceSpeechCut = guideController.currentStep?.destination?.editorOpenSpeechCut == true,
+                                    onBack = {
+                                        com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                                        demoEditorSession = null
+                                    },
+                                    onNavigateToExports = {
+                                        navChangedByKeyboard = false
+                                        com.liverec.desktop.ui.editing.ClipEditorWindowController.closeProject()
+                                        demoEditorSession = null
+                                        selectedNav = NavItem.EXPORT
+                                    },
+                                    onRegisterDropHandler = { handler -> editorDropHandler = handler },
+                                )
+                            }
                         }
                     }
                     MainShellStage.ONBOARDING -> {
@@ -1237,7 +1266,12 @@ fun MainWindow(
                                                                 },
                                                             )
                                                             NavItem.EDITING -> EditingScreen(
-                                                                onOpenEditor = { editingProjectId = it },
+                                                                onOpenEditor = { projectId ->
+                                                                    val openedInPopout = com.liverec.desktop.ui.editing.ClipEditorWindowController.openProject(projectId)
+                                                                    if (openedInPopout) {
+                                                                        onFocusEditorPopoutWindowRequested?.invoke()
+                                                                    }
+                                                                },
                                                                 onNavigateToExports = {
                                                                     navChangedByKeyboard = false
                                                                     selectedNav = NavItem.EXPORT
@@ -1249,15 +1283,27 @@ fun MainWindow(
                                                                 onStartEditorDemoGuide = {
                                                                     guideController.start(GuideTourId.CLIP_EDITOR_WORKBENCH, GuideStartSource.EMPTY_STATE)
                                                                 },
+                                                                poppedOutProjectId = editorWindowState.projectId.takeIf { editorWindowState.poppedOut },
+                                                                onFocusPoppedOutEditor = { onFocusEditorPopoutWindowRequested?.invoke() },
+                                                                onDockPoppedOutEditor = {
+                                                                    com.liverec.desktop.ui.editing.ClipEditorWindowController.dockToMain {
+                                                                        navChangedByKeyboard = false
+                                                                        selectedNav = NavItem.EDITING
+                                                                    }
+                                                                },
                                                             )
                                                             NavItem.MULTIVIEW -> MultiViewScreen(
                                                                 isPopoutWindow = false,
                                                                 hostVisible = isActiveSlot && windowVisible && playback == null && !usageOpen,
                                                                 onRequestPlay = { playback = it },
                                                                 onOpenEditor = { projectId ->
-                                                                    editingProjectId = projectId
-                                                                    navChangedByKeyboard = false
-                                                                    selectedNav = NavItem.EDITING
+                                                                    val openedInPopout = com.liverec.desktop.ui.editing.ClipEditorWindowController.openProject(projectId)
+                                                                    if (openedInPopout) {
+                                                                        onFocusEditorPopoutWindowRequested?.invoke()
+                                                                    } else {
+                                                                        navChangedByKeyboard = false
+                                                                        selectedNav = NavItem.EDITING
+                                                                    }
                                                                 },
                                                             )
                                                             else -> Unit

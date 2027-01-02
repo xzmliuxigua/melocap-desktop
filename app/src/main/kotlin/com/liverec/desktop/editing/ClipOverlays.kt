@@ -34,11 +34,16 @@ data class ClipTextOverlay(
     val disabled: Boolean = false,
     val anchorSegmentId: String? = null,
     val anchorOffsetMillis: Long = 0L,
+    val presetId: String = FancyTextPreset.CLASSIC.id,
+    val scale: Float = 1f,
+    val rotationDeg: Float = 0f,
+    val opacity: Float = 1f,
+    val keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
 ) {
     val endAtMillis: Long get() = startAtMillis + durationMillis
 }
 
-/** 独立画中画 / 图片 / 贴纸 / 水印叠加层（支持归一化坐标与缩放）。 */
+/** 独立画中画 / 图片 / 贴纸 / 水印叠加层（支持归一化坐标、缩放、旋转与关键帧）。 */
 data class ClipPipOverlay(
     val id: String = UUID.randomUUID().toString(),
     val source: ClipSource,
@@ -51,6 +56,8 @@ data class ClipPipOverlay(
     val disabled: Boolean = false,
     val anchorSegmentId: String? = null,
     val anchorOffsetMillis: Long = 0L,
+    val rotationDeg: Float = 0f,
+    val keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
 ) {
     val endAtMillis: Long get() = startAtMillis + durationMillis
 }
@@ -79,11 +86,12 @@ fun sanitizeClipTextOverlay(overlay: ClipTextOverlay): ClipTextOverlay? {
     val text = overlay.text.trimEnd('\r')
     if (text.isBlank()) return null
     val id = overlay.id.ifBlank { UUID.randomUUID().toString() }
+    val safeDur = overlay.durationMillis.coerceIn(MIN_OVERLAY_MILLIS, MAX_OVERLAY_MILLIS)
     return ClipTextOverlay(
         id = id,
         text = text.take(200),
         startAtMillis = overlay.startAtMillis.coerceAtLeast(0L),
-        durationMillis = overlay.durationMillis.coerceIn(MIN_OVERLAY_MILLIS, MAX_OVERLAY_MILLIS),
+        durationMillis = safeDur,
         posX = if (overlay.posX.isFinite()) overlay.posX.coerceIn(0.05f, 0.95f) else 0.5f,
         posY = if (overlay.posY.isFinite()) overlay.posY.coerceIn(0.05f, 0.95f) else 0.16f,
         fontSize = overlay.fontSize.coerceIn(16, 120),
@@ -92,6 +100,11 @@ fun sanitizeClipTextOverlay(overlay: ClipTextOverlay): ClipTextOverlay? {
         disabled = overlay.disabled,
         anchorSegmentId = overlay.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
         anchorOffsetMillis = if (overlay.anchorSegmentId.isNullOrBlank()) 0L else overlay.anchorOffsetMillis.coerceAtLeast(0L),
+        presetId = FancyTextPreset.fromId(overlay.presetId).id,
+        scale = if (overlay.scale.isFinite()) overlay.scale.coerceIn(0.2f, 4f) else 1f,
+        rotationDeg = if (overlay.rotationDeg.isFinite()) overlay.rotationDeg.coerceIn(-360f, 360f) else 0f,
+        opacity = if (overlay.opacity.isFinite()) overlay.opacity.coerceIn(0f, 1f) else 1f,
+        keyframes = overlay.keyframes.sanitized(safeDur),
     )
 }
 
@@ -99,11 +112,12 @@ fun sanitizeClipPipOverlay(overlay: ClipPipOverlay): ClipPipOverlay? {
     val ref = overlay.source.ref.trim()
     if (ref.isEmpty()) return null
     val id = overlay.id.ifBlank { UUID.randomUUID().toString() }
+    val safeDur = overlay.durationMillis.coerceIn(MIN_OVERLAY_MILLIS, MAX_OVERLAY_MILLIS)
     return ClipPipOverlay(
         id = id,
         source = ClipSource(overlay.source.kind, ref),
         startAtMillis = overlay.startAtMillis.coerceAtLeast(0L),
-        durationMillis = overlay.durationMillis.coerceIn(MIN_OVERLAY_MILLIS, MAX_OVERLAY_MILLIS),
+        durationMillis = safeDur,
         posX = if (overlay.posX.isFinite()) overlay.posX.coerceIn(0.05f, 0.95f) else 0.82f,
         posY = if (overlay.posY.isFinite()) overlay.posY.coerceIn(0.05f, 0.95f) else 0.2f,
         scale = if (overlay.scale.isFinite()) overlay.scale.coerceIn(0.05f, 1.5f) else 0.28f,
@@ -111,6 +125,8 @@ fun sanitizeClipPipOverlay(overlay: ClipPipOverlay): ClipPipOverlay? {
         disabled = overlay.disabled,
         anchorSegmentId = overlay.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
         anchorOffsetMillis = if (overlay.anchorSegmentId.isNullOrBlank()) 0L else overlay.anchorOffsetMillis.coerceAtLeast(0L),
+        rotationDeg = if (overlay.rotationDeg.isFinite()) overlay.rotationDeg.coerceIn(-360f, 360f) else 0f,
+        keyframes = overlay.keyframes.sanitized(safeDur),
     )
 }
 

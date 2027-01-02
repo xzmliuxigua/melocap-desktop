@@ -432,6 +432,7 @@ class AudioOutput(
             sampleRate: Int,
             channels: Int,
             flvSeekPlan: FlvSeekPlan? = null,
+            extraAudioFilters: List<String> = emptyList(),
         ): List<String> = buildFfmpegArgs(
             ffmpegPath,
             MediaInput.LocalFile(file),
@@ -440,6 +441,7 @@ class AudioOutput(
             sampleRate,
             channels,
             flvSeekPlan = flvSeekPlan,
+            extraAudioFilters = extraAudioFilters,
         )
 
         internal fun buildFfmpegArgs(
@@ -451,6 +453,7 @@ class AudioOutput(
             channels: Int,
             paceInput: Boolean = false,
             flvSeekPlan: FlvSeekPlan? = null,
+            extraAudioFilters: List<String> = emptyList(),
         ): List<String> = buildList {
             if (flvSeekPlan != null) {
                 addAll(listOf(ffmpegPath, "-v", "error", "-nostdin", "-hide_banner"))
@@ -472,8 +475,14 @@ class AudioOutput(
                     "-acodec", "pcm_s16le", "-ar", sampleRate.toString(), "-ac", channels.toString(),
                 ))
             }
+            val filterParts = ArrayList<String>(extraAudioFilters.size + 1)
             val chain = buildAtempoChain(speed)
-            if (chain.isNotEmpty()) addAll(listOf("-af", chain))
+            if (chain.isNotEmpty()) filterParts += chain
+            extraAudioFilters.forEach { step ->
+                val trimmed = step.trim()
+                if (trimmed.isNotEmpty()) filterParts += trimmed
+            }
+            if (filterParts.isNotEmpty()) addAll(listOf("-af", filterParts.joinToString(",")))
             add("-")
         }
     }
