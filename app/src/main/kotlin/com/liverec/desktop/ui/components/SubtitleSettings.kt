@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -545,7 +546,14 @@ fun SubtitleSettingsContent(
         return
     }
 
-    when (route) {
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+            AppMotion.drillTransitionSpec(isForward = targetState.ordinal >= initialState.ordinal)
+        },
+        label = "subtitle_settings_route_transition",
+    ) { activeRoute ->
+    when (activeRoute) {
         SubtitleSettingsRoute.OVERVIEW -> SubtitleOverviewContent(
             config = config,
             state = state,
@@ -700,6 +708,7 @@ fun SubtitleSettingsContent(
             legacyPrompt = config.subtitleModel.glossaryPrompt,
             onBack = { navigateTo(SubtitleSettingsRoute.CORE_ENGINE) },
         )
+    }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -59,8 +60,11 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -1480,19 +1484,32 @@ private fun BroadcastToolbar(
                         }
                     }
 
-                    // 图形化微缩布局切换组
+                    // 图形化微缩布局切换组（Dock 波浪放大）
+                    DockScope(preset = DockPreset.CompactToolbar) { layoutDock ->
                     Row(
                         modifier = Modifier
                             .guideAnchor(GuideAnchorId.MULTIVIEW_LAYOUT_PICKER)
                             .clip(RoundedCornerShape(7.dp))
                             .background(AppleColors.SurfaceElevated)
                             .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
-                            .padding(2.dp),
+                            .padding(2.dp)
+                            .dockPointerTrack(layoutDock),
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MultiViewLayout.entries.forEach { preset ->
                             val selected = preset == mvState.layout && mvState.focusedSlotIndex == null
+                            val presetInteraction = remember(preset) { MutableInteractionSource() }
+                            val presetHovered by presetInteraction.collectIsHoveredAsState()
+                            val presetBg by animateColorAsState(
+                                targetValue = when {
+                                    selected -> AppleColors.Accent
+                                    presetHovered -> AppleColors.SurfaceHover
+                                    else -> Color.Transparent
+                                },
+                                animationSpec = AppMotion.quickTween(),
+                                label = "mv_layout_bg_${preset.name}",
+                            )
                             val tip = when (preset) {
                                 MultiViewLayout.SINGLE -> "1"
                                 MultiViewLayout.DUAL -> "1×2"
@@ -1505,9 +1522,21 @@ private fun BroadcastToolbar(
                                 Box(
                                     modifier = Modifier
                                         .size(width = 26.dp, height = 22.dp)
+                                        .desktopFluidScale(
+                                            presetInteraction,
+                                            hoverScale = 1.14f,
+                                            pressScale = 0.92f,
+                                            liftDp = 0.dp,
+                                            dockScaleCap = 1.16f,
+                                        )
                                         .clip(RoundedCornerShape(5.dp))
-                                        .background(if (selected) AppleColors.Accent else Color.Transparent)
-                                        .clickable {
+                                        .background(presetBg)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(
+                                            interactionSource = presetInteraction,
+                                            indication = null,
+                                            role = Role.Tab,
+                                        ) {
                                             if (mvState.focusedSlotIndex != null) onExitFocus()
                                             onSelectLayout(preset)
                                         },
@@ -1515,12 +1544,13 @@ private fun BroadcastToolbar(
                                 ) {
                                     LayoutMiniGlyph(
                                         layout = preset,
-                                        color = if (selected) Color.White else AppleColors.LabelSecondary,
+                                        color = if (selected) Color.White else if (presetHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                                         modifier = Modifier.size(16.dp, 12.dp),
                                     )
                                 }
                             }
                         }
+                    }
                     }
 
                     // 场景预设下拉
@@ -1795,9 +1825,12 @@ private fun BroadcastToolbar(
                     }
                 }
 
-                // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切）
+                // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切，接入 Dock 波浪放大）
+                DockScope(preset = DockPreset.CompactToolbar) { rightControlsDock ->
                 Row(
-                    modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS),
+                    modifier = Modifier
+                        .guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS)
+                        .dockPointerTrack(rightControlsDock),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1859,6 +1892,7 @@ private fun BroadcastToolbar(
                         )
                     }
                 }
+                }
             }
         }
         HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
@@ -1872,17 +1906,35 @@ private fun ToolbarCompactChip(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> AppleColors.AccentSoft
+            hovered -> AppleColors.CardHover
+            else -> AppleColors.SurfaceElevated
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "mv_chip_bg",
+    )
     Row(
         modifier = Modifier
             .height(26.dp)
+            .desktopFluidScale(
+                interaction,
+                hoverScale = 1.05f,
+                pressScale = 0.95f,
+                dockScaleCap = 1.07f,
+            )
             .clip(RoundedCornerShape(6.dp))
-            .background(if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated)
+            .background(bg)
             .border(
                 0.7.dp,
-                if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                if (active) AppleColors.Accent.copy(alpha = 0.55f) else if (hovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
                 RoundedCornerShape(6.dp),
             )
-            .clickable(onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1891,7 +1943,7 @@ private fun ToolbarCompactChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
+                tint = if (active) AppleColors.Accent else if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                 modifier = Modifier.size(13.dp),
             )
         }
@@ -1913,18 +1965,36 @@ private fun ToolbarCompactIconButton(
     active: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = when {
+            active -> AppleColors.AccentSoft
+            hovered -> AppleColors.CardHover
+            else -> AppleColors.SurfaceElevated
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "mv_compact_icon_bg",
+    )
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
                 .size(width = 28.dp, height = 26.dp)
+                .desktopFluidScale(
+                    interaction,
+                    hoverScale = 1.13f,
+                    pressScale = 0.92f,
+                    dockScaleCap = 1.16f,
+                )
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated)
+                .background(bg)
                 .border(
                     0.7.dp,
-                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
+                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else if (hovered) AppleColors.HairlineBorderLight else AppleColors.HairlineBorder,
                     RoundedCornerShape(6.dp),
                 )
-                .clickable(onClick = onClick),
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -1944,8 +2014,25 @@ private fun ToolbarIconAction(
     tint: Color,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val wash = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
     AppTooltip(tooltip) {
-        IconButton(onClick = onClick, modifier = Modifier.size(28.dp)) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .desktopFluidScale(
+                    interaction,
+                    hoverScale = 1.15f,
+                    pressScale = 0.92f,
+                    dockScaleCap = 1.18f,
+                )
+                .clip(RoundedCornerShape(7.dp))
+                .background(wash)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(imageVector = icon, contentDescription = tooltip, tint = tint, modifier = Modifier.size(16.dp))
         }
     }

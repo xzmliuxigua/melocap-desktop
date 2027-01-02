@@ -450,7 +450,13 @@ fun DesktopDangerPrimaryButton(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.04f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)

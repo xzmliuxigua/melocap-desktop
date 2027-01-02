@@ -685,8 +685,9 @@ fun WindowCaptionButtons(
 ) {
     val actions = LocalWindowChromeActions.current ?: return
     val strings = LocalAppStrings.current
+    DockScope(preset = DockPreset.CompactToolbar) { captionDock ->
     Row(
-        modifier = modifier,
+        modifier = modifier.dockPointerTrack(captionDock),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -776,6 +777,7 @@ fun WindowCaptionButtons(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -813,7 +815,13 @@ private fun CaptionButton(
         Box(
             modifier = Modifier
                 .size(width = 30.dp, height = 26.dp)
-                .desktopPressScale(interaction, targetScale = 0.96f)
+                .desktopFluidScale(
+                    interaction,
+                    hoverScale = 1.12f,
+                    pressScale = 0.92f,
+                    liftDp = 0.dp,
+                    dockScaleCap = 1.15f,
+                )
                 .clip(shape)
                 .background(bg)
                 .pointerHoverIcon(PointerIcon.Hand)

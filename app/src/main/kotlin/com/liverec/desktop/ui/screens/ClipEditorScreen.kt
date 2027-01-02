@@ -1,6 +1,8 @@
 package com.liverec.desktop.ui.screens
 import com.liverec.desktop.danmaku.tierColorsFor
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -256,12 +258,14 @@ import com.liverec.desktop.translate.remapCues
 import com.liverec.desktop.translate.sliceCues
 import com.liverec.desktop.ui.Format
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
+import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.GuideDemoEditorSession
 import com.liverec.desktop.ui.guide.GuideDemoFixtures
@@ -4730,7 +4734,16 @@ fun ClipEditorScreen(
                                                         )
                                                     }
                                                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                                        when (leftPanelMode) {
+                                                        AnimatedContent(
+                                                            targetState = leftPanelMode,
+                                                            transitionSpec = {
+                                                                AppMotion.tabFadeSpec(
+                                                                    direction = targetState.ordinal.compareTo(initialState.ordinal),
+                                                                )
+                                                            },
+                                                            label = "editor_left_panel_mode",
+                                                        ) { activeLeftMode ->
+                                                        when (activeLeftMode) {
                                                             EditorLeftPanelMode.MATERIALS -> MaterialLibraryPanel(
                                                                 items = materials,
                                                                 loading = materialsLoading,
@@ -4862,6 +4875,7 @@ fun ClipEditorScreen(
                                                                 embedded = true,
                                                                 sessionState = speechCutSessionState,
                                                             )
+                                                        }
                                                         }
                                                     }
                                                 }
@@ -6605,12 +6619,18 @@ private fun PanelCollapseIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val bg by animateColorAsState(
+        targetValue = if (hovered) EditorColors.Hover else Color.Transparent,
+        animationSpec = AppMotion.quickTween(),
+        label = "panel_collapse_bg",
+    )
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
                 .size(28.dp)
+                .desktopFluidScale(interaction, hoverScale = 1.13f, pressScale = 0.92f)
                 .clip(EditorDimens.RadiusControl)
-                .background(if (hovered) EditorColors.Hover else Color.Transparent)
+                .background(bg)
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(

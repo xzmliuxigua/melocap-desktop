@@ -181,7 +181,13 @@ fun DesktopFilterPill(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.045f,
+                pressScale = 0.955f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .border(0.8.dp, border, AppDimens.RadiusControl)
@@ -274,58 +280,71 @@ fun <T> DesktopSegmentedControl(
                     .border(0.6.dp, AppleColors.HairlineBorder, innerShape),
             )
 
-            Row(modifier = Modifier.fillMaxSize()) {
-                options.forEachIndexed { idx, item ->
-                    val isSelected = idx == selectedIndex
-                    val interaction = remember(item) { MutableInteractionSource() }
-                    val hovered by interaction.collectIsHoveredAsState()
-                    val focused by interaction.collectIsFocusedAsState()
-                    val textColor by animateColorAsState(
-                        targetValue = when {
-                            isSelected -> AppleColors.Accent
-                            hovered -> AppleColors.LabelPrimary.copy(alpha = 0.85f)
-                            else -> AppleColors.LabelSecondary
-                        },
-                        animationSpec = AppMotion.quickTween(),
-                        label = "seg_text_$idx",
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .width(effectiveSlotWidth)
-                            .fillMaxHeight()
-                            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.98f)
-                            .clip(innerShape)
-                            .keyboardFocusRing(focused, innerShape)
-                            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-                            .semantics { this.selected = isSelected }
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                enabled = enabled,
-                                role = Role.Tab,
-                                onClick = { onSelect(item) },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (iconFor != null) {
-                            Icon(
-                                imageVector = iconFor(item),
-                                contentDescription = null,
-                                tint = textColor,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        Text(
-                            text = labelFor(item),
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            DockScope(preset = DockPreset.TabStrip) { segDock ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dockPointerTrack(segDock, enabled = enabled),
+                ) {
+                    options.forEachIndexed { idx, item ->
+                        val isSelected = idx == selectedIndex
+                        val interaction = remember(item) { MutableInteractionSource() }
+                        val hovered by interaction.collectIsHoveredAsState()
+                        val focused by interaction.collectIsFocusedAsState()
+                        val textColor by animateColorAsState(
+                            targetValue = when {
+                                isSelected -> AppleColors.Accent
+                                hovered -> AppleColors.LabelPrimary.copy(alpha = 0.85f)
+                                else -> AppleColors.LabelSecondary
+                            },
+                            animationSpec = AppMotion.quickTween(),
+                            label = "seg_text_$idx",
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .width(effectiveSlotWidth)
+                                .fillMaxHeight()
+                                .desktopFluidScale(
+                                    interaction,
+                                    enabled = enabled,
+                                    hoverScale = 1.035f,
+                                    pressScale = 0.965f,
+                                    liftDp = 0.dp,
+                                    dockScaleCap = 1.045f,
+                                )
+                                .clip(innerShape)
+                                .keyboardFocusRing(focused, innerShape)
+                                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+                                .semantics { this.selected = isSelected }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    enabled = enabled,
+                                    role = Role.Tab,
+                                    onClick = { onSelect(item) },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (iconFor != null) {
+                                Icon(
+                                    imageVector = iconFor(item),
+                                    contentDescription = null,
+                                    tint = textColor,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = labelFor(item),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -400,7 +419,13 @@ fun <T> DesktopDropdown(
                     }
                 }
                 .height(34.dp)
-                .desktopPressScale(interaction, enabled = dropdownEnabled, targetScale = 0.985f)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = dropdownEnabled,
+                    hoverScale = 1.015f,
+                    pressScale = 0.985f,
+                    joinDock = false,
+                )
                 .clip(AppDimens.RadiusControl)
                 .background(bgColor)
                 .keyboardFocusRing(focused, AppDimens.RadiusControl)
@@ -548,7 +573,13 @@ fun DesktopSwitch(
             .width(38.dp)
             .height(22.dp)
             .alpha(if (enabled) 1f else 0.48f)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.94f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.08f,
+                pressScale = 0.92f,
+                joinDock = false,
+            )
             .clip(CircleShape)
             .background(trackColor)
             .keyboardFocusRing(focused, CircleShape)
@@ -607,7 +638,13 @@ fun DesktopPrimaryButton(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.04f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .keyboardFocusRing(focused, AppDimens.RadiusControl, onAccent = true)
@@ -1997,7 +2034,13 @@ private fun DesktopActionButtonFrame(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.04f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(shape)
             .background(bg)
             .keyboardFocusRing(focused, shape)

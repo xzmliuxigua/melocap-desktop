@@ -1,7 +1,6 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.FiniteAnimationSpec
@@ -12,9 +11,12 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -111,43 +113,89 @@ object AppMotion {
         stiffness = Spring.StiffnessLow,
     )
 
+    /** macOS Dock 波浪放大主弹簧：起势顺滑灵动、收尾带一丝克制弹性，永不发飘。 */
+    val DockScaleSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.68f,
+        stiffness = 460f,
+    )
+
+    /** macOS Dock 离焦回落弹簧：无多余回弹、顺滑归位。 */
+    val DockSettleSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.80f,
+        stiffness = 420f,
+    )
+
+    /** 液态跟手悬停柔光底片滑移弹簧：像水银一样顺畅跟手。 */
+    val DockHoverPillSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.82f,
+        stiffness = 520f,
+    )
+
+    /** 全局按钮与胶囊悬停微浮起弹簧：轻盈有呼吸感。 */
+    val FluidHoverSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.72f,
+        stiffness = 500f,
+    )
+
+    /** 全局按钮按压微缩弹簧：指尖落点利落响应。 */
+    val FluidPressSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.86f,
+        stiffness = 680f,
+    )
+
+    /** 主工作区保活页签空间切入弹簧：与非保活页统一流体落位手感。 */
+    val PageSpatialSpring: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 0.88f,
+        stiffness = 400f,
+    )
+
     /**
-     * 主工作区页面切换：离场页即时退场（消除双页满屏重绘与首开抢帧），入场页轻快微移淡入。
+     * 主工作区页面切换：退场轻快淡出微收、入场方向轻滑伴随 0.988 -> 1.0 空间景深浮现，
+     * 消除旧页瞬间消失的硬切感，且全程控制在 240ms 内保持利落。
      */
     fun pageTransitionSpec(direction: Int = 1): ContentTransform {
         val sign = if (direction >= 0) 1 else -1
-        return (fadeIn(tween(120, easing = EaseOutFluid)) +
-            slideInVertically(tween(135, easing = EaseOutFluid)) { 8 * sign }) togetherWith
-            ExitTransition.None
+        return (fadeIn(tween(PageEnterMs, delayMillis = 20, easing = EaseOutFluid)) +
+            slideInVertically(tween(PageEnterMs + 30, easing = EaseDrawer)) { 14 * sign } +
+            scaleIn(initialScale = 0.988f, animationSpec = tween(PageEnterMs + 20, easing = EaseOutFluid))) togetherWith
+            (fadeOut(tween(PageExitMs + 20, easing = EaseOutFluid)) +
+                slideOutVertically(tween(PageExitMs + 25, easing = EaseOutFluid)) { -7 * sign } +
+                scaleOut(targetScale = 0.993f, animationSpec = tween(PageExitMs + 20, easing = EaseOutFluid)))
     }
 
     /**
-     * 页内标签切换：轻快错峰淡入与微距方向滑入，零整页缩放抖动。
+     * 页内标签切换：轻快错峰淡入 + 微距方向滑入 + 0.992 -> 1.0 柔润景深。
      */
     fun tabFadeSpec(direction: Int = 0): ContentTransform {
         if (direction == 0) {
-            return fadeIn(tween(165, delayMillis = 25, easing = EaseOutFluid)) togetherWith
-                fadeOut(tween(TabExitMs, easing = EaseOutFluid))
+            return (fadeIn(tween(175, delayMillis = 20, easing = EaseOutFluid)) +
+                scaleIn(initialScale = 0.992f, animationSpec = tween(185, easing = EaseOutFluid))) togetherWith
+                fadeOut(tween(TabExitMs + 10, easing = EaseOutFluid))
         }
         val sign = if (direction > 0) 1 else -1
-        return (fadeIn(tween(165, delayMillis = 25, easing = EaseOutFluid)) +
-            slideInHorizontally(tween(TabEnterMs, delayMillis = 15, easing = EaseOutFluid)) { 14 * sign }) togetherWith
-            (fadeOut(tween(TabExitMs, easing = EaseOutFluid)) +
-                slideOutHorizontally(tween(TabExitMs + 15, easing = EaseOutFluid)) { -8 * sign })
+        return (fadeIn(tween(175, delayMillis = 20, easing = EaseOutFluid)) +
+            slideInHorizontally(tween(TabEnterMs + 15, delayMillis = 10, easing = EaseDrawer)) { 16 * sign } +
+            scaleIn(initialScale = 0.992f, animationSpec = tween(TabEnterMs, easing = EaseOutFluid))) togetherWith
+            (fadeOut(tween(TabExitMs + 10, easing = EaseOutFluid)) +
+                slideOutHorizontally(tween(TabExitMs + 20, easing = EaseOutFluid)) { -9 * sign })
     }
 
     /**
      * 两级页面空间钻取（录播媒体库主播→场次、设置/关于→空间用量、剪辑台推拉）：
-     * 离场页立即退场，杜绝旧 12 张大卡与新 12 张大卡同帧双层叠加重绘，入场页轻快滑入淡显。
+     * 旧页轻快退场微收，新页沿导航层级方向丝滑推入浮现。
      */
     fun drillTransitionSpec(isForward: Boolean): ContentTransform = if (isForward) {
-        (slideInHorizontally(tween(155, easing = EaseDrawer)) { (it * 0.045f).toInt().coerceIn(14, 28) } +
-            fadeIn(tween(135, easing = EaseOutFluid))) togetherWith
-            ExitTransition.None
+        (slideInHorizontally(tween(210, easing = EaseDrawer)) { (it * 0.045f).toInt().coerceIn(16, 32) } +
+            fadeIn(tween(185, delayMillis = 15, easing = EaseOutFluid)) +
+            scaleIn(initialScale = 0.988f, animationSpec = tween(200, easing = EaseOutFluid))) togetherWith
+            (fadeOut(tween(105, easing = EaseOutFluid)) +
+                scaleOut(targetScale = 0.992f, animationSpec = tween(110, easing = EaseOutFluid)))
     } else {
-        (slideInHorizontally(tween(155, easing = EaseDrawer)) { -(it * 0.045f).toInt().coerceIn(14, 28) } +
-            fadeIn(tween(135, easing = EaseOutFluid))) togetherWith
-            ExitTransition.None
+        (slideInHorizontally(tween(210, easing = EaseDrawer)) { -(it * 0.045f).toInt().coerceIn(16, 32) } +
+            fadeIn(tween(185, delayMillis = 15, easing = EaseOutFluid)) +
+            scaleIn(initialScale = 0.988f, animationSpec = tween(200, easing = EaseOutFluid))) togetherWith
+            (fadeOut(tween(105, easing = EaseOutFluid)) +
+                scaleOut(targetScale = 0.992f, animationSpec = tween(110, easing = EaseOutFluid)))
     }
 }
 

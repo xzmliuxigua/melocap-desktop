@@ -1528,7 +1528,9 @@ private fun MonitorFilterSearchBar(
     drawerProgressProvider: () -> Float = { 0f },
 ) {
     Layout(modifier = Modifier.fillMaxWidth(), content = {
+        DockScope(preset = DockPreset.FilterBar) { filterDock ->
         FlowRow(
+            modifier = Modifier.dockPointerTrack(filterDock),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -1601,6 +1603,7 @@ private fun MonitorFilterSearchBar(
                     },
                 )
             }
+        }
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -1769,7 +1772,12 @@ private fun MonitorToolbarPill(
         modifier = modifier
             .height(32.dp)
             .onFocusChanged { focused = it.isFocused }
-            .desktopPressScale(interaction, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                hoverScale = 1.05f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .border(if (focused) 1.5.dp else 0.8.dp, border, AppDimens.RadiusControl)
@@ -1910,7 +1918,7 @@ private fun LiveCardSplitButton(
                 .semantics {
                     contentDescription = if (pending) ms.splitSegmentPendingLabel else ms.roomActionSplitSegment
                 }
-                .desktopPressScale(interaction, targetScale = 0.94f)
+                .desktopFluidScale(interaction, enabled = !pending, hoverScale = 1.14f, pressScale = 0.92f)
                 .clip(pillShape)
                 .background(bg)
                 .border(0.8.dp, border, pillShape)
@@ -1995,7 +2003,7 @@ private fun LiveCardMarkPill(
         Row(
             modifier = modifier
                 .height(24.dp)
-                .desktopPressScale(interaction, targetScale = 0.94f)
+                .desktopFluidScale(interaction, hoverScale = 1.08f, pressScale = 0.93f)
                 .clip(pillShape)
                 .background(bg)
                 .border(0.8.dp, border, pillShape)

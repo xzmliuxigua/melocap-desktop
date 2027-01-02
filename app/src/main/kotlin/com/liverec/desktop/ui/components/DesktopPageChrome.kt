@@ -120,7 +120,15 @@ fun DesktopTopBar(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        actions()
+                        DockScope(preset = DockPreset.CompactToolbar) { actionDock ->
+                            Row(
+                                modifier = Modifier.dockPointerTrack(actionDock),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                actions()
+                            }
+                        }
                         if (chromeActions != null) {
                             Box(
                                 modifier = Modifier
