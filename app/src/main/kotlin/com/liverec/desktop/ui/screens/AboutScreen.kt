@@ -50,6 +50,7 @@ import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.WatermelonLogo
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
@@ -203,17 +204,22 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .appleCardSurface(AppDimens.RadiusCard),
+                .appleCardSurface(AppDimens.RadiusCard, revealOnHover = false),
         ) {
-                // 作者署名行：整行可点击直达 B站主页
+                // 作者署名行：整行可点击直达 B站主页（鼠标局部追光，不再整行铺灰）
                 val authorInteraction = remember { MutableInteractionSource() }
-                val authorHovered by authorInteraction.collectIsHoveredAsState()
-                val authorBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = authorHovered)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopFluidScale(authorInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
-                        .background(authorBg)
+                        .desktopFluidScale(authorInteraction, hoverScale = 1.0f, pressScale = 0.992f, joinDock = false)
+                        .cursorRevealGlass(
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            fillPeakAlpha = if (AppleColors.isDark) 0.085f else 0.048f,
+                            borderPeakAlpha = if (AppleColors.isDark) 0.40f else 0.28f,
+                            minRadiusDp = 90.dp,
+                            maxRadiusDp = 150.dp,
+                            radiusFactor = 0.34f,
+                        )
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = authorInteraction, indication = null) {
                             DesktopUtils.openUrl(Author.BILIBILI_HOME)
@@ -285,15 +291,20 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-                // 使用方法入口行：整行可点击进入使用指南
+                // 使用方法入口行：整行可点击进入使用指南（鼠标局部追光，不再整行铺灰）
                 val usageInteraction = remember { MutableInteractionSource() }
-                val usageHovered by usageInteraction.collectIsHoveredAsState()
-                val usageBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = usageHovered)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopFluidScale(usageInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
-                        .background(usageBg)
+                        .desktopFluidScale(usageInteraction, hoverScale = 1.0f, pressScale = 0.992f, joinDock = false)
+                        .cursorRevealGlass(
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            fillPeakAlpha = if (AppleColors.isDark) 0.085f else 0.048f,
+                            borderPeakAlpha = if (AppleColors.isDark) 0.40f else 0.28f,
+                            minRadiusDp = 90.dp,
+                            maxRadiusDp = 150.dp,
+                            radiusFactor = 0.34f,
+                        )
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = usageInteraction, indication = null, onClick = onOpenUsage)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -334,15 +345,20 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
 
                 HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.8.dp)
 
-                // GitHub 开源主页与发布页入口
+                // GitHub 开源主页与发布页入口（鼠标局部追光，不再整行铺灰）
                 val githubInteraction = remember { MutableInteractionSource() }
-                val githubHovered by githubInteraction.collectIsHoveredAsState()
-                val githubBg = com.liverec.desktop.ui.components.animateHoverWash(hovered = githubHovered)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopFluidScale(githubInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
-                        .background(githubBg)
+                        .desktopFluidScale(githubInteraction, hoverScale = 1.0f, pressScale = 0.992f, joinDock = false)
+                        .cursorRevealGlass(
+                            shape = androidx.compose.ui.graphics.RectangleShape,
+                            fillPeakAlpha = if (AppleColors.isDark) 0.085f else 0.048f,
+                            borderPeakAlpha = if (AppleColors.isDark) 0.40f else 0.28f,
+                            minRadiusDp = 90.dp,
+                            maxRadiusDp = 150.dp,
+                            radiusFactor = 0.34f,
+                        )
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = githubInteraction, indication = null) {
                             DesktopUtils.openUrl(UpdateChecker.GITHUB_RELEASES_PAGE)

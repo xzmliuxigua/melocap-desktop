@@ -137,8 +137,8 @@ import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.LocalTabActive
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
-import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.luminous3dCard
@@ -794,13 +794,6 @@ internal fun EditingProjectCard(
     var cardFocused by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
 
-    val activeHighlight = (cardHovered || cardFocused || menuExpanded) && !isWindowResizing
-    val hoverBorderAlpha by animateFloatAsState(
-        targetValue = if (activeHighlight) 1f else 0f,
-        animationSpec = AppMotion.quickTween(),
-        label = "project_card_border_alpha",
-    )
-
     val recordingsRoot = recordingsRootOverride ?: remember(projectsRootKey) { RecordingStorage.root() }
     val resolvedRootKey = projectsRootKey ?: remember(recordingsRoot) {
         MediaScreenCache.rootKeyFor(EditingStorage.projectsRoot(recordingsRoot))
@@ -881,15 +874,6 @@ internal fun EditingProjectCard(
                 }
             },
         ) {
-            val hoverOutlineModifier = if (hoverBorderAlpha > 0.01f) {
-                Modifier.border(
-                    width = if (cardFocused) 1.5.dp else 1.15.dp,
-                    color = AppleColors.Accent.copy(alpha = (if (cardFocused) 0.78f else 0.56f) * hoverBorderAlpha),
-                    shape = AppDimens.RadiusCard,
-                )
-            } else {
-                Modifier
-            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -901,7 +885,6 @@ internal fun EditingProjectCard(
                         selected = cardFocused || menuExpanded,
                         allowMotion = !isWindowResizing,
                     )
-                    .then(hoverOutlineModifier)
                     .onFocusChanged { cardFocused = it.isFocused }
                     .hoverable(cardInteraction)
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -1297,7 +1280,7 @@ private fun ProjectCardMenu(
     val isDark = AppleColors.isDark
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val washBg = animateHoverWash(hovered = hovered || expanded)
+    val buttonShape = RoundedCornerShape(8.dp)
 
     Box {
         AppTooltip(es.actionMoreTooltip) {
@@ -1305,8 +1288,15 @@ private fun ProjectCardMenu(
                 modifier = Modifier
                     .size(30.dp)
                     .testTag("editing-project-more:$projectId")
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(washBg)
+                    .clip(buttonShape)
+                    .background(if (expanded) AppleColors.AccentSoft.copy(alpha = 0.55f) else Color.Transparent)
+                    .cursorRevealGlass(
+                        shape = buttonShape,
+                        fillPeakAlpha = if (isDark) 0.15f else 0.08f,
+                        borderPeakAlpha = if (isDark) 0.50f else 0.36f,
+                        minRadiusDp = 28.dp,
+                        maxRadiusDp = 42.dp,
+                    )
                     .hoverable(interaction)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(

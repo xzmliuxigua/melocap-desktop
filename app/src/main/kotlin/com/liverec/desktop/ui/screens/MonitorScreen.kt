@@ -1462,14 +1462,19 @@ private fun MonitorToolsMenuItem(
     onClick: () -> Unit,
 ) {
     val interaction = remember(label) { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val hoverBg = animateHoverWash(hovered = hovered, lightAlpha = 0.05f, darkAlpha = 0.07f)
+    val itemShape = RoundedCornerShape(8.dp)
     DropdownMenuItem(
         modifier = Modifier
             .height(34.dp)
             .padding(horizontal = 4.dp, vertical = 1.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(hoverBg)
+            .clip(itemShape)
+            .cursorRevealGlass(
+                shape = itemShape,
+                fillPeakAlpha = if (AppleColors.isDark) 0.11f else 0.06f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.44f else 0.32f,
+                minRadiusDp = 48.dp,
+                maxRadiusDp = 96.dp,
+            )
             .pointerHoverIcon(PointerIcon.Hand),
         interactionSource = interaction,
         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1744,11 +1749,7 @@ private fun MonitorToolbarPill(
     var focused by remember { mutableStateOf(false) }
 
     val bg by animateColorAsState(
-        targetValue = when {
-            selected -> accentBg
-            hovered -> AppleColors.CardHover
-            else -> Color.Transparent
-        },
+        targetValue = if (selected) accentBg else Color.Transparent,
         animationSpec = AppMotion.quickTween(),
         label = "monitor_pill_bg",
     )
@@ -1756,7 +1757,6 @@ private fun MonitorToolbarPill(
         targetValue = when {
             focused -> AppleColors.Accent.copy(alpha = 0.65f)
             selected -> accentColor.copy(alpha = 0.42f)
-            hovered -> AppleColors.HairlineBorderLight
             else -> Color.Transparent
         },
         animationSpec = AppMotion.quickTween(),
@@ -1785,6 +1785,15 @@ private fun MonitorToolbarPill(
             )
             .clip(AppDimens.RadiusControl)
             .background(bg)
+            .cursorRevealGlass(
+                shape = AppDimens.RadiusControl,
+                tintColor = if (selected) accentColor else null,
+                fillPeakAlpha = if (AppleColors.isDark) 0.12f else 0.068f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.40f,
+                minRadiusDp = 42.dp,
+                maxRadiusDp = 74.dp,
+                radiusFactor = 0.56f,
+            )
             .border(if (focused) 1.5.dp else 0.8.dp, border, AppDimens.RadiusControl)
             .semantics { if (filter) this.selected = selected }
             .hoverable(interaction)

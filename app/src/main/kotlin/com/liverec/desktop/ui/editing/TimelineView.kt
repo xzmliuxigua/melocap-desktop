@@ -151,6 +151,7 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.DockPreset
 import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.dockPointerTrack
 import com.liverec.desktop.ui.guide.GuideAnchorId
@@ -1580,11 +1581,7 @@ private fun ToolIcon(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = when {
-            active && enabled -> EditorColors.AccentSoft
-            hovered && enabled -> EditorColors.Hover
-            else -> Color.Transparent
-        },
+        targetValue = if (active && enabled) EditorColors.AccentSoft else Color.Transparent,
         animationSpec = AppMotion.quickTween(),
         label = "timeline_tool_icon_bg",
     )
@@ -1612,6 +1609,15 @@ private fun ToolIcon(
                 )
                 .clip(EditorDimens.RadiusControl)
                 .background(bg)
+                .cursorRevealGlass(
+                    shape = EditorDimens.RadiusControl,
+                    enabled = enabled,
+                    tintColor = if (active) EditorColors.Accent else null,
+                    fillPeakAlpha = if (EditorColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (EditorColors.isDark) 0.52f else 0.38f,
+                    minRadiusDp = 26.dp,
+                    maxRadiusDp = 36.dp,
+                )
                 .hoverable(interaction)
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
                 .clickable(
@@ -1644,11 +1650,6 @@ private fun SplitAtPlayheadButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg by animateColorAsState(
-        targetValue = if (hovered && enabled) EditorColors.Hover else Color.Transparent,
-        animationSpec = AppMotion.quickTween(),
-        label = "timeline_split_bg",
-    )
     val tint by animateColorAsState(
         targetValue = when {
             !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
@@ -1671,7 +1672,14 @@ private fun SplitAtPlayheadButton(
                     dockScaleCap = 1.16f,
                 )
                 .clip(EditorDimens.RadiusControl)
-                .background(bg)
+                .cursorRevealGlass(
+                    shape = EditorDimens.RadiusControl,
+                    enabled = enabled,
+                    fillPeakAlpha = if (EditorColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (EditorColors.isDark) 0.52f else 0.38f,
+                    minRadiusDp = 26.dp,
+                    maxRadiusDp = 36.dp,
+                )
                 .hoverable(interaction)
                 .semantics { contentDescription = description }
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
@@ -1860,7 +1868,6 @@ internal fun TimelineToolChip(
         targetValue = when {
             checked && enabled -> EditorColors.AccentSoft
             checked -> EditorColors.AccentSoft.copy(alpha = 0.55f)
-            hovered && enabled -> EditorColors.Hover
             else -> Color.Transparent
         },
         animationSpec = AppMotion.quickTween(),
@@ -1908,6 +1915,15 @@ internal fun TimelineToolChip(
                 )
                 .clip(EditorDimens.RadiusControl)
                 .background(background)
+                .cursorRevealGlass(
+                    shape = EditorDimens.RadiusControl,
+                    enabled = enabled,
+                    tintColor = if (checked) EditorColors.Accent else null,
+                    fillPeakAlpha = if (EditorColors.isDark) 0.13f else 0.07f,
+                    borderPeakAlpha = if (EditorColors.isDark) 0.50f else 0.36f,
+                    minRadiusDp = 32.dp,
+                    maxRadiusDp = 54.dp,
+                )
                 .hoverable(interaction)
                 .border(
                     width = if (focused) 1.5.dp else 0.dp,

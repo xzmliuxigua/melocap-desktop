@@ -468,10 +468,10 @@ private fun UnifiedExtraTaskCard(
             .luminous3dCard(
                 shape = AppDimens.RadiusCard,
                 accentColor = taskAccent,
-                maxTiltX = 2.6f,
-                maxTiltY = 3.0f,
-                liftDp = 2.5.dp,
-                scaleBoost = 0.008f,
+                maxTiltX = 3.8f,
+                maxTiltY = 4.6f,
+                liftDp = 3.dp,
+                scaleBoost = 0.011f,
             ),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -548,10 +548,10 @@ private fun ConversionTaskCard(
             .luminous3dCard(
                 shape = AppDimens.RadiusCard,
                 accentColor = taskAccent,
-                maxTiltX = 2.6f,
-                maxTiltY = 3.0f,
-                liftDp = 2.5.dp,
-                scaleBoost = 0.008f,
+                maxTiltX = 3.8f,
+                maxTiltY = 4.6f,
+                liftDp = 3.dp,
+                scaleBoost = 0.011f,
             ),
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {

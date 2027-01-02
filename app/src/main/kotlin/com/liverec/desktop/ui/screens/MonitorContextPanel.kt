@@ -70,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.data.LiveTriggerMode
 import com.liverec.desktop.data.MonitorConfig
 import com.liverec.desktop.data.ReplayBufferStorageMode
@@ -923,16 +924,21 @@ private fun InspectorActionRow(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
-    val bg = com.liverec.desktop.ui.components.animateHoverWash(
-        hovered = hovered,
-        tint = if (tint != null) AppleColors.SystemRed else null,
-    )
     val ink = tint ?: AppleColors.LabelPrimary
+    val rowShape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(bg)
+            .clip(rowShape)
+            .cursorRevealGlass(
+                shape = rowShape,
+                tintColor = if (tint != null) AppleColors.SystemRed else null,
+                fillPeakAlpha = if (AppleColors.isDark) (if (tint != null) 0.14f else 0.10f) else (if (tint != null) 0.09f else 0.055f),
+                borderPeakAlpha = if (AppleColors.isDark) 0.46f else 0.34f,
+                minRadiusDp = 50.dp,
+                maxRadiusDp = 100.dp,
+                radiusFactor = 0.44f,
+            )
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)

@@ -65,7 +65,7 @@ import com.liverec.desktop.ui.components.DesktopSlider
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.DockPreset
 import com.liverec.desktop.ui.components.DockScope
-import com.liverec.desktop.ui.components.animateHoverWash
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.dockPointerTrack
 import com.liverec.desktop.ui.components.resolveSegmentedIndex
@@ -332,7 +332,7 @@ fun PlayerAdjustSidebar(
                         fontWeight = FontWeight.SemiBold,
                     )
                     val closeInteraction = remember { MutableInteractionSource() }
-                    val closeHovered by closeInteraction.collectIsHoveredAsState()
+                    val closeShape = RoundedCornerShape(6.dp)
                     Text(
                         text = tr("收起"),
                         fontFamily = DesktopFontFamily,
@@ -342,8 +342,16 @@ fun PlayerAdjustSidebar(
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
                             .desktopFluidScale(closeInteraction, hoverScale = 1.07f, pressScale = 0.94f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(animateHoverWash(hovered = closeHovered, tint = palette.accent, tintAlpha = 0.12f))
+                            .clip(closeShape)
+                            .cursorRevealGlass(
+                                shape = closeShape,
+                                isDarkOverride = true,
+                                tintColor = palette.accent,
+                                fillPeakAlpha = 0.15f,
+                                borderPeakAlpha = 0.48f,
+                                minRadiusDp = 32.dp,
+                                maxRadiusDp = 52.dp,
+                            )
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable(interactionSource = closeInteraction, indication = null) { onDismiss() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -416,12 +424,14 @@ fun PlayerAdjustSidebar(
                                             dockScaleCap = 1.055f,
                                         )
                                         .clip(tabPillShape)
-                                        .background(
-                                            animateHoverWash(
-                                                hovered = hovered && !selected,
-                                                lightAlpha = 0.05f,
-                                                darkAlpha = 0.07f,
-                                            ),
+                                        .cursorRevealGlass(
+                                            shape = tabPillShape,
+                                            enabled = !selected,
+                                            tintColor = palette.accent,
+                                            fillPeakAlpha = 0.11f,
+                                            borderPeakAlpha = 0.48f,
+                                            minRadiusDp = 42.dp,
+                                            maxRadiusDp = 72.dp,
                                         )
                                         .pointerHoverIcon(PointerIcon.Hand)
                                         .clickable(interactionSource = interaction, indication = null) {

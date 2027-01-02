@@ -792,18 +792,14 @@ private fun CaptionButton(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val shape = RoundedCornerShape(7.dp)
-    val bg = when {
-        danger -> animateHoverWash(
+    val bg = if (danger) {
+        animateHoverWash(
             hovered = hovered,
             tint = AppleColors.SystemRed,
             tintAlpha = 0.88f,
         )
-        onDarkSurface -> animateHoverWash(
-            hovered = hovered,
-            tint = Color.White,
-            tintAlpha = 0.14f,
-        )
-        else -> animateHoverWash(hovered = hovered, lightAlpha = 0.07f, darkAlpha = 0.09f)
+    } else {
+        Color.Transparent
     }
     val tint = when {
         danger && hovered -> Color.White
@@ -824,6 +820,20 @@ private fun CaptionButton(
                 )
                 .clip(shape)
                 .background(bg)
+                .then(
+                    if (!danger) {
+                        Modifier.cursorRevealGlass(
+                            shape = shape,
+                            isDarkOverride = if (onDarkSurface) true else null,
+                            fillPeakAlpha = if (onDarkSurface) 0.18f else if (AppleColors.isDark) 0.14f else 0.085f,
+                            borderPeakAlpha = if (onDarkSurface) 0.56f else if (AppleColors.isDark) 0.52f else 0.40f,
+                            minRadiusDp = 28.dp,
+                            maxRadiusDp = 38.dp,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .semantics { contentDescription = description }
                 .clickable(

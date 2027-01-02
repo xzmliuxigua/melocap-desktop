@@ -272,6 +272,7 @@ import com.liverec.desktop.ui.components.DesktopFeedbackTone
 import com.liverec.desktop.ui.components.FeedbackMessage
 import com.liverec.desktop.ui.components.LocalModalBlurTracker
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.GuideDemoEditorSession
@@ -6740,18 +6741,19 @@ private fun PanelCollapseIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg by animateColorAsState(
-        targetValue = if (hovered) EditorColors.Hover else Color.Transparent,
-        animationSpec = AppMotion.quickTween(),
-        label = "panel_collapse_bg",
-    )
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
                 .size(28.dp)
                 .desktopFluidScale(interaction, hoverScale = 1.13f, pressScale = 0.92f)
                 .clip(EditorDimens.RadiusControl)
-                .background(bg)
+                .cursorRevealGlass(
+                    shape = EditorDimens.RadiusControl,
+                    fillPeakAlpha = if (EditorColors.isDark) 0.14f else 0.08f,
+                    borderPeakAlpha = if (EditorColors.isDark) 0.52f else 0.38f,
+                    minRadiusDp = 28.dp,
+                    maxRadiusDp = 38.dp,
+                )
                 .hoverable(interaction)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(

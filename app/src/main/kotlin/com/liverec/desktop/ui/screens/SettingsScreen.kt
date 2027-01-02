@@ -628,7 +628,11 @@ private fun SettingsScreenBody(
                                 }
                             }
                             val cardBg = AppleColors.CardBackground
-                            val cardBorder = AppleColors.HairlineBorder
+                            val accentColor = AppleColors.Accent
+                            val tabGlassTop = if (isDarkSettings) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.96f)
+                            val tabGlassBottom = if (isDarkSettings) Color.White.copy(alpha = 0.045f) else cardBg.copy(alpha = 0.90f)
+                            val tabRimTop = if (isDarkSettings) Color.White.copy(alpha = 0.28f) else Color.White
+                            val tabRimBottom = if (isDarkSettings) accentColor.copy(alpha = 0.26f) else accentColor.copy(alpha = 0.20f)
                             Spacer(
                                 modifier = Modifier
                                     .matchParentSize()
@@ -636,7 +640,7 @@ private fun SettingsScreenBody(
                                         state = settingsTabDock,
                                         cornerRadius = 8.dp,
                                         suppressedKey = selectedTab,
-                                        suppressedAlphaMultiplier = 0.25f,
+                                        suppressedAlphaMultiplier = 0.35f,
                                     )
                                     .drawBehind {
                                         val w = indicatorW.value
@@ -645,24 +649,30 @@ private fun SettingsScreenBody(
                                         val r = CornerRadius(8.dp.toPx(), 8.dp.toPx())
                                         if (!isDarkSettings) {
                                             drawRoundRect(
-                                                color = Color.Black.copy(alpha = 0.055f),
-                                                topLeft = Offset(x, 1.dp.toPx()),
+                                                color = Color.Black.copy(alpha = 0.06f),
+                                                topLeft = Offset(x, 1.2.dp.toPx()),
                                                 size = Size(w, size.height),
                                                 cornerRadius = r,
                                             )
                                         }
                                         drawRoundRect(
-                                            color = cardBg,
+                                            brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                                colors = listOf(tabGlassTop, tabGlassBottom),
+                                            ),
                                             topLeft = Offset(x, 0f),
                                             size = Size(w, size.height),
                                             cornerRadius = r,
                                         )
                                         drawRoundRect(
-                                            color = cardBorder,
-                                            topLeft = Offset(x, 0f),
-                                            size = Size(w, size.height),
-                                            cornerRadius = r,
-                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6.dp.toPx()),
+                                            brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                                                colors = listOf(tabRimTop, tabRimBottom),
+                                                start = Offset(x, 0f),
+                                                end = Offset(x + w, size.height),
+                                            ),
+                                            topLeft = Offset(x + 0.45.dp.toPx(), 0.45.dp.toPx()),
+                                            size = Size((w - 0.9.dp.toPx()).coerceAtLeast(1f), (size.height - 0.9.dp.toPx()).coerceAtLeast(1f)),
+                                            cornerRadius = CornerRadius((8.dp.toPx() - 0.45.dp.toPx()).coerceAtLeast(0f), (8.dp.toPx() - 0.45.dp.toPx()).coerceAtLeast(0f)),
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.85.dp.toPx()),
                                         )
                                     },
                             )

@@ -12,6 +12,7 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInParent
 import com.liverec.desktop.ui.components.DockPreset
 import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.dockPointerTrack
 import kotlinx.coroutines.coroutineScope
@@ -189,14 +190,6 @@ fun EditorLeftPanelModeSwitch(
                     val selected = entry == mode
                     val interaction = remember(entry) { MutableInteractionSource() }
                     val hovered by interaction.collectIsHoveredAsState()
-                    val bg by animateColorAsState(
-                        targetValue = when {
-                            hovered && !selected -> EditorColors.Hover.copy(alpha = 0.5f)
-                            else -> Color.Transparent
-                        },
-                        animationSpec = AppMotion.quickTween(),
-                        label = "editor_left_mode_bg_${entry.name}",
-                    )
                     val ink by animateColorAsState(
                         targetValue = when {
                             selected -> EditorColors.Accent
@@ -240,7 +233,15 @@ fun EditorLeftPanelModeSwitch(
                                     dockScaleCap = 1.08f,
                                 )
                                 .clip(EditorDimens.RadiusControl)
-                                .background(bg)
+                                .cursorRevealGlass(
+                                    shape = EditorDimens.RadiusControl,
+                                    enabled = !selected,
+                                    tintColor = EditorColors.Accent,
+                                    fillPeakAlpha = if (EditorColors.isDark) 0.12f else 0.065f,
+                                    borderPeakAlpha = if (EditorColors.isDark) 0.46f else 0.32f,
+                                    minRadiusDp = 36.dp,
+                                    maxRadiusDp = 64.dp,
+                                )
                                 .hoverable(interaction)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(
@@ -741,11 +742,7 @@ private fun TabChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = when {
-            selected -> EditorColors.AccentSoft
-            hovered -> EditorColors.Hover
-            else -> Color.Transparent
-        },
+        targetValue = if (selected) EditorColors.AccentSoft else Color.Transparent,
         animationSpec = AppMotion.quickTween(),
         label = "material_tab_bg",
     )
@@ -773,6 +770,15 @@ private fun TabChip(
                     )
                     .clip(EditorDimens.RadiusControl)
                     .background(bg)
+                    .cursorRevealGlass(
+                        shape = EditorDimens.RadiusControl,
+                        enabled = !selected,
+                        tintColor = EditorColors.Accent,
+                        fillPeakAlpha = if (EditorColors.isDark) 0.12f else 0.065f,
+                        borderPeakAlpha = if (EditorColors.isDark) 0.48f else 0.34f,
+                        minRadiusDp = 32.dp,
+                        maxRadiusDp = 56.dp,
+                    )
                     .hoverable(interaction)
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(
@@ -822,11 +828,7 @@ private fun MaterialCard(
     val cardInteraction = remember { MutableInteractionSource() }
     val hovered by cardInteraction.collectIsHoveredAsState()
     val cardHoverBg by animateColorAsState(
-        targetValue = when {
-            highlighted -> EditorColors.AccentSoft.copy(alpha = 0.45f)
-            hovered && !busy -> EditorColors.Hover.copy(alpha = 0.48f)
-            else -> Color.Transparent
-        },
+        targetValue = if (highlighted) EditorColors.AccentSoft.copy(alpha = 0.45f) else Color.Transparent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "mat_card_bg",
     )
@@ -883,8 +885,20 @@ private fun MaterialCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .onGloballyPositioned { originInRoot = it.positionInRoot() }
+                    .desktopFluidScale(cardInteraction, enabled = !busy, hoverScale = 1.018f, pressScale = 0.985f, joinDock = false)
                     .clip(cardShape)
                     .background(cardHoverBg)
+                    .cursorRevealGlass(
+                        shape = cardShape,
+                        enabled = !busy,
+                        tintColor = EditorColors.Accent,
+                        fillPeakAlpha = if (EditorColors.isDark) 0.11f else 0.065f,
+                        borderPeakAlpha = if (EditorColors.isDark) 0.56f else 0.40f,
+                        minRadiusDp = 52.dp,
+                        maxRadiusDp = 104.dp,
+                        radiusFactor = 0.52f,
+                        drawTopEdgeCatch = true,
+                    )
                     .hoverable(cardInteraction)
                     .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
                     .pointerInput(item.id, busy) {

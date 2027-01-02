@@ -56,8 +56,9 @@ import com.liverec.desktop.ui.components.AppVerticalScrollbar
 import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
-import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.cursorRevealGlass
+import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
@@ -409,11 +410,18 @@ private fun GuideHubContent(
         if (showUsageFooter) {
             val usageInteraction = remember { MutableInteractionSource() }
             val usageHovered by usageInteraction.collectIsHoveredAsState()
+            val footerShape = RoundedCornerShape(8.dp)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(animateHoverWash(hovered = usageHovered))
+                    .clip(footerShape)
+                    .cursorRevealGlass(
+                        shape = footerShape,
+                        fillPeakAlpha = if (AppleColors.isDark) 0.10f else 0.056f,
+                        borderPeakAlpha = if (AppleColors.isDark) 0.42f else 0.30f,
+                        minRadiusDp = 56.dp,
+                        maxRadiusDp = 110.dp,
+                    )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = usageInteraction, indication = null, role = Role.Button, onClick = onOpenUsage)
                     .padding(horizontal = 8.dp, vertical = 7.dp),
@@ -456,12 +464,21 @@ private fun GuideTourTile(
     val tileShape = RoundedCornerShape(10.dp)
     Row(
         modifier = modifier
-            .desktopPressScale(interaction, targetScale = 0.985f)
+            .desktopFluidScale(interaction, hoverScale = 1.018f, pressScale = 0.985f, joinDock = false)
             .clip(tileShape)
-            .background(if (hovered) AppleColors.CardHover else AppleColors.SubPanelBackground)
+            .background(AppleColors.SubPanelBackground.copy(alpha = if (AppleColors.isDark) 0.88f else 0.94f))
+            .cursorRevealGlass(
+                shape = tileShape,
+                fillPeakAlpha = if (AppleColors.isDark) 0.11f else 0.06f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.44f,
+                minRadiusDp = 70.dp,
+                maxRadiusDp = 132.dp,
+                radiusFactor = 0.48f,
+                drawTopEdgeCatch = true,
+            )
             .border(
-                0.7.dp,
-                if (hovered) AppleColors.Accent.copy(alpha = 0.45f) else AppleColors.HairlineBorder,
+                0.75.dp,
+                AppleColors.HairlineBorder,
                 tileShape,
             )
             .hoverable(interaction)
