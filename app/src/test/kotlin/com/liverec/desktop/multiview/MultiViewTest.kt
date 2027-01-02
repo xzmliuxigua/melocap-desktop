@@ -1259,4 +1259,362 @@ class MultiViewTest {
         assertNotNull(p2High)
         assertTrue("Explicit quality preset change must recreate player", p2High !== p2)
     }
+
+    @Test
+    fun `per-tile independent quality overrides only recreate target slot and roundtrip via ConfigCodec`() {
+        val s1 = Streamer(id = "q1", platform = PlatformId.BILIBILI, roomInput = "201", roomId = "201")
+        val s2 = Streamer(id = "q2", platform = PlatformId.BILIBILI, roomInput = "202", roomId = "202")
+        val t0 = System.currentTimeMillis()
+        val statuses = mapOf(
+            "q1" to RoomStatus("q1", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+            "q2" to RoomStatus("q2", phase = MonitorPhase.WATCH_ONLY, lastCheckAtMillis = t0),
+        )
+        MultiViewController.streamResolverOverrideForTest = { _, _ ->
+            kotlinx.coroutines.delay(60_000L)
+            throw com.liverec.desktop.platform.StreamNotAvailableException("cancelled")
+        }
+        MultiViewController.setSnapshotAndEvaluateOfflineForTest(listOf(s1, s2), statuses, nowMillis = t0)
+        MultiViewController.setLayout(MultiViewLayout.DUAL)
+        MultiViewController.assignSlot(0, "q1")
+        MultiViewController.assignSlot(1, "q2")
+        MultiViewController.setScreenVisible(true)
+
+        val p0Before = MultiViewController.activePlayerRefForTest(0)
+        val p1Before = MultiViewController.activePlayerRefForTest(1)
+        assertNotNull(p0Before)
+        assertNotNull(p1Before)
+
+        // Setting per-tile render quality on slot 1 recreates ONLY slot 1; slot 0 stays completely untouched
+        MultiViewController.setSlotQualityPresetOverride(1, MultiViewQualityPreset.HIGH)
+        assertSame("Untouched slot 0 must NOT reload when slot 1 changes quality", p0Before, MultiViewController.activePlayerRefForTest(0))
+        val p1AfterPreset = MultiViewController.activePlayerRefForTest(1)
+        assertNotNull(p1AfterPreset)
+        assertTrue("Slot 1 must recreate for independent preset", p1AfterPreset !== p1Before)
+        assertEquals(MultiViewQualityPreset.HIGH, MultiViewController.state.value.tiles[1].qualityPresetOverride)
+        assertNull(MultiViewController.state.value.tiles[0].qualityPresetOverride)
+
+        // Setting per-tile upstream stream quality on slot 0 recreates ONLY slot 0
+        MultiViewController.setSlotStreamQualityOverride(0, 10000)
+        assertSame("Slot 1 must stay untouched when slot 0 changes upstream quality", p1AfterPreset, MultiViewController.activePlayerRefForTest(1))
+        assertEquals(10000, MultiViewController.state.value.tiles[0].streamQualityOverride)
+        assertEquals(
+            10000,
+            pickPreviewQualityCode(PlatformId.BILIBILI, isHeroOrFocused = false, qualityPreset = MultiViewQualityPreset.ECO, streamQualityOverride = 10000),
+        )
+
+        // ConfigCodec roundtrip preserves per-tile quality, danmaku persistence, split ratios, freeform rects & popout coords
+        val prefs = MultiViewPrefs(
+            layout = MultiViewLayout.FREEFORM,
+            tileQualityPresetOverrides = mapOf("q1" to MultiViewQualityPreset.HIGH, "q2" to MultiViewQualityPreset.ECO),
+            tileStreamQualityOverrides = mapOf("q1" to 10000),
+            danmakuStreamerIds = setOf("q1"),
+            danmakuDisplayModeOverride = com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM,
+            tileDanmakuModeOverrides = mapOf("q2" to com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING),
+            gridSplitRatios = mapOf("one_plus_two_x" to 0.72f),
+            freeformRects = mapOf(0 to com.liverec.desktop.data.MultiViewWindowRect(0.05f, 0.08f, 0.55f, 0.60f, zIndex = 3)),
+            popoutX = 1920,
+            popoutY = 48,
+        )
+        val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(MonitorConfig(multiViewPrefs = prefs))).multiViewPrefs
+        assertEquals(MultiViewLayout.FREEFORM, decoded.layout)
+        assertEquals(MultiViewQualityPreset.HIGH, decoded.tileQualityPresetOverrides["q1"])
+        assertEquals(10000, decoded.tileStreamQualityOverrides["q1"])
+        assertEquals(setOf("q1"), decoded.danmakuStreamerIds)
+        assertEquals(com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM, decoded.danmakuDisplayModeOverride)
+        assertEquals(com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING, decoded.tileDanmakuModeOverrides["q2"])
+        assertEquals(0.72f, decoded.gridSplitRatios["one_plus_two_x"] ?: 0f, 0.002f)
+        assertEquals(3, decoded.freeformRects[0]?.zIndex)
+        assertEquals(1920, decoded.popoutX)
+        assertEquals(48, decoded.popoutY)
+    }
+
+    @Test
+    fun `freeform windows, grid split ratios, focus digit switching, danmaku independence and libmpv VU math behave deterministically`() {
+        // 1) Freeform window z-ordering, resize, arrange and magnetic snapping
+        MultiViewController.setLayout(MultiViewLayout.FREEFORM)
+        MultiViewController.assignSlot(0, "f1")
+        MultiViewController.assignSlot(1, "f2")
+        MultiViewController.updateFreeformRect(0, com.liverec.desktop.data.MultiViewWindowRect(0.02f, 0.02f, 0.65f, 0.70f, 1), persist = true)
+        MultiViewController.bringFreeformSlotToFront(0)
+        val z0 = MultiViewController.state.value.freeformRects[0]!!.zIndex
+        val z1 = MultiViewController.state.value.freeformRects[1]!!.zIndex
+        assertTrue("Brought-to-front window must sit above sibling (z0=$z0, z1=$z1)", z0 > z1)
+        MultiViewController.arrangeFreeformGrid()
+        val r0 = MultiViewController.state.value.freeformRects[0]!!
+        val r1 = MultiViewController.state.value.freeformRects[1]!!
+        assertTrue("Auto-arranged 2 freeform windows must not overlap horizontally", r0.x + r0.width <= r1.x + 0.001f)
+
+        // 2) Grid split ratio custom & reset
+        MultiViewController.setGridSplitRatio("dual_x", 0.70f, persist = true)
+        assertEquals(0.70f, MultiViewController.state.value.gridSplitRatios["dual_x"] ?: 0f, 0.001f)
+        MultiViewController.resetGridSplitRatio("dual_x")
+        assertNull(MultiViewController.state.value.gridSplitRatios["dual_x"])
+
+        // 3) Focus digit switching & multi-listen selectedSlotIndex tracking
+        MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
+        MultiViewController.setSoloMode(false)
+        MultiViewController.selectAudioSlot(1)
+        assertEquals(1, MultiViewController.state.value.selectedSlotIndex)
+        MultiViewController.toggleFocusSlot(0)
+        assertEquals(0, MultiViewController.state.value.focusedSlotIndex)
+        MultiViewController.focusOrSelectDigitSlot(1)
+        assertEquals("Digit key in focus mode must switch focused slot directly", 1, MultiViewController.state.value.focusedSlotIndex)
+        assertEquals(1, MultiViewController.state.value.selectedSlotIndex)
+
+        // 4) Monitoring room independent danmaku mode & per-slot override
+        MultiViewController.setDanmakuDisplayModeOverride(com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM)
+        MultiViewController.setSlotDanmakuDisplayModeOverride(0, com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING)
+        assertEquals(com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM, MultiViewController.state.value.danmakuDisplayModeOverride)
+        assertEquals(com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING, MultiViewController.state.value.tiles[0].danmakuDisplayModeOverride)
+
+        // 5) libmpv VU dBFS conversion
+        assertEquals(0f, LibMpvTileSession.dbfsToVuLevel(-60f), 0.001f)
+        assertEquals(0f, LibMpvTileSession.dbfsToVuLevel(LibMpvTileSession.parseAudioDbValue("-inf")!!), 0.001f)
+        assertTrue("Normal speech (-20 dBFS) should map into visible mid-high VU range", LibMpvTileSession.dbfsToVuLevel(-20f) in 0.65f..0.80f)
+        assertEquals(1f, LibMpvTileSession.dbfsToVuLevel(-3f), 0.001f)
+    }
+
+    @Test
+    fun `stage 2 to 5 prefs roundtrip via ConfigCodec preserves strip layouts, transforms, danmaku overrides, audio pro, pip and hotkeys`() {
+        val prefs = MultiViewPrefs(
+            layout = MultiViewLayout.STRIP_1X4,
+            tileVisualTransforms = mapOf(
+                "s1" to com.liverec.desktop.data.MultiViewTileVisualTransform(
+                    rotationDegrees = 90,
+                    mirrored = true,
+                    zoom = 2.0f,
+                    nightDimmed = true,
+                ),
+            ),
+            autoCatchUpLatency = true,
+            showStreamHealthHud = true,
+            autoPeakMarkOnSurge = true,
+            danmakuStyleOverride = com.liverec.desktop.data.DanmakuStyleConfig(
+                displayMode = com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM,
+                fontScale = 1.25f,
+                opacity = 0.72f,
+            ),
+            danmakuFilterOverride = com.liverec.desktop.data.DanmakuFilterConfig(
+                blockedKeywords = listOf("广告", "刷屏"),
+                collapseDuplicates = true,
+            ),
+            alertKeywords = listOf("抽奖", "口令"),
+            audioNormalizeEnabled = true,
+            multiListenDuckingEnabled = true,
+            multiListenDuckRatio = 0.30f,
+            pipWidthDp = 520,
+            pipHeightDp = 310,
+            pipX = 1280,
+            pipY = 640,
+            pipOpacity = 0.65f,
+            hotkeysEnabled = true,
+            hotkeyMute = "Ctrl+Alt+F1",
+            hotkeyNextAudio = "Ctrl+Alt+F2",
+            hotkeyMarker = "Ctrl+Alt+F3",
+            hotkeySnapshot = "Ctrl+Alt+F4",
+            hotkeyClickThrough = "Ctrl+Alt+F5",
+            scenes = listOf(
+                MultiViewScenePreset(
+                    id = "sc-strip",
+                    name = "竖屏四联",
+                    layout = MultiViewLayout.STRIP_1X4,
+                    slotStreamerIds = listOf("s1", "s2", "s3", "s4"),
+                    scaleMode = MultiViewScaleMode.COVER,
+                    tileScaleOverrides = mapOf("s2" to MultiViewScaleMode.FIT),
+                    tileQualityPresetOverrides = mapOf("s1" to MultiViewQualityPreset.HIGH),
+                    danmakuStreamerIds = setOf("s1", "s3"),
+                ),
+            ),
+        )
+        val decoded = ConfigCodec.decodeConfig(ConfigCodec.encodeConfig(MonitorConfig(multiViewPrefs = prefs))).multiViewPrefs
+        assertEquals(MultiViewLayout.STRIP_1X4, decoded.layout)
+        val vt = decoded.tileVisualTransforms["s1"]
+        assertNotNull(vt)
+        assertEquals(90, vt!!.rotationDegrees)
+        assertTrue(vt.mirrored)
+        assertEquals(2.0f, vt.zoom, 0.001f)
+        assertTrue(vt.nightDimmed)
+        assertTrue(decoded.autoCatchUpLatency)
+        assertTrue(decoded.showStreamHealthHud)
+        assertTrue(decoded.autoPeakMarkOnSurge)
+        assertEquals(1.25f, decoded.danmakuStyleOverride?.fontScale ?: 0f, 0.001f)
+        assertEquals(listOf("广告", "刷屏"), decoded.danmakuFilterOverride?.blockedKeywords)
+        assertEquals(listOf("抽奖", "口令"), decoded.alertKeywords)
+        assertTrue(decoded.audioNormalizeEnabled)
+        assertTrue(decoded.multiListenDuckingEnabled)
+        assertEquals(0.30f, decoded.multiListenDuckRatio, 0.005f)
+        assertEquals(520, decoded.pipWidthDp)
+        assertEquals(310, decoded.pipHeightDp)
+        assertEquals(1280, decoded.pipX)
+        assertEquals(640, decoded.pipY)
+        assertEquals(0.65f, decoded.pipOpacity, 0.005f)
+        assertTrue(decoded.hotkeysEnabled)
+        assertEquals("Ctrl+Alt+F1", decoded.hotkeyMute)
+        assertEquals("Ctrl+Alt+F5", decoded.hotkeyClickThrough)
+        val sc = decoded.scenes.single()
+        assertEquals(MultiViewScaleMode.FIT, sc.tileScaleOverrides["s2"])
+        assertEquals(MultiViewQualityPreset.HIGH, sc.tileQualityPresetOverrides["s1"])
+        assertEquals(setOf("s1", "s3"), sc.danmakuStreamerIds)
+    }
+
+    @Test
+    fun `LibMpvTileSession catch-up speed hysteresis prevents oscillation in auto and manual modes`() {
+        // Auto mode hysteresis: engage > 3.8s -> 1.16x, stay engaged until <= 1.8s -> 1.0x
+        assertEquals(1.0f, LibMpvTileSession.computeNextCatchUpSpeed(2.5f, currentSpeed = 1.0f, autoEnabled = true, manualRequested = false), 0.001f)
+        assertEquals(1.16f, LibMpvTileSession.computeNextCatchUpSpeed(4.2f, currentSpeed = 1.0f, autoEnabled = true, manualRequested = false), 0.001f)
+        assertEquals(1.16f, LibMpvTileSession.computeNextCatchUpSpeed(2.4f, currentSpeed = 1.16f, autoEnabled = true, manualRequested = false), 0.001f)
+        assertEquals(1.0f, LibMpvTileSession.computeNextCatchUpSpeed(1.6f, currentSpeed = 1.16f, autoEnabled = true, manualRequested = false), 0.001f)
+
+        // Manual catch-up: engage > 1.15s -> 1.25x, stop <= 1.15s -> 1.0x
+        assertEquals(1.25f, LibMpvTileSession.computeNextCatchUpSpeed(2.1f, currentSpeed = 1.0f, autoEnabled = false, manualRequested = true), 0.001f)
+        assertEquals(1.0f, LibMpvTileSession.computeNextCatchUpSpeed(0.9f, currentSpeed = 1.25f, autoEnabled = false, manualRequested = true), 0.001f)
+    }
+
+    @Test
+    fun `undo clear, visual transforms, wall chat aggregation, keyword radar, pip exclusivity and hotkeys behave deterministically`() {
+        // 1) Undo clear preserves bindings, audio selection, danmaku and paused slots
+        MultiViewController.setLayout(MultiViewLayout.GRID_2X2)
+        MultiViewController.assignSlot(0, "u0")
+        MultiViewController.assignSlot(1, "u1")
+        MultiViewController.assignSlot(2, "u2")
+        MultiViewController.selectAudioSlot(1)
+        MultiViewController.toggleSlotDanmaku(1)
+        MultiViewController.setSlotPaused(2, true)
+        val snap = MultiViewController.clearAllSlotsWithUndo()
+        assertNotNull(snap)
+        assertTrue(MultiViewController.state.value.tiles.all { it.streamerId == null })
+        MultiViewController.restoreClearedSlots(snap!!)
+        val restored = MultiViewController.state.value
+        assertEquals("u0", restored.tiles[0].streamerId)
+        assertEquals("u1", restored.tiles[1].streamerId)
+        assertEquals("u2", restored.tiles[2].streamerId)
+        assertEquals(1, restored.soloSlotIndex)
+        assertTrue(restored.tiles[1].danmakuEnabled)
+        assertTrue(restored.tiles[2].paused)
+
+        // 2) Visual transforms mutate & reset cleanly
+        MultiViewController.rotateSlot90(0)
+        MultiViewController.toggleSlotMirror(0)
+        val zoom1 = MultiViewController.cycleSlotZoom(0)
+        MultiViewController.toggleSlotNightDim(0)
+        val vt = MultiViewController.state.value.tiles[0].visualTransform
+        assertEquals(90, vt.rotationDegrees)
+        assertTrue(vt.mirrored)
+        assertEquals(1.5f, zoom1 ?: 0f, 0.001f)
+        assertTrue(vt.nightDimmed)
+        MultiViewController.resetSlotVisualTransform(0)
+        assertTrue(MultiViewController.state.value.tiles[0].visualTransform.isDefault)
+
+        // 3) Aggregated wall chat caps at 200 messages & triggers keyword radar alert
+        MultiViewController.setAlertKeywords(listOf("抽奖", "口令"))
+        val dummyStreamer = Streamer(id = "u0", platform = PlatformId.BILIBILI, roomInput = "1001", roomId = "1001", displayName = "测试主播")
+        for (i in 1..205) {
+            MultiViewController.handleWallDanmakuIncoming(
+                slotIndex = 0,
+                streamer = dummyStreamer,
+                item = DanmakuItem(atMillis = i * 100L, text = "普通弹幕 #$i", user = "观众$i", uid = i.toLong()),
+            )
+        }
+        MultiViewController.handleWallDanmakuIncoming(
+            slotIndex = 0,
+            streamer = dummyStreamer,
+            item = DanmakuItem(atMillis = 99999L, text = "快参与抽奖领红包！", user = "房管", uid = 999L),
+        )
+        val msgs = MultiViewController.wallChatMessages.value
+        assertEquals(200, msgs.size)
+        assertEquals("抽奖", msgs.last().matchedKeyword)
+        assertEquals("抽奖", MultiViewController.keywordAlertStateFor(0).value)
+        MultiViewController.clearWallChatMessages()
+        assertTrue(MultiViewController.wallChatMessages.value.isEmpty())
+
+        // 4) PiP exclusivity with poppedOut, click-through auto-reset, and cycleNextAudioSlot
+        MultiViewController.setPoppedOut(true)
+        assertTrue(MultiViewController.state.value.poppedOut)
+        assertTrue(MultiViewController.state.value.active)
+        MultiViewController.setPipMode(true)
+        assertFalse("Entering PiP must clear poppedOut", MultiViewController.state.value.poppedOut)
+        assertTrue(MultiViewController.state.value.pipMode)
+        assertTrue("PiP must keep MultiView active", MultiViewController.state.value.active)
+        MultiViewController.setPipClickThrough(true)
+        assertTrue(MultiViewController.state.value.pipClickThrough)
+        MultiViewController.setPipMode(false)
+        assertFalse("Exiting PiP must always clear click-through", MultiViewController.state.value.pipClickThrough)
+
+        // cycleNextAudioSlot skips empty slot 3 and wraps cleanly
+        MultiViewController.selectAudioSlot(0)
+        assertEquals(1, MultiViewController.cycleNextAudioSlot())
+        assertEquals(2, MultiViewController.cycleNextAudioSlot())
+        assertEquals(0, MultiViewController.cycleNextAudioSlot())
+
+        // 5) All 5 default MultiView global hotkeys parse cleanly via HotkeyParser
+        for (hk in listOf(
+            MultiViewPrefs.DEFAULT_HOTKEY_MUTE,
+            MultiViewPrefs.DEFAULT_HOTKEY_NEXT_AUDIO,
+            MultiViewPrefs.DEFAULT_HOTKEY_MARKER,
+            MultiViewPrefs.DEFAULT_HOTKEY_SNAPSHOT,
+            MultiViewPrefs.DEFAULT_HOTKEY_CLICK_THROUGH,
+        )) {
+            assertNotNull("Default hotkey '$hk' must be valid in HotkeyParser", com.liverec.desktop.core.HotkeyParser.parse(hk))
+        }
+
+        // 6) LiveFlvRelayHub ready listener fires when an external relay registers & notifyExternalRelayReady
+        val notified = CopyOnWriteArrayList<String>()
+        val listener: (String) -> Unit = { notified += it }
+        val provider: () -> StreamInfo? = {
+            StreamInfo(url = "http://127.0.0.1:19999/live.flv", format = StreamFormat.FLV)
+        }
+        LiveFlvRelayHub.addReadyListener(listener)
+        try {
+            LiveFlvRelayHub.registerExternalRelay("test:relay_key", provider)
+            assertTrue("Ready listener must fire on external relay registration", "test:relay_key" in notified)
+            LiveFlvRelayHub.notifyExternalRelayReady("test:daemon_late_key")
+            assertTrue("notifyExternalRelayReady must notify listeners", "test:daemon_late_key" in notified)
+        } finally {
+            LiveFlvRelayHub.removeReadyListener(listener)
+            LiveFlvRelayHub.unregisterExternalRelay("test:relay_key", provider)
+        }
+
+        // 7) Blind-review regressions: wall chat respects danmakuFilterOverride, applyScene clears stale quality overrides, PiP requestDockToMain is seamless
+        MultiViewController.setDanmakuFilterOverride(
+            com.liverec.desktop.data.DanmakuFilterConfig(
+                blockedKeywords = listOf("广告"),
+                blockedUsers = listOf("拉黑用户"),
+            ),
+        )
+        MultiViewController.clearWallChatMessages()
+        MultiViewController.handleWallDanmakuIncoming(
+            slotIndex = 0,
+            streamer = dummyStreamer,
+            item = DanmakuItem(atMillis = 1L, text = "免费广告抽奖", user = "普通人", uid = 1L),
+        )
+        MultiViewController.handleWallDanmakuIncoming(
+            slotIndex = 0,
+            streamer = dummyStreamer,
+            item = DanmakuItem(atMillis = 2L, text = "正常弹幕", user = "拉黑用户", uid = 2L),
+        )
+        MultiViewController.handleWallDanmakuIncoming(
+            slotIndex = 0,
+            streamer = dummyStreamer,
+            item = DanmakuItem(atMillis = 3L, text = "正常消息通过", user = "正常人", uid = 3L),
+        )
+        assertEquals(listOf("正常消息通过"), MultiViewController.wallChatMessages.value.map { it.text })
+
+        // applyScene clears stale per-tile quality overrides
+        MultiViewController.setSlotQualityPresetOverride(0, MultiViewQualityPreset.HIGH)
+        val scPlain = MultiViewController.saveScene("普通场景")!!
+        MultiViewController.setSlotQualityPresetOverride(1, MultiViewQualityPreset.ECO)
+        assertTrue(MultiViewController.applyScene(scPlain.id))
+        assertNull("applyScene must clear stale quality preset overrides not in target scene", MultiViewController.state.value.tiles[1].qualityPresetOverride)
+
+        // PiP requestDockToMain clears clickThrough immediately and keeps active=true until main window mounts
+        MultiViewController.setScreenVisible(false)
+        MultiViewController.setPipMode(true)
+        MultiViewController.setPipClickThrough(true)
+        MultiViewController.requestDockToMain()
+        assertFalse("requestDockToMain must clear pipClickThrough immediately", MultiViewController.state.value.pipClickThrough)
+        assertTrue("pipMode must stay active until setScreenVisible(true)", MultiViewController.state.value.active)
+        MultiViewController.setScreenVisible(true)
+        assertFalse("pipMode must turn off once main window mounts", MultiViewController.state.value.pipMode)
+        assertTrue(MultiViewController.state.value.active)
+    }
 }

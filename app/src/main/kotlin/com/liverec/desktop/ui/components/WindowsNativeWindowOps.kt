@@ -720,6 +720,58 @@ internal object WindowsNativeWindowOps {
         }
     }
 
+    /**
+     * 设置 Windows 顶层窗口整体不透明度（0.25..1.0），供极简悬浮画中画（PiP）使用：
+     * 保持窗口 `transparent = false` 以维持 D3D11 60fps 硬件加速，通过 `WS_EX_LAYERED` + `LWA_ALPHA` 在 DWM 合成层零开销调透。
+     */
+    fun setWindowOpacity(window: Window, alpha01: Float): Boolean {
+        if (!Platform.isWindows() || !window.isDisplayable) return false
+        val hwnd = resolveHwnd(window) ?: return false
+        val clamped = (if (alpha01.isFinite()) alpha01 else 1f).coerceIn(0.25f, 1f)
+        val alphaByte = (clamped * 255f).roundToInt().coerceIn(64, 255).toByte()
+        return runCatching {
+            val exStyle = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_EXSTYLE)
+            if ((exStyle and WinUser.WS_EX_LAYERED) == 0) {
+                User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, exStyle or WinUser.WS_EX_LAYERED)
+            }
+            User32.INSTANCE.SetLayeredWindowAttributes(hwnd, 0, alphaByte, WinUser.LWA_ALPHA)
+        }.onFailure {
+            AppLog.w(TAG, "设置窗口透明度失败：${it.message}")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 开关 Windows 顶层窗口鼠标穿透（`WS_EX_LAYERED | WS_EX_TRANSPARENT`），供极简悬浮画中画摸鱼盯盘使用。
+     * 开启前须确保保留全局热键 / 托盘菜单 / 主窗按钮等多重逃生口以随时关闭穿透。
+     */
+    fun setWindowClickThrough(window: Window, enabled: Boolean): Boolean {
+        if (!Platform.isWindows() || !window.isDisplayable) return false
+        val hwnd = resolveHwnd(window) ?: return false
+        return runCatching {
+            val exStyle = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_EXSTYLE)
+            val nextStyle = if (enabled) {
+                exStyle or WinUser.WS_EX_LAYERED or WinUser.WS_EX_TRANSPARENT
+            } else {
+                exStyle and WinUser.WS_EX_TRANSPARENT.inv()
+            }
+            if (nextStyle != exStyle) {
+                User32.INSTANCE.SetWindowLong(hwnd, WinUser.GWL_EXSTYLE, nextStyle)
+                User32.INSTANCE.SetWindowPos(
+                    hwnd,
+                    null,
+                    0,
+                    0,
+                    0,
+                    0,
+                    WinUser.SWP_NOMOVE or SWP_NOSIZE or SWP_NOZORDER or SWP_NOACTIVATE or WinUser.SWP_FRAMECHANGED,
+                )
+            }
+            true
+        }.onFailure {
+            AppLog.w(TAG, "设置窗口鼠标穿透失败：${it.message}")
+        }.getOrDefault(false)
+    }
+
     private fun resolveHwnd(component: Component): WinDef.HWND? {
         if (!component.isDisplayable) return null
         val pointer = runCatching { Native.getComponentPointer(component) }.getOrNull() ?: return null

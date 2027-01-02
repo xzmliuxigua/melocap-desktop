@@ -560,7 +560,7 @@ fun PlayerSeekBar(
                 .drawWithCache {
                     val cy = size.height / 2f
                     val progressBrush = Brush.horizontalGradient(
-                        colors = listOf(accentColor, Color(0xFF6EE7B7)),
+                        colors = listOf(accentColor, androidx.compose.ui.graphics.lerp(accentColor, Color.White, 0.28f)),
                         startX = 0f,
                         endX = size.width.coerceAtLeast(1f),
                     )

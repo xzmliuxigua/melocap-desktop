@@ -2,9 +2,12 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuArea
@@ -28,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.ViewSidebar
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -49,12 +53,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -78,12 +84,15 @@ import androidx.compose.ui.unit.sp
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.danmaku.DanmakuClients
 import com.liverec.desktop.data.DanmakuDisplayMode
+import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.LiveTriggerMode
+import com.liverec.desktop.data.MarkerSource
 import com.liverec.desktop.data.MultiViewLayout
 import com.liverec.desktop.data.MultiViewQualityPreset
 import com.liverec.desktop.data.MultiViewScaleMode
 import com.liverec.desktop.data.MultiViewScenePreset
+import com.liverec.desktop.data.MultiViewTileVisualTransform
 import com.liverec.desktop.data.Streamer
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipRange
@@ -96,13 +105,18 @@ import com.liverec.desktop.monitor.MonitorPhase
 import com.liverec.desktop.monitor.RoomDirectory
 import com.liverec.desktop.monitor.RoomStatus
 import com.liverec.desktop.multiview.MultiViewAssignAction
+import com.liverec.desktop.multiview.MultiViewClearSnapshot
 import com.liverec.desktop.multiview.MultiViewController
 import com.liverec.desktop.multiview.MultiViewSnapshot
+import com.liverec.desktop.multiview.MultiViewStreamHealth
 import com.liverec.desktop.multiview.MultiViewTilePhase
 import com.liverec.desktop.multiview.MultiViewTileSnapshot
+import com.liverec.desktop.platform.Platforms
+import com.liverec.desktop.platform.QUALITY_AUTO
 import com.liverec.desktop.platform.webUrlOf
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.drawManagedSkiaFrame
+import com.liverec.desktop.recorder.LiveFlvRelayHub
 import com.liverec.desktop.recorder.Phase
 import com.liverec.desktop.recorder.RecordingController
 import com.liverec.desktop.recorder.RecordingSession
@@ -115,6 +129,7 @@ import com.liverec.desktop.replay.ReplayPhase
 import com.liverec.desktop.replay.ReplaySaveEvent
 import com.liverec.desktop.replay.ReplaySession
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.editing.DanmakuControlPopover
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.guideAnchor
 import com.liverec.desktop.ui.player.PlaybackRequest
@@ -144,6 +159,7 @@ import kotlin.math.roundToInt
 @Composable
 fun MultiViewScreen(
     isPopoutWindow: Boolean = false,
+    isPipWindow: Boolean = false,
     hostVisible: Boolean = true,
     isFullscreen: Boolean = false,
     onToggleFullscreen: (() -> Unit)? = null,
@@ -196,29 +212,47 @@ fun MultiViewScreen(
             MonitorHost.store.config.map { it.danmakuStyle }.distinctUntilChanged()
         }.getOrNull() ?: MutableStateFlow(DanmakuStyleConfig())
     }.collectAsState(initial = MonitorHost.currentConfigOrNull()?.danmakuStyle ?: DanmakuStyleConfig())
+    val globalDanmakuFilter by remember {
+        runCatching {
+            MonitorHost.store.config.map { it.danmakuFilter }.distinctUntilChanged()
+        }.getOrNull() ?: MutableStateFlow(DanmakuFilterConfig())
+    }.collectAsState(initial = MonitorHost.currentConfigOrNull()?.danmakuFilter ?: DanmakuFilterConfig())
     // 监控室播放期间保持抽屉/选人迷你卡片为轻量静止态，避免 180Hz 离屏 saveLayer 与视频上传争抢渲染线程
     val allowMotion = false
     val scope = rememberCoroutineScope()
 
     val modalBlurTracker = LocalModalBlurTracker.current
     var drawerOpen by remember { mutableStateOf(false) }
+    var drawerTab by remember { mutableStateOf(0) }
     var pickerSlotIndex by remember { mutableStateOf<Int?>(null) }
     var showSaveSceneDialog by remember { mutableStateOf(false) }
     var showShortcutsDialog by remember { mutableStateOf(false) }
+    var showGlobalHotkeysDialog by remember { mutableStateOf(false) }
+    var danmakuPopoverOpen by remember { mutableStateOf(false) }
+    var markerDialogTarget by remember { mutableStateOf<QuickMarkerDialogTarget?>(null) }
     var scenesMenuOpen by remember { mutableStateOf(false) }
     var autoMenuOpen by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<FeedbackMessage?>(null) }
+    val baseDanmakuStyle = mvState.danmakuStyleOverride ?: danmakuStyle
+    val effectiveDanmakuDisplayMode = mvState.danmakuDisplayModeOverride ?: baseDanmakuStyle.displayMode
+    val roomDanmakuStyle = remember(baseDanmakuStyle, effectiveDanmakuDisplayMode) {
+        if (baseDanmakuStyle.displayMode == effectiveDanmakuDisplayMode) {
+            baseDanmakuStyle
+        } else {
+            baseDanmakuStyle.copy(displayMode = effectiveDanmakuDisplayMode)
+        }
+    }
+    val roomDanmakuFilter = remember(globalDanmakuFilter, mvState.danmakuFilterOverride) {
+        mvState.danmakuFilterOverride ?: globalDanmakuFilter
+    }
     val onToggleDanmakuDisplayMode: () -> Unit = {
-        val nextMode = if (danmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+        val nextMode = if (effectiveDanmakuDisplayMode == DanmakuDisplayMode.CHAT_STREAM) {
             DanmakuDisplayMode.SCROLLING
         } else {
             DanmakuDisplayMode.CHAT_STREAM
         }
-        if (MonitorHost.currentConfigOrNull() != null) {
-            MonitorHost.store.updateConfig { cfg ->
-                cfg.copy(danmakuStyle = cfg.danmakuStyle.copy(displayMode = nextMode))
-            }
-        }
+        // 监控室独立切换弹幕模式，不再反向篡改主播放器与录播压制的全局默认模式
+        MultiViewController.setDanmakuDisplayModeOverride(nextMode)
         val modeLabel = if (nextMode == DanmakuDisplayMode.CHAT_STREAM) {
             I18nCatalog.tr(language, "右侧聊天流")
         } else {
@@ -226,10 +260,11 @@ fun MultiViewScreen(
         }
         feedback = FeedbackMessage(
             DesktopFeedbackTone.Info,
-            I18nCatalog.format(language, "已切换弹幕模式：{0}", modeLabel),
+            I18nCatalog.format(language, "监控室弹幕模式已切换：{0}", modeLabel),
         )
     }
     var pendingClipBanner by remember { mutableStateOf<MultiViewClipBanner?>(null) }
+    var pendingClearUndo by remember { mutableStateOf<MultiViewClearSnapshot?>(null) }
     var snapshotFlashSlot by remember { mutableStateOf<Int?>(null) }
     var fullscreenBarRevealed by remember { mutableStateOf(false) }
     var pointerInTopTrigger by remember { mutableStateOf(false) }
@@ -250,25 +285,39 @@ fun MultiViewScreen(
         }
     }
 
-    // 鼠标拖拽换格状态
+    LaunchedEffect(pendingClearUndo) {
+        if (pendingClearUndo != null) {
+            delay(4_000L)
+            pendingClearUndo = null
+        }
+    }
+
+    // 鼠标拖拽换格 & 从右侧抽屉拖放上墙状态
     val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
     var draggingFromSlot by remember { mutableStateOf<Int?>(null) }
+    var draggingDrawerStreamer by remember { mutableStateOf<Pair<Streamer, String>?>(null) }
+    var drawerDragPointerPos by remember { mutableStateOf<Offset?>(null) }
     var dragHoverSlot by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(mvState.layout, mvState.focusedSlotIndex) {
         draggingFromSlot = null
+        draggingDrawerStreamer = null
+        drawerDragPointerPos = null
         dragHoverSlot = null
     }
 
-    // 真全屏状态切换时重置顶栏展开与悬停标志，杜绝重进全屏顶栏卡死常显
-    LaunchedEffect(isFullscreen) {
+    // 真全屏或画中画状态切换时重置顶栏展开与悬停标志，杜绝重进全屏顶栏卡死或 PiP 隐藏弹幕浮层锁死快捷键
+    LaunchedEffect(isFullscreen, isPipWindow) {
         fullscreenBarRevealed = false
         pointerInTopTrigger = false
         pointerInTopBar = false
         scenesMenuOpen = false
         autoMenuOpen = false
+        if (isPipWindow) {
+            danmakuPopoverOpen = false
+        }
     }
-    val holdTopBarOpen = scenesMenuOpen || autoMenuOpen || showSaveSceneDialog || showShortcutsDialog || pickerSlotIndex != null
+    val holdTopBarOpen = scenesMenuOpen || autoMenuOpen || danmakuPopoverOpen || showSaveSceneDialog || showShortcutsDialog || showGlobalHotkeysDialog || markerDialogTarget != null || pickerSlotIndex != null
     LaunchedEffect(isFullscreen, pointerInTopTrigger, pointerInTopBar, holdTopBarOpen) {
         if (!isFullscreen) {
             fullscreenBarRevealed = false
@@ -289,7 +338,7 @@ fun MultiViewScreen(
         }
     }
 
-    if (!isPopoutWindow) {
+    if (!isPopoutWindow && !isPipWindow) {
         LaunchedEffect(hostVisible) {
             MultiViewController.setScreenVisible(hostVisible)
         }
@@ -300,19 +349,30 @@ fun MultiViewScreen(
         LaunchedEffect(Unit) { MultiViewController.ensureStarted() }
         LaunchedEffect(Unit) {
             ReplayController.saveEvents.collect { event ->
-                feedback = when (event) {
-                    is ReplaySaveEvent.Saved -> FeedbackMessage(
-                        DesktopFeedbackTone.Success,
-                        I18nCatalog.format(
-                            language,
-                            "{0} · 最近 {1} · {2}{3}",
-                            event.label,
-                            Format.formatDuration(event.durationMillis, language),
-                            Format.formatBytes(event.sizeBytes),
-                            "",
-                        ),
-                    )
-                    is ReplaySaveEvent.Failed -> FeedbackMessage(DesktopFeedbackTone.Error, event.reason)
+                when (event) {
+                    is ReplaySaveEvent.Saved -> {
+                        val onWall = MultiViewController.state.value.tiles.any { t ->
+                            val sid = t.streamerId ?: return@any false
+                            event.streamerId != null && sid == event.streamerId
+                        }
+                        // 在墙主播已由底部 MultiViewClipActionBar 展示完整操作条，避免重复弹出双通知
+                        if (!onWall) {
+                            feedback = FeedbackMessage(
+                                DesktopFeedbackTone.Success,
+                                I18nCatalog.format(
+                                    language,
+                                    "{0} · 最近 {1} · {2}{3}",
+                                    event.label,
+                                    Format.formatDuration(event.durationMillis, language),
+                                    Format.formatBytes(event.sizeBytes),
+                                    "",
+                                ),
+                            )
+                        }
+                    }
+                    is ReplaySaveEvent.Failed -> {
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Error, event.reason)
+                    }
                 }
             }
         }
@@ -320,7 +380,7 @@ fun MultiViewScreen(
 
     // 推转拉统一 VSync 采样泵：去除 12ms 全局跨格延迟门控，新帧直接对齐下一次屏幕 VSync（180Hz 下抖动 <= 2.8ms），
     // 多格同时到帧自动合批为单次渲染，无新帧时挂起零空转。
-    val shouldPumpFrames = hostVisible && mvState.active && (isPopoutWindow || !mvState.poppedOut)
+    val shouldPumpFrames = hostVisible && mvState.active && (isPopoutWindow || isPipWindow || (!mvState.poppedOut && !mvState.pipMode))
     LaunchedEffect(shouldPumpFrames) {
         if (!shouldPumpFrames) return@LaunchedEffect
         val registration = MultiViewController.registerUiFramePump()
@@ -345,14 +405,26 @@ fun MultiViewScreen(
         pickerSlotIndex,
         showSaveSceneDialog,
         showShortcutsDialog,
+        showGlobalHotkeysDialog,
+        danmakuPopoverOpen,
+        markerDialogTarget,
         hostVisible,
     ) {
-        if (hostVisible && !drawerOpen && pickerSlotIndex == null && !showSaveSceneDialog && !showShortcutsDialog) {
+        if (hostVisible && !drawerOpen && pickerSlotIndex == null && !showSaveSceneDialog && !showShortcutsDialog && !showGlobalHotkeysDialog && !danmakuPopoverOpen && markerDialogTarget == null) {
             runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
     val streamerById = remember(streamers) { streamers.associateBy { it.id } }
+    val wallSessionKeys = remember(mvState.tiles, streamerById) {
+        buildSet {
+            mvState.tiles.forEach { t ->
+                val st = t.streamerId?.let { streamerById[it] } ?: return@forEach
+                add(st.sessionKey)
+                add(st.legacyMonitorSessionKey)
+            }
+        }
+    }
     val liveStateByStreamerId = remember(streamers, recSummaryByKey, replaySummaryByKey) {
         streamers.associate { s ->
             val rec = recSummaryByKey[s.sessionKey] ?: recSummaryByKey[s.legacyMonitorSessionKey]
@@ -433,13 +505,13 @@ fun MultiViewScreen(
         }
     }
 
-    fun addLiveMarker(s: Streamer) {
+    fun submitSingleLiveMarker(s: Streamer, label: String?) {
         val session = findRecSession(s)
         if (session == null || session.phase != Phase.RECORDING) {
             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前未在录制中，无法打点"))
             return
         }
-        val deferred = RecordingController.submitAddLiveMarker(session, label = null)
+        val deferred = RecordingController.submitAddLiveMarker(session, label = label, source = MarkerSource.LIVE)
         if (deferred == null) {
             feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "录制刚启动，请稍候再打点"))
             return
@@ -447,9 +519,10 @@ fun MultiViewScreen(
         scope.launch {
             val result = runCatching { deferred.await() }.getOrNull()
             feedback = if (result != null) {
+                val tagSuffix = label?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                 FeedbackMessage(
                     DesktopFeedbackTone.Success,
-                    I18nCatalog.format(language, "已记录高能打点：{0}", Format.formatClock(result.marker.positionMillis)),
+                    I18nCatalog.format(language, "已记录高能打点：{0}", Format.formatClock(result.marker.positionMillis) + tagSuffix),
                 )
             } else {
                 FeedbackMessage(
@@ -457,6 +530,139 @@ fun MultiViewScreen(
                     I18nCatalog.tr(language, "打点未成功，请稍后重试"),
                 )
             }
+        }
+    }
+
+    fun addLiveMarker(s: Streamer) {
+        val session = findRecSession(s)
+        if (session == null || session.phase != Phase.RECORDING) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前未在录制中，无法打点"))
+            return
+        }
+        markerDialogTarget = QuickMarkerDialogTarget(
+            streamer = s,
+            title = displayNameOf(s),
+            isWallSync = false,
+            wallRecCount = 1,
+        )
+    }
+
+    fun activeWallRecordingSessions(): List<RecordingSession> {
+        val wallStreamers = mvState.tiles.mapNotNull { it.streamerId?.let { id -> streamerById[id] } }.distinctBy { it.id }
+        return wallStreamers.mapNotNull { st ->
+            findRecSession(st)?.takeIf { it.phase == Phase.RECORDING }
+        }.distinctBy { it.key }
+    }
+
+    fun openWallSyncMarkerDialog() {
+        val recs = activeWallRecordingSessions()
+        if (recs.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前监控墙没有正在录制中的主播"))
+            return
+        }
+        markerDialogTarget = QuickMarkerDialogTarget(
+            streamer = null,
+            title = "",
+            isWallSync = true,
+            wallRecCount = recs.size,
+        )
+    }
+
+    fun submitWallSyncMarker(label: String?) {
+        val recs = activeWallRecordingSessions()
+        if (recs.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前监控墙没有正在录制中的主播"))
+            return
+        }
+        val deferreds = recs.mapNotNull { RecordingController.submitAddLiveMarker(it, label = label, source = MarkerSource.LIVE) }
+        if (deferreds.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "录制刚启动，请稍候再同步打点"))
+            return
+        }
+        scope.launch {
+            var okCount = 0
+            for (d in deferreds) {
+                if (runCatching { d.await() }.getOrNull() != null) okCount++
+            }
+            val tagText = label?.takeIf { it.isNotBlank() }?.let { "「$it」" }.orEmpty()
+            feedback = if (okCount > 0) {
+                FeedbackMessage(
+                    DesktopFeedbackTone.Success,
+                    I18nCatalog.format(language, "已为 {0} 路录制同步写入高能打点{1}", okCount, tagText),
+                )
+            } else {
+                FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "同步打点未成功，请稍后重试"))
+            }
+        }
+    }
+
+    fun splitAllWallSegments() {
+        val recs = activeWallRecordingSessions()
+        if (recs.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前监控墙没有正在录制中的主播"))
+            return
+        }
+        var queued = 0
+        for (rec in recs) {
+            val res = RecordingController.submitSplitSegment(rec)
+            if (res.status == SplitSegmentRequestStatus.QUEUED) queued++
+        }
+        feedback = if (queued > 0) {
+            FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "已向 {0} 路录制同步请求不断流切分段…", queued))
+        } else {
+            FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前录制均在等待切段或暂无可切数据"))
+        }
+    }
+
+    fun saveAllWallReplays() {
+        val wallStreamers = mvState.tiles.mapNotNull { it.streamerId?.let { id -> streamerById[id] } }.distinctBy { it.id }
+        val replays = wallStreamers.mapNotNull { st ->
+            findReplaySession(st)?.takeIf { it.phase == ReplayPhase.BUFFERING }
+        }.distinctBy { it.key }
+        if (replays.isEmpty()) {
+            feedback = FeedbackMessage(DesktopFeedbackTone.Warning, I18nCatalog.tr(language, "当前监控墙没有开启即时回放缓冲的主播"))
+            return
+        }
+        replays.forEach { ReplayController.saveReplay(it.key, viaHotkey = false) }
+        feedback = FeedbackMessage(DesktopFeedbackTone.Success, I18nCatalog.format(language, "已向 {0} 路即时回放同步触发保存", replays.size))
+    }
+
+    fun openStreamInExternalPlayer(s: Streamer, tile: MultiViewTileSnapshot) {
+        val title = displayNameOf(s)
+        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.format(language, "正在准备外部播放器直播流：{0}…", title))
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val cfg = MonitorHost.currentConfigOrNull()
+                val localStream = LiveFlvRelayHub.resolveLocalStream(s.sessionKey, "${s.platform.name}:${s.roomId}")
+                if (localStream != null && tile.streamQualityOverride == null) {
+                    DesktopUtils.playStreamUrl(
+                        url = localStream.url,
+                        headers = emptyMap(),
+                        title = title,
+                        customPlayerPath = cfg?.customPlayerPath,
+                    )
+                } else {
+                    runCatching {
+                        val stream = Platforms.get(s.platform).resolveStream(s.roomId, tile.streamQualityOverride)
+                        DesktopUtils.playStreamUrl(
+                            url = stream.url,
+                            headers = stream.headers,
+                            title = title,
+                            customPlayerPath = cfg?.customPlayerPath,
+                        )
+                    }.getOrElse { err ->
+                        DesktopUtils.ExternalStreamLaunchResult(
+                            launched = false,
+                            playerName = null,
+                            message = err.message ?: "解析直播流地址失败",
+                        )
+                    }
+                }
+            }
+            feedback = FeedbackMessage(
+                tone = if (result.launched) DesktopFeedbackTone.Success else DesktopFeedbackTone.Warning,
+                text = result.message,
+            )
         }
     }
 
@@ -692,8 +898,11 @@ fun MultiViewScreen(
         ReplayController.saveReplay(replay.key, viaHotkey = false)
     }
 
+    fun activeControlSlotIndex(): Int =
+        mvState.focusedSlotIndex ?: mvState.selectedSlotIndex.coerceIn(0, (mvState.layout.slotCount - 1).coerceAtLeast(0))
+
     fun activeControlStreamer(): Streamer? {
-        val targetSlot = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+        val targetSlot = activeControlSlotIndex()
         val sid = mvState.tiles.getOrNull(targetSlot)?.streamerId ?: return null
         return streamerById[sid]
     }
@@ -773,7 +982,8 @@ fun MultiViewScreen(
         )
     }
 
-    if (!isPopoutWindow && mvState.poppedOut) {
+    if (!isPopoutWindow && !isPipWindow && (mvState.poppedOut || mvState.pipMode)) {
+        val inPip = mvState.pipMode
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -781,7 +991,7 @@ fun MultiViewScreen(
         ) {
             DesktopTopBar(
                 title = LocalAppStrings.current.navMultiView,
-                subtitle = tr("监控室已在独立窗口中运行"),
+                subtitle = if (inPip) tr("监控室正在极简画中画中运行") else tr("监控室已在独立窗口中运行"),
             )
             Box(
                 modifier = Modifier
@@ -791,33 +1001,58 @@ fun MultiViewScreen(
             ) {
                 Column(
                     modifier = Modifier
-                        .widthIn(max = 420.dp)
+                        .widthIn(max = 440.dp)
                         .appleCardSurface(AppDimens.RadiusCard)
                         .padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                        imageVector = if (inPip) Icons.Outlined.PictureInPictureAlt else Icons.AutoMirrored.Outlined.OpenInNew,
                         contentDescription = null,
                         tint = AppleColors.Accent,
                         modifier = Modifier.size(32.dp),
                     )
                     Text(
-                        text = tr("监控室已在独立窗口中运行"),
+                        text = if (inPip) tr("监控室正在极简画中画中运行") else tr("监控室已在独立窗口中运行"),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = AppleColors.LabelPrimary,
                     )
                     Text(
-                        text = tr("主窗口已自动暂停重复解码，关闭独立窗口或点击下方按钮即可召回主界面。"),
+                        text = if (mvState.pipClickThrough) {
+                            tr("当前画中画已开启鼠标穿透。可点击下方按钮、系统托盘菜单或全局热键随时恢复交互。")
+                        } else {
+                            tr("主窗口已自动暂停重复解码，关闭外部窗口或点击下方按钮即可召回主界面。")
+                        },
                         fontSize = 12.5.sp,
                         color = AppleColors.LabelSecondary,
                     )
-                    DesktopPrimaryButton(onClick = { MultiViewController.setPoppedOut(false) }) {
-                        Icon(Icons.AutoMirrored.Filled.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(tr("召回到主窗口"))
+                    if (mvState.pipClickThrough) {
+                        DesktopPrimaryButton(onClick = { MultiViewController.setPipClickThrough(false) }) {
+                            Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("关闭鼠标穿透"))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (inPip) {
+                            DesktopSecondaryButton(onClick = { MultiViewController.setPoppedOut(true) }) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(tr("展开为独立窗口"))
+                            }
+                        }
+                        DesktopPrimaryButton(
+                            onClick = {
+                                if (inPip) MultiViewController.setPipMode(false)
+                                else MultiViewController.setPoppedOut(false)
+                            },
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.CallReceived, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(tr("召回到主窗口"))
+                        }
                     }
                 }
             }
@@ -828,15 +1063,21 @@ fun MultiViewScreen(
     val hasModalOpen = pickerSlotIndex != null ||
         showSaveSceneDialog ||
         showShortcutsDialog ||
+        showGlobalHotkeysDialog ||
+        danmakuPopoverOpen ||
+        markerDialogTarget != null ||
         scenesMenuOpen ||
         autoMenuOpen ||
         modalBlurTracker.activeCount > 0
     val allowSingleKeyShortcuts = hostVisible && !drawerOpen && !hasModalOpen
+    val pipHoverInteraction = remember { MutableInteractionSource() }
+    val pipHovered by pipHoverInteraction.collectIsHoveredAsState()
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
+            .then(if (isPipWindow) Modifier.hoverable(pipHoverInteraction) else Modifier)
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
@@ -862,33 +1103,60 @@ fun MultiViewScreen(
                     return@onPreviewKeyEvent false
                 }
                 val digitSlot = when (event.key) {
-                    Key.One -> 0
-                    Key.Two -> 1
-                    Key.Three -> 2
-                    Key.Four -> 3
-                    Key.Five -> 4
-                    Key.Six -> 5
-                    Key.Seven -> 6
-                    Key.Eight -> 7
-                    Key.Nine -> 8
+                    Key.One, Key.NumPad1 -> 0
+                    Key.Two, Key.NumPad2 -> 1
+                    Key.Three, Key.NumPad3 -> 2
+                    Key.Four, Key.NumPad4 -> 3
+                    Key.Five, Key.NumPad5 -> 4
+                    Key.Six, Key.NumPad6 -> 5
+                    Key.Seven, Key.NumPad7 -> 6
+                    Key.Eight, Key.NumPad8 -> 7
+                    Key.Nine, Key.NumPad9 -> 8
                     else -> -1
                 }
                 if (digitSlot in 0 until mvState.layout.slotCount) {
-                    MultiViewController.selectAudioSlot(digitSlot)
+                    MultiViewController.focusOrSelectDigitSlot(digitSlot)
                     return@onPreviewKeyEvent true
                 }
                 when (event.key) {
-                    Key.M -> {
+                    Key.M, Key.Spacebar -> {
                         MultiViewController.toggleGlobalMute()
                         true
                     }
+                    Key.Tab -> {
+                        val boundSlots = mvState.tiles.filter { !it.streamerId.isNullOrBlank() }.map { it.slotIndex }
+                        if (boundSlots.size >= 2) {
+                            val cur = activeControlSlotIndex()
+                            val curPos = boundSlots.indexOf(cur)
+                            val delta = if (event.isShiftPressed) -1 else 1
+                            val nextIdx = boundSlots[(curPos + delta + boundSlots.size) % boundSlots.size]
+                            MultiViewController.focusOrSelectDigitSlot(nextIdx)
+                            true
+                        } else {
+                            false
+                        }
+                    }
                     Key.F -> {
-                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        val target = activeControlSlotIndex()
                         if (mvState.tiles.getOrNull(target)?.streamerId != null) {
                             MultiViewController.toggleFocusSlot(target)
                             true
                         } else {
                             false
+                        }
+                    }
+                    Key.D -> {
+                        if (event.isShiftPressed) {
+                            onToggleDanmakuDisplayMode()
+                            true
+                        } else {
+                            val target = activeControlSlotIndex()
+                            if (mvState.tiles.getOrNull(target)?.streamerId != null) {
+                                MultiViewController.toggleSlotDanmaku(target)
+                                true
+                            } else {
+                                false
+                            }
                         }
                     }
                     Key.R -> {
@@ -897,8 +1165,14 @@ fun MultiViewScreen(
                     Key.B -> {
                         activeControlStreamer()?.let { addLiveMarker(it); true } ?: false
                     }
+                    Key.K -> {
+                        activeControlStreamer()?.let { splitSegmentNow(it); true } ?: false
+                    }
+                    Key.E -> {
+                        activeControlStreamer()?.let { saveReplayNow(it); true } ?: false
+                    }
                     Key.S -> {
-                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        val target = activeControlSlotIndex()
                         if (mvState.tiles.getOrNull(target)?.streamerId != null) {
                             captureSlotSnapshot(target)
                             true
@@ -907,9 +1181,27 @@ fun MultiViewScreen(
                         }
                     }
                     Key.P -> {
-                        val target = mvState.focusedSlotIndex ?: mvState.soloSlotIndex
+                        val target = activeControlSlotIndex()
                         if (mvState.tiles.getOrNull(target)?.streamerId != null) {
                             toggleSlotPauseWithToast(target)
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    Key.I -> {
+                        val next = !mvState.showStreamHealthHud
+                        MultiViewController.setShowStreamHealthHud(next)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (next) I18nCatalog.tr(language, "已开启流健康遥测浮层") else I18nCatalog.tr(language, "已关闭流健康遥测浮层"),
+                        )
+                        true
+                    }
+                    Key.L -> {
+                        val target = activeControlSlotIndex()
+                        if (MultiViewController.triggerSlotCatchUp(target)) {
+                            feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "正在平滑追齐最新直播…"))
                             true
                         } else {
                             false
@@ -933,19 +1225,26 @@ fun MultiViewScreen(
                 }
             },
     ) {
-        val showToolbar = !isFullscreen || fullscreenBarRevealed
+        val showToolbar = !isPipWindow && (!isFullscreen || fullscreenBarRevealed)
 
         Column(modifier = Modifier.fillMaxSize()) {
-            if (!isFullscreen) {
+            if (!isFullscreen && !isPipWindow) {
                 Box(modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.MULTIVIEW_TOP_BAR)) {
                 BroadcastToolbar(
                     mvState = mvState,
                     liveCount = liveCount,
+                    wallSessionKeys = wallSessionKeys,
                     drawerOpen = drawerOpen,
                     scenesMenuOpen = scenesMenuOpen,
                     onScenesMenuOpenChange = { scenesMenuOpen = it },
                     autoMenuOpen = autoMenuOpen,
                     onAutoMenuOpenChange = { autoMenuOpen = it },
+                    danmakuPopoverOpen = danmakuPopoverOpen,
+                    onDanmakuPopoverOpenChange = { danmakuPopoverOpen = it },
+                    roomDanmakuStyle = roomDanmakuStyle,
+                    roomDanmakuFilter = roomDanmakuFilter,
+                    onDanmakuStyleChange = MultiViewController::setDanmakuStyleOverride,
+                    onDanmakuFilterChange = MultiViewController::setDanmakuFilterOverride,
                     isPopoutWindow = isPopoutWindow,
                     isFullscreen = false,
                     onSelectLayout = MultiViewController::setLayout,
@@ -955,8 +1254,19 @@ fun MultiViewScreen(
                         MultiViewController.setScaleMode(next)
                     },
                     onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
-                    danmakuDisplayMode = danmakuStyle.displayMode,
+                    danmakuDisplayMode = effectiveDanmakuDisplayMode,
                     onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
+                    onSetAllDanmaku = { enabled ->
+                        MultiViewController.setAllSlotsDanmaku(enabled)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (enabled) I18nCatalog.tr(language, "已开启全部格位弹幕") else I18nCatalog.tr(language, "已关闭全部格位弹幕"),
+                        )
+                    },
+                    onArrangeFreeform = {
+                        MultiViewController.arrangeFreeformGrid()
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "已整齐排列所有自由窗口"))
+                    },
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -968,12 +1278,48 @@ fun MultiViewScreen(
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
                     onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
                     onToggleAutoFocusOnSurge = { MultiViewController.setAutoFocusOnSurge(!mvState.autoFocusOnSurge) },
+                    onToggleAutoPeakMark = { MultiViewController.setAutoPeakMarkOnSurge(!mvState.autoPeakMarkOnSurge) },
+                    onToggleAutoCatchUp = { MultiViewController.setAutoCatchUpLatency(!mvState.autoCatchUpLatency) },
+                    onToggleStreamHealthHud = { MultiViewController.setShowStreamHealthHud(!mvState.showStreamHealthHud) },
+                    onToggleAudioNormalize = {
+                        val next = !mvState.audioNormalizeEnabled
+                        MultiViewController.setAudioNormalizeEnabled(next)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (next) I18nCatalog.tr(language, "已开启响度均衡（防爆音）") else I18nCatalog.tr(language, "已关闭响度均衡"),
+                        )
+                    },
+                    onToggleMultiListenDucking = {
+                        val next = !mvState.multiListenDuckingEnabled
+                        MultiViewController.setMultiListenDucking(next)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (next) I18nCatalog.tr(language, "已开启混听自动压低副格音量") else I18nCatalog.tr(language, "已关闭混听自动降音"),
+                        )
+                    },
+                    onWallSyncMarker = ::openWallSyncMarkerDialog,
+                    onWallSyncSplit = ::splitAllWallSegments,
+                    onWallSyncReplay = ::saveAllWallReplays,
+                    onOpenGlobalHotkeys = { showGlobalHotkeysDialog = true },
+                    onEnterPip = { MultiViewController.setPipMode(true) },
+                    onSetAllPaused = { paused ->
+                        MultiViewController.setAllSlotsPaused(paused)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (paused) I18nCatalog.tr(language, "已暂停全部格位画面省流") else I18nCatalog.tr(language, "已恢复全部格位画面"),
+                        )
+                    },
                     onOpenShortcuts = { showShortcutsDialog = true },
                     onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
                     onToggleGlobalMute = MultiViewController::toggleGlobalMute,
                     onToggleDrawer = { drawerOpen = !drawerOpen },
-                    onClearAll = MultiViewController::clearAllSlots,
+                    onClearAll = {
+                        val snap = MultiViewController.clearAllSlotsWithUndo()
+                        if (snap != null) {
+                            pendingClearUndo = snap
+                        }
+                    },
                     onOpenSaveScene = { showSaveSceneDialog = true },
                     onApplyScene = { scene ->
                         if (MultiViewController.applyScene(scene.id)) {
@@ -992,109 +1338,90 @@ fun MultiViewScreen(
             }
 
             Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val nowForAvatar = remember(directory) { System.currentTimeMillis() }
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .background(Color.Black)
-                        .padding(if (isFullscreen) 4.dp else 6.dp)
+                        .background(Color(0xFF07090D))
+                        .padding(if (isPipWindow) 2.dp else if (isFullscreen) 4.dp else 6.dp)
                         .guideAnchor(GuideAnchorId.MULTIVIEW_CANVAS),
                 ) {
                     val focusedIdx = mvState.focusedSlotIndex
-                    if (focusedIdx != null && focusedIdx in mvState.tiles.indices) {
-                        val tile = mvState.tiles[focusedIdx]
+                    AnimatedMultiViewCanvas(
+                        layout = mvState.layout,
+                        tiles = mvState.tiles,
+                        focusedSlotIndex = focusedIdx,
+                        splitRatios = mvState.gridSplitRatios,
+                        freeformRects = mvState.freeformRects,
+                        onSplitRatioChange = MultiViewController::setGridSplitRatio,
+                        onSplitRatioReset = MultiViewController::resetGridSplitRatio,
+                        onFreeformRectChange = MultiViewController::updateFreeformRect,
+                        onFreeformBringToFront = MultiViewController::bringFreeformSlotToFront,
+                        modifier = Modifier.fillMaxSize(),
+                    ) { slotIdx, tile, isFreeformWindow, freeformMoveModifier ->
                         val s = tile.streamerId?.let { streamerById[it] }
+                        val isFocusedTile = focusedIdx == slotIdx
+                        val tileDanmakuStyle = remember(roomDanmakuStyle, tile.danmakuDisplayModeOverride) {
+                            val overrideMode = tile.danmakuDisplayModeOverride
+                            if (overrideMode == null || overrideMode == roomDanmakuStyle.displayMode) {
+                                roomDanmakuStyle
+                            } else {
+                                roomDanmakuStyle.copy(displayMode = overrideMode)
+                            }
+                        }
+                        val roomTitle = s?.let {
+                            directory[it.sessionKey]
+                                ?.takeUnless { e -> e.isStale(nowForAvatar) }
+                                ?.title
+                                ?.takeIf(String::isNotBlank)
+                        }
+                        val isDrawerDropTarget = draggingDrawerStreamer != null && dragHoverSlot == slotIdx
                         MultiViewTileCell(
                             tile = tile,
                             streamer = s,
                             displayName = s?.let(::displayNameOf).orEmpty(),
+                            roomTitle = roomTitle,
                             recSummary = s?.let(::findRecSummary),
                             replaySummary = s?.let(::findReplaySummary),
                             avatarUrl = s?.let {
                                 directory[it.sessionKey]
-                                    ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
+                                    ?.takeUnless { e -> e.isStale(nowForAvatar) }
                                     ?.avatarUrl
                             },
                             slotCount = mvState.layout.slotCount,
-                            isFocused = true,
-                            directorCutEnabled = false,
-                            snapshotFlash = snapshotFlashSlot == focusedIdx,
-                            isDraggingSource = false,
-                            isDragTarget = false,
-                            wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == focusedIdx }?.second,
-                            onBoundsChanged = { slotBounds[focusedIdx] = it },
-                            onDragStart = {},
-                            onDragPosition = {},
-                            onDragFinish = {},
-                            onDragCancel = {},
-                            onWheelVolumeDelta = { delta ->
-                                MultiViewController.adjustSlotVolumeBy(focusedIdx, delta)?.let { next ->
-                                    wheelVolumeHud = focusedIdx to (next * 100f).roundToInt()
+                            isFocused = isFocusedTile,
+                            isSelected = mvState.selectedSlotIndex == slotIdx && !mvState.soloMode,
+                            isFreeformWindow = isFreeformWindow,
+                            freeformMoveModifier = freeformMoveModifier,
+                            directorCutEnabled = !isFocusedTile && mvState.directorCutMode && mvState.layout.supportsDirectorCut,
+                            showStreamHealthHud = mvState.showStreamHealthHud,
+                            snapshotFlash = snapshotFlashSlot == slotIdx,
+                            isDraggingSource = !isFreeformWindow && draggingFromSlot == slotIdx,
+                            isDragTarget = isDrawerDropTarget || (!isFreeformWindow && draggingFromSlot != null && draggingFromSlot != slotIdx && dragHoverSlot == slotIdx),
+                            dragTargetLabel = if (isDrawerDropTarget) {
+                                tr("松开上墙至第 {0} 格", slotIdx + 1)
+                            } else {
+                                tr("松开互换至第 {0} 格", slotIdx + 1)
+                            },
+                            wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == slotIdx }?.second,
+                            onBoundsChanged = { slotBounds[slotIdx] = it },
+                            onDragStart = {
+                                if (!isFreeformWindow && s != null) {
+                                    draggingFromSlot = slotIdx
+                                    dragHoverSlot = null
                                 }
                             },
-                            onPickStreamer = { pickerSlotIndex = focusedIdx },
-                            onSelectAudio = { MultiViewController.selectAudioSlot(focusedIdx) },
-                            onVolumeChange = { MultiViewController.setSlotVolume(focusedIdx, it, persist = false) },
-                            onVolumeCommit = { MultiViewController.commitSlotVolume() },
-                            onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(focusedIdx) },
-                            onTogglePause = { toggleSlotPauseWithToast(focusedIdx) },
-                            onSnapshot = { captureSlotSnapshot(focusedIdx) },
-                            onOpenSnapshotFolder = ::openSnapshotFolder,
-                            onToggleFocus = { MultiViewController.clearFocusSlot() },
-                            onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(focusedIdx) },
-                            onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(focusedIdx) },
-                            danmakuStyle = danmakuStyle,
-                            onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
-                            onRefresh = { MultiViewController.refreshSlot(focusedIdx) },
-                            onRemove = { MultiViewController.assignSlot(focusedIdx, null) },
-                            onToggleRecord = { s?.let(::toggleRecord) },
-                            onAddMarker = { s?.let(::addLiveMarker) },
-                            onSplitSegment = { s?.let(::splitSegmentNow) },
-                            onToggleReplay = { s?.let(::toggleReplayBuffer) },
-                            onSaveReplay = { s?.let(::saveReplayNow) },
-                            onForwardCapture = { s?.let(::startForwardCapture) },
-                            onOpenInBrowser = { s?.let(::openStreamerInBrowser) },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        MultiViewGrid(
-                            layout = mvState.layout,
-                            modifier = Modifier.fillMaxSize(),
-                        ) { slotIdx, modifier ->
-                            val tile = mvState.tiles.getOrNull(slotIdx) ?: MultiViewTileSnapshot(slotIndex = slotIdx)
-                            val s = tile.streamerId?.let { streamerById[it] }
-                            MultiViewTileCell(
-                                tile = tile,
-                                streamer = s,
-                                displayName = s?.let(::displayNameOf).orEmpty(),
-                                recSummary = s?.let(::findRecSummary),
-                                replaySummary = s?.let(::findReplaySummary),
-                                avatarUrl = s?.let {
-                                directory[it.sessionKey]
-                                    ?.takeUnless { e -> e.isStale(System.currentTimeMillis()) }
-                                    ?.avatarUrl
-                            },
-                                slotCount = mvState.layout.slotCount,
-                                isFocused = false,
-                                directorCutEnabled = mvState.directorCutMode && mvState.layout.supportsDirectorCut,
-                                snapshotFlash = snapshotFlashSlot == slotIdx,
-                                isDraggingSource = draggingFromSlot == slotIdx,
-                                isDragTarget = draggingFromSlot != null && draggingFromSlot != slotIdx && dragHoverSlot == slotIdx,
-                                wheelVolumePercent = wheelVolumeHud?.takeIf { it.first == slotIdx }?.second,
-                                onBoundsChanged = { slotBounds[slotIdx] = it },
-                                onDragStart = {
-                                    if (s != null) {
-                                        draggingFromSlot = slotIdx
-                                        dragHoverSlot = null
-                                    }
-                                },
-                                onDragPosition = { rootPos ->
+                            onDragPosition = { rootPos ->
+                                if (!isFreeformWindow) {
                                     val hit = slotBounds.entries.firstOrNull { (idx, rect) ->
                                         idx in 0 until mvState.layout.slotCount && rect.contains(rootPos)
                                     }?.key
                                     dragHoverSlot = if (hit != draggingFromSlot) hit else null
-                                },
-                                onDragFinish = {
+                                }
+                            },
+                            onDragFinish = {
+                                if (!isFreeformWindow) {
                                     val from = draggingFromSlot
                                     val to = dragHoverSlot
                                     draggingFromSlot = null
@@ -1102,51 +1429,133 @@ fun MultiViewScreen(
                                     if (from != null && to != null && from != to) {
                                         MultiViewController.swapSlots(from, to)
                                     }
-                                },
-                                onDragCancel = {
-                                    draggingFromSlot = null
-                                    dragHoverSlot = null
-                                },
-                                onWheelVolumeDelta = { delta ->
-                                    MultiViewController.adjustSlotVolumeBy(slotIdx, delta)?.let { next ->
-                                        wheelVolumeHud = slotIdx to (next * 100f).roundToInt()
-                                    }
-                                },
-                                onPickStreamer = { pickerSlotIndex = slotIdx },
-                                onSelectAudio = { MultiViewController.selectAudioSlot(slotIdx) },
-                                onVolumeChange = { MultiViewController.setSlotVolume(slotIdx, it, persist = false) },
-                                onVolumeCommit = { MultiViewController.commitSlotVolume() },
-                                onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(slotIdx) },
-                                onTogglePause = { toggleSlotPauseWithToast(slotIdx) },
-                                onSnapshot = { captureSlotSnapshot(slotIdx) },
-                                onOpenSnapshotFolder = ::openSnapshotFolder,
-                                onToggleFocus = { MultiViewController.toggleFocusSlot(slotIdx) },
-                                onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(slotIdx) },
-                                onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(slotIdx) },
-                                danmakuStyle = danmakuStyle,
-                                onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
-                                onRefresh = { MultiViewController.refreshSlot(slotIdx) },
-                                onRemove = { MultiViewController.assignSlot(slotIdx, null) },
-                                onToggleRecord = { s?.let(::toggleRecord) },
-                                onAddMarker = { s?.let(::addLiveMarker) },
-                                onSplitSegment = { s?.let(::splitSegmentNow) },
-                                onToggleReplay = { s?.let(::toggleReplayBuffer) },
-                                onSaveReplay = { s?.let(::saveReplayNow) },
-                                onForwardCapture = { s?.let(::startForwardCapture) },
-                                onOpenInBrowser = { s?.let(::openStreamerInBrowser) },
-                                modifier = modifier,
-                            )
-                        }
+                                }
+                            },
+                            onDragCancel = {
+                                draggingFromSlot = null
+                                dragHoverSlot = null
+                            },
+                            onWheelVolumeDelta = { delta ->
+                                MultiViewController.adjustSlotVolumeBy(slotIdx, delta, unmuteOnRaise = delta > 0f)?.let { next ->
+                                    wheelVolumeHud = slotIdx to (next * 100f).roundToInt()
+                                }
+                            },
+                            onPickStreamer = { pickerSlotIndex = slotIdx },
+                            onSelectAudio = {
+                                if (isFreeformWindow) MultiViewController.bringFreeformSlotToFront(slotIdx)
+                                MultiViewController.selectAudioSlot(slotIdx)
+                            },
+                            onVolumeChange = { MultiViewController.setSlotVolume(slotIdx, it, persist = false) },
+                            onVolumeCommit = { MultiViewController.commitSlotVolume() },
+                            onToggleScaleMode = { MultiViewController.toggleSlotScaleMode(slotIdx) },
+                            onCatchUpLatency = {
+                                if (MultiViewController.triggerSlotCatchUp(slotIdx)) {
+                                    feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "正在平滑追齐最新直播…"))
+                                }
+                            },
+                            onSwitchNextLine = {
+                                MultiViewController.switchSlotNextLine(slotIdx)
+                                feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "正在切换至下一条直播线路…"))
+                            },
+                            onRotate90 = { MultiViewController.rotateSlot90(slotIdx) },
+                            onToggleMirror = { MultiViewController.toggleSlotMirror(slotIdx) },
+                            onCycleZoom = {
+                                val nextZoom = MultiViewController.cycleSlotZoom(slotIdx)
+                                if (nextZoom != null) {
+                                    feedback = FeedbackMessage(
+                                        DesktopFeedbackTone.Info,
+                                        if (nextZoom <= 1.01f) I18nCatalog.tr(language, "已恢复原始缩放 (1.0×)")
+                                        else I18nCatalog.format(language, "画面局部放大：{0}×", String.format(java.util.Locale.ROOT, "%.1f", nextZoom)),
+                                    )
+                                }
+                            },
+                            onToggleNightDim = { MultiViewController.toggleSlotNightDim(slotIdx) },
+                            onResetVisualTransform = { MultiViewController.resetSlotVisualTransform(slotIdx) },
+                            onSelectQualityPresetOverride = { preset ->
+                                MultiViewController.setSlotQualityPresetOverride(slotIdx, preset)
+                                val labelText = when (preset) {
+                                    null -> I18nCatalog.tr(language, "跟随全局")
+                                    MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
+                                    MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
+                                    MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
+                                }
+                                feedback = FeedbackMessage(
+                                    DesktopFeedbackTone.Info,
+                                    I18nCatalog.format(language, "第 {0} 格性能画质：{1}", slotIdx + 1, labelText),
+                                )
+                            },
+                            onSelectStreamQualityOverride = { qCode, qLabel ->
+                                MultiViewController.setSlotStreamQualityOverride(slotIdx, qCode)
+                                feedback = FeedbackMessage(
+                                    DesktopFeedbackTone.Info,
+                                    I18nCatalog.format(language, "第 {0} 格直播清晰度：{1}", slotIdx + 1, qLabel),
+                                )
+                            },
+                            onTogglePause = { toggleSlotPauseWithToast(slotIdx) },
+                            onSnapshot = { captureSlotSnapshot(slotIdx) },
+                            onOpenSnapshotFolder = ::openSnapshotFolder,
+                            onToggleFocus = {
+                                if (isFocusedTile) MultiViewController.clearFocusSlot()
+                                else MultiViewController.toggleFocusSlot(slotIdx)
+                            },
+                            onPromoteToHero = { MultiViewController.promoteSlotToHeroAndListen(slotIdx) },
+                            onToggleDanmaku = { MultiViewController.toggleSlotDanmaku(slotIdx) },
+                            danmakuStyle = tileDanmakuStyle,
+                            onToggleDanmakuDisplayMode = {
+                                val nextTileMode = if (tileDanmakuStyle.displayMode == DanmakuDisplayMode.CHAT_STREAM) {
+                                    DanmakuDisplayMode.SCROLLING
+                                } else {
+                                    DanmakuDisplayMode.CHAT_STREAM
+                                }
+                                MultiViewController.setSlotDanmakuDisplayModeOverride(slotIdx, nextTileMode)
+                                val modeLabel = if (nextTileMode == DanmakuDisplayMode.CHAT_STREAM) {
+                                    I18nCatalog.tr(language, "右侧聊天流")
+                                } else {
+                                    I18nCatalog.tr(language, "传统滚动")
+                                }
+                                feedback = FeedbackMessage(
+                                    DesktopFeedbackTone.Info,
+                                    I18nCatalog.format(language, "第 {0} 格弹幕模式：{1}", slotIdx + 1, modeLabel),
+                                )
+                            },
+                            onRefresh = { MultiViewController.refreshSlot(slotIdx) },
+                            onRemove = { MultiViewController.assignSlot(slotIdx, null) },
+                            onToggleRecord = { s?.let(::toggleRecord) },
+                            onAddMarker = { s?.let(::addLiveMarker) },
+                            onSplitSegment = { s?.let(::splitSegmentNow) },
+                            onToggleReplay = { s?.let(::toggleReplayBuffer) },
+                            onSaveReplay = { s?.let(::saveReplayNow) },
+                            onForwardCapture = { s?.let(::startForwardCapture) },
+                            onOpenInBrowser = { s?.let(::openStreamerInBrowser) },
+                            onOpenStreamExternal = { s?.let { openStreamInExternalPlayer(it, tile) } },
+                            onOpenDanmakuStyle = if (isPipWindow) null else ({ danmakuPopoverOpen = true }),
+                            modifier = Modifier.fillMaxSize(),
+                        )
                     }
                 }
 
-                AnimatedVisibility(visible = drawerOpen) {
+                AnimatedVisibility(
+                    visible = drawerOpen && !isPipWindow,
+                    enter = slideInHorizontally(tween(220, easing = AppMotion.EaseDrawer)) { it / 2 } +
+                        fadeIn(tween(160, easing = AppMotion.EaseOutFluid)),
+                    exit = slideOutHorizontally(tween(150, easing = AppMotion.EaseOutFluid)) { it / 2 } +
+                        fadeOut(tween(120, easing = AppMotion.EaseOutFluid)),
+                ) {
                     MultiViewStreamerDrawer(
                         streamers = streamers,
                         statuses = statuses,
                         directory = directory,
                         liveStateByStreamerId = liveStateByStreamerId,
                         allowMotion = allowMotion,
+                        activeTab = drawerTab,
+                        onSelectTab = { drawerTab = it },
+                        alertKeywords = mvState.alertKeywords,
+                        onUpdateAlertKeywords = MultiViewController::setAlertKeywords,
+                        onJumpToSlot = { slotIdx ->
+                            MultiViewController.focusOrSelectDigitSlot(slotIdx)
+                        },
+                        onOpenDanmakuStyle = { danmakuPopoverOpen = true },
+                        onClearWallChat = MultiViewController::clearWallChatMessages,
                         assignedSlotById = remember(mvState.tiles) {
                             mvState.tiles.mapNotNull { t -> t.streamerId?.let { it to t.slotIndex } }.toMap()
                         },
@@ -1167,14 +1576,80 @@ fun MultiViewScreen(
                                 feedback = FeedbackMessage(DesktopFeedbackTone.Success, msg)
                             }
                         },
+                        onStartDragStreamer = { streamer, label, rootPos ->
+                            draggingDrawerStreamer = streamer to label
+                            drawerDragPointerPos = rootPos
+                            dragHoverSlot = slotBounds.entries.firstOrNull { (idx, rect) ->
+                                idx in 0 until mvState.layout.slotCount && rect.contains(rootPos)
+                            }?.key
+                        },
+                        onDragStreamerPosition = { rootPos ->
+                            drawerDragPointerPos = rootPos
+                            dragHoverSlot = slotBounds.entries.firstOrNull { (idx, rect) ->
+                                idx in 0 until mvState.layout.slotCount && rect.contains(rootPos)
+                            }?.key
+                        },
+                        onDropStreamer = {
+                            val dropped = draggingDrawerStreamer
+                            val targetSlot = dragHoverSlot
+                            draggingDrawerStreamer = null
+                            drawerDragPointerPos = null
+                            dragHoverSlot = null
+                            if (dropped != null && targetSlot != null) {
+                                MultiViewController.assignSlot(targetSlot, dropped.first.id)
+                                feedback = FeedbackMessage(
+                                    DesktopFeedbackTone.Success,
+                                    I18nCatalog.format(language, "已将 {0} 放入第 {1} 格", dropped.second, targetSlot + 1),
+                                )
+                            }
+                        },
+                        onCancelDragStreamer = {
+                            draggingDrawerStreamer = null
+                            drawerDragPointerPos = null
+                            dragHoverSlot = null
+                        },
                         onClose = { drawerOpen = false },
                     )
                 }
             }
         }
 
+        // 极简悬浮画中画（PiP）无边框边缘缩放与悬停微控胶囊
+        if (isPipWindow) {
+            val pipWin = LocalWindowDragScope.current?.window
+            PipWindowEdgeResizer(
+                window = pipWin,
+                onBoundsCommitted = MultiViewController::savePipBounds,
+            )
+            PipFloatingControlBar(
+                visible = pipHovered && !mvState.pipClickThrough,
+                globalMuted = mvState.globalMuted,
+                opacity = mvState.pipOpacity,
+                clickThrough = mvState.pipClickThrough,
+                clickThroughHotkey = if (mvState.hotkeysEnabled) mvState.hotkeyClickThrough else "",
+                window = pipWin,
+                onToggleMute = MultiViewController::toggleGlobalMute,
+                onNextAudio = { MultiViewController.cycleNextAudioSlot() },
+                onCycleOpacity = {
+                    val nextAlpha = when {
+                        mvState.pipOpacity > 0.90f -> 0.85f
+                        mvState.pipOpacity > 0.72f -> 0.65f
+                        mvState.pipOpacity > 0.52f -> 0.45f
+                        else -> 1.0f
+                    }
+                    MultiViewController.setPipOpacity(nextAlpha)
+                },
+                onToggleClickThrough = { MultiViewController.setPipClickThrough(!mvState.pipClickThrough) },
+                onExpandToPopout = { MultiViewController.setPoppedOut(true) },
+                onDockToMain = onDockToMain,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp),
+            )
+        }
+
         // 真全屏沉浸模式下：仅在顶栏收起时启用顶部 12dp 触发条，防抖动并锁定菜单/弹窗打开期不收起
-        if (isFullscreen) {
+        if (isFullscreen && !isPipWindow) {
             if (!fullscreenBarRevealed) {
                 Box(
                     modifier = Modifier
@@ -1201,11 +1676,18 @@ fun MultiViewScreen(
                 BroadcastToolbar(
                     mvState = mvState,
                     liveCount = liveCount,
+                    wallSessionKeys = wallSessionKeys,
                     drawerOpen = drawerOpen,
                     scenesMenuOpen = scenesMenuOpen,
                     onScenesMenuOpenChange = { scenesMenuOpen = it },
                     autoMenuOpen = autoMenuOpen,
                     onAutoMenuOpenChange = { autoMenuOpen = it },
+                    danmakuPopoverOpen = danmakuPopoverOpen,
+                    onDanmakuPopoverOpenChange = { danmakuPopoverOpen = it },
+                    roomDanmakuStyle = roomDanmakuStyle,
+                    roomDanmakuFilter = roomDanmakuFilter,
+                    onDanmakuStyleChange = MultiViewController::setDanmakuStyleOverride,
+                    onDanmakuFilterChange = MultiViewController::setDanmakuFilterOverride,
                     isPopoutWindow = isPopoutWindow,
                     isFullscreen = true,
                     onSelectLayout = MultiViewController::setLayout,
@@ -1215,8 +1697,19 @@ fun MultiViewScreen(
                         MultiViewController.setScaleMode(next)
                     },
                     onToggleDirectorCut = { MultiViewController.setDirectorCutMode(!mvState.directorCutMode) },
-                    danmakuDisplayMode = danmakuStyle.displayMode,
+                    danmakuDisplayMode = effectiveDanmakuDisplayMode,
                     onToggleDanmakuDisplayMode = onToggleDanmakuDisplayMode,
+                    onSetAllDanmaku = { enabled ->
+                        MultiViewController.setAllSlotsDanmaku(enabled)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (enabled) I18nCatalog.tr(language, "已开启全部格位弹幕") else I18nCatalog.tr(language, "已关闭全部格位弹幕"),
+                        )
+                    },
+                    onArrangeFreeform = {
+                        MultiViewController.arrangeFreeformGrid()
+                        feedback = FeedbackMessage(DesktopFeedbackTone.Info, I18nCatalog.tr(language, "已整齐排列所有自由窗口"))
+                    },
                     onFillLive = {
                         val added = MultiViewController.fillLiveStreamers()
                         feedback = if (added > 0) {
@@ -1228,12 +1721,48 @@ fun MultiViewScreen(
                     onToggleAutoFill = { MultiViewController.setAutoFillLive(!mvState.autoFillLive) },
                     onToggleAutoReplaceOffline = { MultiViewController.setAutoReplaceOffline(!mvState.autoReplaceOffline) },
                     onToggleAutoFocusOnSurge = { MultiViewController.setAutoFocusOnSurge(!mvState.autoFocusOnSurge) },
+                    onToggleAutoPeakMark = { MultiViewController.setAutoPeakMarkOnSurge(!mvState.autoPeakMarkOnSurge) },
+                    onToggleAutoCatchUp = { MultiViewController.setAutoCatchUpLatency(!mvState.autoCatchUpLatency) },
+                    onToggleStreamHealthHud = { MultiViewController.setShowStreamHealthHud(!mvState.showStreamHealthHud) },
+                    onToggleAudioNormalize = {
+                        val next = !mvState.audioNormalizeEnabled
+                        MultiViewController.setAudioNormalizeEnabled(next)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (next) I18nCatalog.tr(language, "已开启响度均衡（防爆音）") else I18nCatalog.tr(language, "已关闭响度均衡"),
+                        )
+                    },
+                    onToggleMultiListenDucking = {
+                        val next = !mvState.multiListenDuckingEnabled
+                        MultiViewController.setMultiListenDucking(next)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (next) I18nCatalog.tr(language, "已开启混听自动压低副格音量") else I18nCatalog.tr(language, "已关闭混听自动降音"),
+                        )
+                    },
+                    onWallSyncMarker = ::openWallSyncMarkerDialog,
+                    onWallSyncSplit = ::splitAllWallSegments,
+                    onWallSyncReplay = ::saveAllWallReplays,
+                    onOpenGlobalHotkeys = { showGlobalHotkeysDialog = true },
+                    onEnterPip = { MultiViewController.setPipMode(true) },
+                    onSetAllPaused = { paused ->
+                        MultiViewController.setAllSlotsPaused(paused)
+                        feedback = FeedbackMessage(
+                            DesktopFeedbackTone.Info,
+                            if (paused) I18nCatalog.tr(language, "已暂停全部格位画面省流") else I18nCatalog.tr(language, "已恢复全部格位画面"),
+                        )
+                    },
                     onOpenShortcuts = { showShortcutsDialog = true },
                     onOpenSnapshots = ::openSnapshotFolder,
                     onSetSoloMode = MultiViewController::setSoloMode,
                     onToggleGlobalMute = MultiViewController::toggleGlobalMute,
                     onToggleDrawer = { drawerOpen = !drawerOpen },
-                    onClearAll = MultiViewController::clearAllSlots,
+                    onClearAll = {
+                        val snap = MultiViewController.clearAllSlotsWithUndo()
+                        if (snap != null) {
+                            pendingClearUndo = snap
+                        }
+                    },
                     onOpenSaveScene = { showSaveSceneDialog = true },
                     onApplyScene = { scene ->
                         if (MultiViewController.applyScene(scene.id)) {
@@ -1247,6 +1776,66 @@ fun MultiViewScreen(
                         if (isPopoutWindow) onDockToMain() else MultiViewController.setPoppedOut(true)
                     },
                     onExitFocus = MultiViewController::clearFocusSlot,
+                )
+            }
+        }
+
+        // 抽屉拖放上墙悬浮跟随预览卡
+        val draggedItem = draggingDrawerStreamer
+        val dragPos = drawerDragPointerPos
+        if (draggedItem != null && dragPos != null) {
+            Row(
+                modifier = Modifier
+                    .offset { IntOffset((dragPos.x - 64f).roundToInt(), (dragPos.y - 20f).roundToInt()) }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xE611161F))
+                    .border(1.dp, AppleColors.Accent, RoundedCornerShape(999.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(PlatformBrand.colorOf(draggedItem.first.platform)),
+                )
+                Text(
+                    text = draggedItem.second,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // 清空全部格位 4 秒防手滑撤销胶囊
+        pendingClearUndo?.let { snap ->
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = if (feedback != null || pendingClipBanner != null) 66.dp else 16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AppleColors.CardBackground.copy(alpha = 0.96f))
+                    .border(0.8.dp, AppleColors.HairlineBorderLight, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = tr("已清空监控室格位"),
+                    fontSize = 12.sp,
+                    color = AppleColors.LabelPrimary,
+                )
+                ToolbarCompactChip(
+                    text = tr("撤销"),
+                    icon = Icons.AutoMirrored.Filled.Undo,
+                    active = true,
+                    onClick = {
+                        MultiViewController.restoreClearedSlots(snap)
+                        pendingClearUndo = null
+                    },
                 )
             }
         }
@@ -1312,17 +1901,62 @@ fun MultiViewScreen(
             onDismiss = { showShortcutsDialog = false },
         )
     }
+
+    markerDialogTarget?.let { target ->
+        MultiViewQuickMarkerDialog(
+            targetTitle = target.title,
+            isWallSync = target.isWallSync,
+            wallRecordingCount = target.wallRecCount,
+            onSubmit = { label ->
+                markerDialogTarget = null
+                if (target.isWallSync) {
+                    submitWallSyncMarker(label)
+                } else {
+                    target.streamer?.let { submitSingleLiveMarker(it, label) }
+                }
+            },
+            onDismiss = { markerDialogTarget = null },
+        )
+    }
+
+    if (showGlobalHotkeysDialog) {
+        MultiViewGlobalHotkeysDialog(
+            mvState = mvState,
+            onSave = { enabled, mute, nextAudio, marker, snapshot, clickThrough ->
+                MultiViewController.setMultiViewHotkeys(
+                    enabled = enabled,
+                    mute = mute,
+                    nextAudio = nextAudio,
+                    marker = marker,
+                    snapshot = snapshot,
+                    clickThrough = clickThrough,
+                )
+                feedback = FeedbackMessage(
+                    DesktopFeedbackTone.Success,
+                    if (enabled) I18nCatalog.tr(language, "已保存并应用监控室全局热键") else I18nCatalog.tr(language, "已停用监控室全局热键"),
+                )
+            },
+            onDismiss = { showGlobalHotkeysDialog = false },
+        )
+    }
 }
 
 @Composable
 private fun BroadcastToolbar(
     mvState: com.liverec.desktop.multiview.MultiViewUiState,
     liveCount: Int,
+    wallSessionKeys: Set<String>,
     drawerOpen: Boolean,
     scenesMenuOpen: Boolean,
     onScenesMenuOpenChange: (Boolean) -> Unit,
     autoMenuOpen: Boolean,
     onAutoMenuOpenChange: (Boolean) -> Unit,
+    danmakuPopoverOpen: Boolean,
+    onDanmakuPopoverOpenChange: (Boolean) -> Unit,
+    roomDanmakuStyle: DanmakuStyleConfig,
+    roomDanmakuFilter: DanmakuFilterConfig,
+    onDanmakuStyleChange: (DanmakuStyleConfig) -> Unit,
+    onDanmakuFilterChange: (DanmakuFilterConfig) -> Unit,
     isPopoutWindow: Boolean,
     isFullscreen: Boolean,
     onSelectLayout: (MultiViewLayout) -> Unit,
@@ -1331,10 +1965,23 @@ private fun BroadcastToolbar(
     onToggleDirectorCut: () -> Unit,
     danmakuDisplayMode: DanmakuDisplayMode,
     onToggleDanmakuDisplayMode: () -> Unit,
+    onSetAllDanmaku: (Boolean) -> Unit,
+    onArrangeFreeform: () -> Unit,
     onFillLive: () -> Unit,
     onToggleAutoFill: () -> Unit,
     onToggleAutoReplaceOffline: () -> Unit,
     onToggleAutoFocusOnSurge: () -> Unit,
+    onToggleAutoPeakMark: () -> Unit,
+    onToggleAutoCatchUp: () -> Unit,
+    onToggleStreamHealthHud: () -> Unit,
+    onToggleAudioNormalize: () -> Unit,
+    onToggleMultiListenDucking: () -> Unit,
+    onWallSyncMarker: () -> Unit,
+    onWallSyncSplit: () -> Unit,
+    onWallSyncReplay: () -> Unit,
+    onOpenGlobalHotkeys: () -> Unit,
+    onEnterPip: () -> Unit,
+    onSetAllPaused: (Boolean) -> Unit,
     onOpenShortcuts: () -> Unit,
     onOpenSnapshots: () -> Unit,
     onSetSoloMode: (Boolean) -> Unit,
@@ -1365,48 +2012,51 @@ private fun BroadcastToolbar(
             .fillMaxWidth()
             .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f)),
     ) {
-        // 主窗口非全屏模式：顶部独立 38dp 专属标题拖动条（整片空白随便拖动/双击最大化 + 独立窗与原生窗控键），
-        // 彻底避免功能按钮挤占拖动区。
+        // 主窗口非全屏模式：顶部 56dp 专属标题拖动条（与侧栏及全站 DesktopTopBar 严格齐平，彻底消除 18dp 台阶错位）。
         if (showTitleDragBar) {
+            val titleBarBg = if (AppleColors.isDark) AppleColors.SidebarBackground else Color(0xFFFAFBFD)
             WindowDragHandleArea(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .background(AppleColors.CardBackground)
+                    .height(56.dp)
+                    .background(titleBarBg)
                     .testTag("multiview-window-drag-bar"),
                 onDoubleClick = chromeActions?.onToggleMaximize,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 16.dp, end = titleEndPadding),
+                        .padding(start = 24.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
                             text = tr("多画面监控室"),
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.Bold,
                             color = AppleColors.LabelPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Box(
                             modifier = Modifier
-                                .width(1.dp)
-                                .height(11.dp)
+                                .width(1.5.dp)
+                                .height(12.dp)
+                                .clip(CircleShape)
                                 .background(AppleColors.HairlineBorderLight),
                         )
                         Text(
                             text = "$assignedCount/${mvState.layout.slotCount}",
-                            fontSize = 11.5.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
-                            color = AppleColors.LabelSecondary,
+                            color = AppleColors.LabelTertiary,
                             maxLines = 1,
                         )
+                        MultiViewRecordingThroughputBadge(wallSessionKeys = wallSessionKeys)
                     }
                     Spacer(Modifier.weight(1f))
                     Row(
@@ -1421,20 +2071,26 @@ private fun BroadcastToolbar(
                                 onClick = onTogglePopout,
                             )
                         }
+                        ToolbarIconAction(
+                            icon = Icons.Outlined.PictureInPictureAlt,
+                            tooltip = tr("极简悬浮画中画 (PiP)"),
+                            tint = AppleColors.LabelSecondary,
+                            onClick = onEnterPip,
+                        )
                         if (chromeActions != null) {
                             Box(
                                 modifier = Modifier
-                                    .padding(horizontal = 4.dp)
+                                    .padding(horizontal = 2.dp)
                                     .width(0.8.dp)
-                                    .height(16.dp)
-                                    .background(AppleColors.HairlineBorderLight.copy(alpha = 0.7f)),
+                                    .height(15.dp)
+                                    .background(AppleColors.HairlineBorderLight.copy(alpha = 0.55f)),
                             )
                             WindowCaptionButtons()
                         }
                     }
                 }
             }
-            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.65f), thickness = 0.7.dp)
+            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
         }
 
         BoxWithConstraints(
@@ -1443,7 +2099,7 @@ private fun BroadcastToolbar(
                 .height(controlsHeight)
                 .testTag("multiview-controls-bar"),
         ) {
-            val compactLeft = maxWidth < 820.dp
+            val compactLeft = maxWidth < 840.dp
             val showShortcutIcon = maxWidth >= 720.dp
             Row(
                 modifier = Modifier
@@ -1452,7 +2108,7 @@ private fun BroadcastToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // 左侧监控控制区：已与窗口标题/窗控键分离，常规窗口舒展显示全文字胶囊，极窄窗自动折为图标防裁切
+                // 左侧监控控制区：去边框降噪的演播室工具条，窄窗自动折为图标胶囊防裁切
                 Row(
                     modifier = Modifier
                         .weight(1f)
@@ -1464,7 +2120,7 @@ private fun BroadcastToolbar(
                         modifier = Modifier
                             .horizontalScroll(leftScroll, enabled = leftScroll.maxValue > 0),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                     if (mvState.focusedSlotIndex != null) {
                         if (compactLeft) {
@@ -1484,17 +2140,17 @@ private fun BroadcastToolbar(
                         }
                     }
 
-                    // 图形化微缩布局切换组（Dock 波浪放大）
+                    // 图形化微缩布局切换组（8 种网格/竖屏联排 + 自由窗口模式，Dock 波浪放大）
                     DockScope(preset = DockPreset.CompactToolbar) { layoutDock ->
                     Row(
                         modifier = Modifier
                             .guideAnchor(GuideAnchorId.MULTIVIEW_LAYOUT_PICKER)
                             .clip(RoundedCornerShape(7.dp))
-                            .background(AppleColors.SurfaceElevated)
-                            .border(0.6.dp, AppleColors.HairlineBorder, RoundedCornerShape(7.dp))
+                            .background(AppleColors.SubPanelBackground)
+                            .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
                             .padding(2.dp)
                             .dockPointerTrack(layoutDock),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MultiViewLayout.entries.forEach { preset ->
@@ -1517,11 +2173,14 @@ private fun BroadcastToolbar(
                                 MultiViewLayout.GRID_2X2 -> "2×2"
                                 MultiViewLayout.ONE_PLUS_FIVE -> "1+5"
                                 MultiViewLayout.GRID_3X3 -> "3×3"
+                                MultiViewLayout.STRIP_1X3 -> tr("竖屏 3 联（1×3）")
+                                MultiViewLayout.STRIP_1X4 -> tr("竖屏 4 联（1×4）")
+                                MultiViewLayout.FREEFORM -> tr("自由窗口（任意拖动与调节大小）")
                             }
                             AppTooltip(tip) {
                                 Box(
                                     modifier = Modifier
-                                        .size(width = 26.dp, height = 22.dp)
+                                        .size(width = 22.dp, height = 22.dp)
                                         .desktopFluidScale(
                                             presetInteraction,
                                             hoverScale = 1.14f,
@@ -1545,13 +2204,24 @@ private fun BroadcastToolbar(
                                     LayoutMiniGlyph(
                                         layout = preset,
                                         color = if (selected) Color.White else if (presetHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
-                                        modifier = Modifier.size(16.dp, 12.dp),
+                                        modifier = Modifier.size(14.5.dp, 10.5.dp),
                                     )
                                 }
                             }
                         }
                     }
                     }
+
+                    if (mvState.layout == MultiViewLayout.FREEFORM) {
+                        ToolbarCompactIconButton(
+                            icon = Icons.Outlined.AutoAwesomeMosaic,
+                            tooltip = tr("一键整齐排列自由窗口"),
+                            active = false,
+                            onClick = onArrangeFreeform,
+                        )
+                    }
+
+                    ToolbarHairlineSeparator()
 
                     // 场景预设下拉
                     Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_SCENES_BUTTON)) {
@@ -1618,15 +2288,15 @@ private fun BroadcastToolbar(
                     // 画质减负档位（循环切换紧凑胶囊，窄屏自动折叠为图标按钮）
                     Row(
                         modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_QUALITY_SCALE_GROUP),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                     val qualityLabel = when (mvState.qualityPreset) {
                         MultiViewQualityPreset.ECO -> I18nCatalog.tr(language, "省资源")
-                        MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡画质")
-                        MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清画质")
+                        MultiViewQualityPreset.BALANCED -> I18nCatalog.tr(language, "均衡")
+                        MultiViewQualityPreset.HIGH -> I18nCatalog.tr(language, "高清")
                     }
-                    val qualityTip = tr("点击切换画质档位（省资源 / 均衡 / 高清）")
+                    val qualityTip = tr("点击切换全局画质档位（省资源 / 均衡 / 高清；单个窗口可单独调整）")
                     val onCycleQuality: () -> Unit = {
                         val next = when (mvState.qualityPreset) {
                             MultiViewQualityPreset.ECO -> MultiViewQualityPreset.BALANCED
@@ -1666,7 +2336,7 @@ private fun BroadcastToolbar(
                     } else {
                         AppTooltip(scaleTip) {
                             ToolbarCompactChip(
-                                text = if (isCover) tr("裁切铺满") else tr("适应"),
+                                text = if (isCover) tr("铺满") else tr("适应"),
                                 icon = if (isCover) Icons.Default.CropFree else Icons.Default.AspectRatio,
                                 active = isCover,
                                 onClick = onToggleScaleMode,
@@ -1675,8 +2345,8 @@ private fun BroadcastToolbar(
                     }
 
                     val isChatStreamMode = danmakuDisplayMode == DanmakuDisplayMode.CHAT_STREAM
-                    val danmakuModeLabel = if (isChatStreamMode) tr("右侧聊天流") else tr("传统滚动")
-                    val danmakuModeTip = tr("点击切换全局弹幕模式（传统滚动 / 右侧聊天流，与播放器及压制联动）")
+                    val danmakuModeLabel = if (isChatStreamMode) tr("聊天流") else tr("滚动弹幕")
+                    val danmakuModeTip = tr("点击切换监控室弹幕模式（传统滚动 / 右侧聊天流，独立于录播压制设置）")
                     val danmakuModeIcon = if (isChatStreamMode) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Outlined.Subtitles
                     if (compactLeft) {
                         ToolbarCompactIconButton(
@@ -1713,7 +2383,7 @@ private fun BroadcastToolbar(
                         )
                     }
 
-                    // 1+2 / 1+5 导播切台模式：点小格直切主画面并切声（单画面 1 格无副屏不显示）
+                    // 1+2 / 1+5 导播切台模式：点小格直切主画面并切声（单画面与自由窗口无固定副屏不显示）
                     if (mvState.layout.supportsDirectorCut) {
                         val cutTip = tr("导播切台模式：点小格直接切上主画面并切声")
                         if (compactLeft) {
@@ -1736,8 +2406,15 @@ private fun BroadcastToolbar(
                     }
                     }
 
-                    // 自动上墙策略菜单（合并「空位自动补入」「下播 25 秒自动替换」与「高能自动切声/切主屏」，不额外占用顶栏宽度）
-                    val autoActive = mvState.autoFillLive || mvState.autoReplaceOffline || mvState.autoFocusOnSurge
+                    // 自动上墙策略与监控室增强菜单
+                    val autoActive = mvState.autoFillLive ||
+                        mvState.autoReplaceOffline ||
+                        mvState.autoFocusOnSurge ||
+                        mvState.autoPeakMarkOnSurge ||
+                        mvState.autoCatchUpLatency ||
+                        mvState.showStreamHealthHud ||
+                        mvState.audioNormalizeEnabled ||
+                        mvState.multiListenDuckingEnabled
                     val autoTip = tr("自动补入与下播替换设置")
                     Box(modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_AUTO_MENU)) {
                         if (compactLeft) {
@@ -1757,6 +2434,16 @@ private fun BroadcastToolbar(
                                 )
                             }
                         }
+                        DanmakuControlPopover(
+                            expanded = danmakuPopoverOpen,
+                            onDismissRequest = { onDanmakuPopoverOpenChange(false) },
+                            style = roomDanmakuStyle,
+                            filter = roomDanmakuFilter,
+                            onStyleChange = onDanmakuStyleChange,
+                            onFilterChange = onDanmakuFilterChange,
+                            subtitle = tr("仅作用于监控室实时弹幕，不影响主播放器与录播压制"),
+                            useDarkTheme = AppleColors.isDark,
+                        )
                         DropdownMenu(
                             expanded = autoMenuOpen,
                             onDismissRequest = { onAutoMenuOpenChange(false) },
@@ -1771,9 +2458,7 @@ private fun BroadcastToolbar(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                onClick = {
-                                    onToggleAutoFill()
-                                },
+                                onClick = { onToggleAutoFill() },
                             )
                             DropdownMenuItem(
                                 text = { Text(tr("下播 25 秒自动替换其他在播"), fontSize = 12.5.sp) },
@@ -1785,9 +2470,7 @@ private fun BroadcastToolbar(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
-                                onClick = {
-                                    onToggleAutoReplaceOffline()
-                                },
+                                onClick = { onToggleAutoReplaceOffline() },
                             )
                             DropdownMenuItem(
                                 text = { Text(tr("高能爆发自动切声 / 切主屏"), fontSize = 12.5.sp) },
@@ -1799,11 +2482,151 @@ private fun BroadcastToolbar(
                                         modifier = Modifier.size(16.dp),
                                     )
                                 },
+                                onClick = { onToggleAutoFocusOnSurge() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("高能爆发自动写入录制标记"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.autoPeakMarkOnSurge) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.autoPeakMarkOnSurge) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = { onToggleAutoPeakMark() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("自动防延迟漂移（平滑追齐直播）"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.autoCatchUpLatency) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.autoCatchUpLatency) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = { onToggleAutoCatchUp() },
+                            )
+                            HorizontalDivider(color = AppleColors.HairlineBorder)
+                            DropdownMenuItem(
+                                text = { Text(tr("全墙同步高能打点…"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null, tint = StatusColors.Queued, modifier = Modifier.size(16.dp)) },
                                 onClick = {
-                                    onToggleAutoFocusOnSurge()
+                                    onAutoMenuOpenChange(false)
+                                    onWallSyncMarker()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全墙同步切分段"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.ContentCut, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onWallSyncSplit()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全墙同步保存即时回放"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.Replay, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onWallSyncReplay()
                                 },
                             )
                             HorizontalDivider(color = AppleColors.HairlineBorder)
+                            DropdownMenuItem(
+                                text = { Text(tr("显示流健康遥测浮层 (I)"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.showStreamHealthHud) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.showStreamHealthHud) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = { onToggleStreamHealthHud() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("响度均衡（防爆音）"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.audioNormalizeEnabled) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.audioNormalizeEnabled) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = { onToggleAudioNormalize() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("混听自动压低副格音量 (25%)"), fontSize = 12.5.sp) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (mvState.multiListenDuckingEnabled) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                        contentDescription = null,
+                                        tint = if (mvState.multiListenDuckingEnabled) AppleColors.Accent else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                },
+                                onClick = { onToggleMultiListenDucking() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("监控室弹幕样式与屏蔽…"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.Tune, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onDanmakuPopoverOpenChange(true)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全部格位开启弹幕"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.Subtitles, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onSetAllDanmaku(true)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全部格位关闭弹幕"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.SubtitlesOff, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onSetAllDanmaku(false)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全部暂停省流"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.PauseCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onSetAllPaused(true)
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全部恢复画面"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.PlayCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onSetAllPaused(false)
+                                },
+                            )
+                            HorizontalDivider(color = AppleColors.HairlineBorder)
+                            DropdownMenuItem(
+                                text = { Text(tr("极简悬浮画中画 (PiP)"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Outlined.PictureInPictureAlt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onEnterPip()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(tr("全局热键设置…"), fontSize = 12.5.sp) },
+                                leadingIcon = { Icon(Icons.Default.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                onClick = {
+                                    onAutoMenuOpenChange(false)
+                                    onOpenGlobalHotkeys()
+                                },
+                            )
                             DropdownMenuItem(
                                 text = { Text(tr("打开截图文件夹"), fontSize = 12.5.sp) },
                                 leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -1832,8 +2655,9 @@ private fun BroadcastToolbar(
                         .guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS)
                         .dockPointerTrack(rightControlsDock),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    ToolbarHairlineSeparator()
                     ToolbarCompactChip(
                         text = if (mvState.soloMode) tr("单路发声") else tr("多路混听"),
                         icon = null,
@@ -1869,6 +2693,12 @@ private fun BroadcastToolbar(
                     }
                     if (isPopoutWindow) {
                         ToolbarIconAction(
+                            icon = Icons.Outlined.PictureInPictureAlt,
+                            tooltip = tr("切换为极简悬浮画中画 (PiP)"),
+                            tint = AppleColors.LabelSecondary,
+                            onClick = onEnterPip,
+                        )
+                        ToolbarIconAction(
                             icon = Icons.Default.PushPin,
                             tooltip = if (mvState.popoutAlwaysOnTop) tr("取消窗口置顶") else tr("窗口置顶"),
                             tint = if (mvState.popoutAlwaysOnTop) AppleColors.Accent else AppleColors.LabelSecondary,
@@ -1895,8 +2725,19 @@ private fun BroadcastToolbar(
                 }
             }
         }
-        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
+        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
     }
+}
+
+@Composable
+private fun ToolbarHairlineSeparator() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 2.dp)
+            .width(0.8.dp)
+            .height(14.dp)
+            .background(AppleColors.HairlineBorderLight.copy(alpha = 0.45f)),
+    )
 }
 
 @Composable
@@ -1909,7 +2750,7 @@ private fun ToolbarCompactChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg by animateColorAsState(
-        targetValue = if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated,
+        targetValue = if (active) AppleColors.AccentSoft else Color.Transparent,
         animationSpec = AppMotion.quickTween(),
         label = "mv_chip_bg",
     )
@@ -1929,18 +2770,20 @@ private fun ToolbarCompactChip(
                 shape = chipShape,
                 tintColor = if (active) AppleColors.Accent else null,
                 fillPeakAlpha = if (AppleColors.isDark) 0.13f else 0.07f,
-                borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.42f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.54f else 0.40f,
                 minRadiusDp = 38.dp,
                 maxRadiusDp = 66.dp,
             )
-            .border(
-                0.7.dp,
-                if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
-                chipShape,
+            .then(
+                if (active) {
+                    Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.45f), chipShape)
+                } else {
+                    Modifier
+                },
             )
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 7.dp),
+            .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1972,7 +2815,7 @@ private fun ToolbarCompactIconButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
-        targetValue = if (active) AppleColors.AccentSoft else AppleColors.SurfaceElevated,
+        targetValue = if (active) AppleColors.AccentSoft else Color.Transparent,
         animationSpec = AppMotion.quickTween(),
         label = "mv_compact_icon_bg",
     )
@@ -1980,7 +2823,7 @@ private fun ToolbarCompactIconButton(
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
-                .size(width = 28.dp, height = 26.dp)
+                .size(width = 27.dp, height = 26.dp)
                 .desktopFluidScale(
                     interaction,
                     hoverScale = 1.13f,
@@ -1993,14 +2836,16 @@ private fun ToolbarCompactIconButton(
                     shape = iconShape,
                     tintColor = if (active) AppleColors.Accent else null,
                     fillPeakAlpha = if (AppleColors.isDark) 0.14f else 0.08f,
-                    borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.42f,
+                    borderPeakAlpha = if (AppleColors.isDark) 0.54f else 0.40f,
                     minRadiusDp = 28.dp,
                     maxRadiusDp = 38.dp,
                 )
-                .border(
-                    0.7.dp,
-                    if (active) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder,
-                    iconShape,
+                .then(
+                    if (active) {
+                        Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.45f), iconShape)
+                    } else {
+                        Modifier
+                    },
                 )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
@@ -2053,7 +2898,7 @@ private fun ToolbarIconAction(
 }
 
 /**
- * 图形化微缩布局图标（16x12dp 纯矢量矩形块）。
+ * 图形化微缩布局图标（15x11dp 纯矢量矩形块，含 6 种网格 + 自由窗口叠层图标）。
  */
 @Composable
 private fun LayoutMiniGlyph(
@@ -2062,12 +2907,12 @@ private fun LayoutMiniGlyph(
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        val g = 1.5.dp.toPx()
+        val g = 1.4.dp.toPx()
         val r = CornerRadius(1.2.dp.toPx())
         val w = size.width
         val h = size.height
-        fun cell(x: Float, y: Float, cw: Float, ch: Float) {
-            drawRoundRect(color = color, topLeft = Offset(x, y), size = Size(cw, ch), cornerRadius = r)
+        fun cell(x: Float, y: Float, cw: Float, ch: Float, alpha: Float = 1f) {
+            drawRoundRect(color = color.copy(alpha = alpha), topLeft = Offset(x, y), size = Size(cw, ch), cornerRadius = r)
         }
         when (layout) {
             MultiViewLayout.SINGLE -> cell(0f, 0f, w, h)
@@ -2111,71 +2956,18 @@ private fun LayoutMiniGlyph(
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MultiViewGrid(
-    layout: MultiViewLayout,
-    modifier: Modifier = Modifier,
-    tileContent: @Composable (slotIndex: Int, Modifier) -> Unit,
-) {
-    val gap = 5.dp
-    when (layout) {
-        MultiViewLayout.SINGLE -> tileContent(0, modifier)
-        MultiViewLayout.DUAL -> {
-            Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                tileContent(0, Modifier.weight(1f).fillMaxHeight())
-                tileContent(1, Modifier.weight(1f).fillMaxHeight())
+            MultiViewLayout.STRIP_1X3 -> {
+                val cw = (w - g * 2f) / 3f
+                for (col in 0..2) cell(col * (cw + g), 0f, cw, h)
             }
-        }
-        MultiViewLayout.ONE_PLUS_TWO -> {
-            Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(gap)) {
-                tileContent(0, Modifier.weight(2f).fillMaxHeight())
-                Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                    tileContent(1, Modifier.weight(1f).fillMaxWidth())
-                    tileContent(2, Modifier.weight(1f).fillMaxWidth())
-                }
+            MultiViewLayout.STRIP_1X4 -> {
+                val cw = (w - g * 3f) / 4f
+                for (col in 0..3) cell(col * (cw + g), 0f, cw, h)
             }
-        }
-        MultiViewLayout.GRID_2X2 -> {
-            Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
-                Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    tileContent(0, Modifier.weight(1f).fillMaxHeight())
-                    tileContent(1, Modifier.weight(1f).fillMaxHeight())
-                }
-                Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    tileContent(2, Modifier.weight(1f).fillMaxHeight())
-                    tileContent(3, Modifier.weight(1f).fillMaxHeight())
-                }
-            }
-        }
-        MultiViewLayout.ONE_PLUS_FIVE -> {
-            Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
-                Row(modifier = Modifier.weight(2f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    tileContent(0, Modifier.weight(2f).fillMaxHeight())
-                    Column(modifier = Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(gap)) {
-                        tileContent(1, Modifier.weight(1f).fillMaxWidth())
-                        tileContent(2, Modifier.weight(1f).fillMaxWidth())
-                    }
-                }
-                Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    tileContent(3, Modifier.weight(1f).fillMaxHeight())
-                    tileContent(4, Modifier.weight(1f).fillMaxHeight())
-                    tileContent(5, Modifier.weight(1f).fillMaxHeight())
-                }
-            }
-        }
-        MultiViewLayout.GRID_3X3 -> {
-            Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
-                for (r in 0 until 3) {
-                    Row(modifier = Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        for (c in 0 until 3) {
-                            tileContent(r * 3 + c, Modifier.weight(1f).fillMaxHeight())
-                        }
-                    }
-                }
+            MultiViewLayout.FREEFORM -> {
+                // 叠层自由窗口图标：后窗柔和半透 + 前窗清晰置顶
+                cell(0f, 0f, w * 0.62f, h * 0.66f, alpha = 0.55f)
+                cell(w * 0.34f, h * 0.30f, w * 0.66f, h * 0.70f, alpha = 1f)
             }
         }
     }
@@ -2187,15 +2979,21 @@ private fun MultiViewTileCell(
     tile: MultiViewTileSnapshot,
     streamer: Streamer?,
     displayName: String,
+    roomTitle: String?,
     recSummary: TileRecSummary?,
     replaySummary: TileReplaySummary?,
     avatarUrl: String?,
     slotCount: Int,
     isFocused: Boolean,
+    isSelected: Boolean,
+    isFreeformWindow: Boolean,
+    freeformMoveModifier: Modifier,
     directorCutEnabled: Boolean,
+    showStreamHealthHud: Boolean,
     snapshotFlash: Boolean,
     isDraggingSource: Boolean,
     isDragTarget: Boolean,
+    dragTargetLabel: String,
     wheelVolumePercent: Int?,
     onBoundsChanged: (Rect) -> Unit,
     onDragStart: () -> Unit,
@@ -2208,6 +3006,15 @@ private fun MultiViewTileCell(
     onVolumeChange: (Float) -> Unit,
     onVolumeCommit: () -> Unit,
     onToggleScaleMode: () -> Unit,
+    onCatchUpLatency: () -> Unit,
+    onSwitchNextLine: () -> Unit,
+    onRotate90: () -> Unit,
+    onToggleMirror: () -> Unit,
+    onCycleZoom: () -> Unit,
+    onToggleNightDim: () -> Unit,
+    onResetVisualTransform: () -> Unit,
+    onSelectQualityPresetOverride: (MultiViewQualityPreset?) -> Unit,
+    onSelectStreamQualityOverride: (Int?, String) -> Unit,
     onTogglePause: () -> Unit,
     onSnapshot: () -> Unit,
     onOpenSnapshotFolder: () -> Unit,
@@ -2225,35 +3032,47 @@ private fun MultiViewTileCell(
     onSaveReplay: () -> Unit,
     onForwardCapture: () -> Unit,
     onOpenInBrowser: () -> Unit,
+    onOpenStreamExternal: () -> Unit,
+    onOpenDanmakuStyle: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val language = LocalAppLanguage.current
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    var qualityMenuOpen by remember(tile.slotIndex, tile.streamerId) { mutableStateOf(false) }
+    val showChrome = hovered || qualityMenuOpen
     val isRecording = recSummary != null && recSummary.phase == Phase.RECORDING
     val isRecordingActive = recSummary != null && recSummary.phase != Phase.IDLE
     val isReplaying = replaySummary != null && replaySummary.phase == ReplayPhase.BUFFERING
     val isSurgeHot = tile.danmakuSurgeActive || replaySummary?.surgeCapturing == true
     val danmakuSupported = streamer != null && DanmakuClients.supports(streamer.platform)
+    val hasCustomQuality = tile.qualityPresetOverride != null || tile.streamQualityOverride != null
     var myBounds by remember { mutableStateOf(Rect.Zero) }
 
-    val borderColor = when {
+    val targetBorderColor = when {
         isDragTarget -> AppleColors.Accent
         isSurgeHot -> StatusColors.Queued
-        isRecording -> StatusColors.Recording
-        tile.audioEnabled -> AppleColors.Accent.copy(alpha = 0.92f)
-        hovered -> Color.White.copy(alpha = 0.32f)
-        else -> Color.White.copy(alpha = 0.10f)
+        isRecording -> StatusColors.Recording.copy(alpha = 0.88f)
+        tile.audioEnabled -> AppleColors.Accent.copy(alpha = 0.82f)
+        isSelected -> Color.White.copy(alpha = 0.44f)
+        showChrome -> Color.White.copy(alpha = 0.24f)
+        else -> Color.White.copy(alpha = 0.085f)
     }
+    val borderColor by animateColorAsState(
+        targetValue = targetBorderColor,
+        animationSpec = tween(160, easing = AppMotion.EaseOutFluid),
+        label = "tile_border_color",
+    )
     val borderWidth = when {
-        isDragTarget || isSurgeHot -> 2.2.dp
-        isRecording || tile.audioEnabled -> 1.8.dp
-        else -> 0.8.dp
+        isDragTarget || isSurgeHot -> 2.dp
+        isRecording || tile.audioEnabled -> 1.4.dp
+        isSelected || showChrome -> 1.dp
+        else -> 0.75.dp
     }
-    val shape = RoundedCornerShape(7.dp)
+    val shape = RoundedCornerShape(8.dp)
 
-    // 必须把来自 RowScope/ColumnScope 的 modifier（包含 weight）放在最外层直接子节点 Box 上，
-    // 不能放进 ContextMenuArea 内部——否则 ContextMenuArea 内部包裹层会吞掉 ParentData，导致多格比例完全坍塌。
+    // 必须把来自父容器的 modifier 放在最外层直接子节点 Box 上，
+    // 保证 ContextMenuArea 不会截断外部布局约束与测试语义边界。
     Box(
         modifier = modifier.testTag("multiview-tile-${tile.slotIndex}"),
     ) {
@@ -2271,6 +3090,31 @@ private fun MultiViewTileCell(
                         )
                         add(
                             ContextMenuItem(
+                                if (isRecordingActive) I18nCatalog.tr(language, "停止录制") else I18nCatalog.tr(language, "立即开录"),
+                            ) { onToggleRecord() },
+                        )
+                        if (isRecording) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "记录高能打点")) { onAddMarker() })
+                            add(ContextMenuItem(I18nCatalog.tr(language, "不断流切分段")) { onSplitSegment() })
+                        }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "独立画质与清晰度设置…")) { qualityMenuOpen = true })
+                        if (tile.phase == MultiViewTilePhase.PLAYING) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "无感追齐最新直播 (L)")) { onCatchUpLatency() })
+                        }
+                        if (tile.candidateLineCount > 1) {
+                            add(
+                                ContextMenuItem(
+                                    I18nCatalog.format(
+                                        language,
+                                        "切换备用线路（当前 {0}/{1}）",
+                                        tile.activeLineIndex + 1,
+                                        tile.candidateLineCount,
+                                    ),
+                                ) { onSwitchNextLine() },
+                            )
+                        }
+                        add(
+                            ContextMenuItem(
                                 if (tile.scaleMode == MultiViewScaleMode.COVER) {
                                     I18nCatalog.tr(language, "画面切换为完整适应")
                                 } else {
@@ -2278,6 +3122,34 @@ private fun MultiViewTileCell(
                                 },
                             ) { onToggleScaleMode() },
                         )
+                        val vt = tile.visualTransform
+                        add(
+                            ContextMenuItem(
+                                I18nCatalog.format(language, "旋转画面 90°（当前 {0}°）", vt.rotationDegrees),
+                            ) { onRotate90() },
+                        )
+                        add(
+                            ContextMenuItem(
+                                if (vt.mirrored) I18nCatalog.tr(language, "关闭水平镜像") else I18nCatalog.tr(language, "开启水平镜像"),
+                            ) { onToggleMirror() },
+                        )
+                        add(
+                            ContextMenuItem(
+                                I18nCatalog.format(
+                                    language,
+                                    "局部放大（当前 {0}×）",
+                                    String.format(java.util.Locale.ROOT, "%.1f", vt.zoom),
+                                ),
+                            ) { onCycleZoom() },
+                        )
+                        add(
+                            ContextMenuItem(
+                                if (vt.nightDimmed) I18nCatalog.tr(language, "关闭暗光护眼") else I18nCatalog.tr(language, "开启暗光护眼"),
+                            ) { onToggleNightDim() },
+                        )
+                        if (!vt.isDefault) {
+                            add(ContextMenuItem(I18nCatalog.tr(language, "复原画面增强")) { onResetVisualTransform() })
+                        }
                         if (tile.phase == MultiViewTilePhase.PLAYING) {
                             add(ContextMenuItem(I18nCatalog.tr(language, "截图并复制剪贴板")) { onSnapshot() })
                         }
@@ -2287,7 +3159,7 @@ private fun MultiViewTileCell(
                                 if (tile.paused) I18nCatalog.tr(language, "恢复画面") else I18nCatalog.tr(language, "暂停画面省流"),
                             ) { onTogglePause() },
                         )
-                        if (tile.slotIndex > 0 && slotCount > 1) {
+                        if (tile.slotIndex > 0 && slotCount > 1 && !isFreeformWindow) {
                             add(ContextMenuItem(I18nCatalog.tr(language, "移至主画面（第 1 格）")) { onPromoteToHero() })
                         }
                         add(ContextMenuItem(I18nCatalog.tr(language, "更换该格主播")) { onPickStreamer() })
@@ -2304,9 +3176,14 @@ private fun MultiViewTileCell(
                             }
                             add(
                                 ContextMenuItem(
-                                    I18nCatalog.format(language, "切换弹幕模式：{0}", targetModeLabel),
+                                    I18nCatalog.format(language, "本格弹幕模式：{0}", targetModeLabel),
                                 ) { onToggleDanmakuDisplayMode() },
                             )
+                            if (onOpenDanmakuStyle != null) {
+                                add(
+                                    ContextMenuItem(I18nCatalog.tr(language, "监控室弹幕样式与屏蔽…")) { onOpenDanmakuStyle() },
+                                )
+                            }
                         }
                         if (!isRecordingActive) {
                             add(
@@ -2319,6 +3196,7 @@ private fun MultiViewTileCell(
                             add(ContextMenuItem(I18nCatalog.tr(language, "立即保存即时回放")) { onSaveReplay() })
                             add(ContextMenuItem(I18nCatalog.tr(language, "前瞻抓拍（保前+续录）")) { onForwardCapture() })
                         }
+                        add(ContextMenuItem(I18nCatalog.tr(language, "用外部播放器打开直播流")) { onOpenStreamExternal() })
                         add(ContextMenuItem(I18nCatalog.tr(language, "在浏览器中打开直播间")) { onOpenInBrowser() })
                         add(ContextMenuItem(I18nCatalog.tr(language, "刷新直播流")) { onRefresh() })
                         add(ContextMenuItem(I18nCatalog.tr(language, "移出格位")) { onRemove() })
@@ -2336,7 +3214,7 @@ private fun MultiViewTileCell(
                     }
                     .alpha(if (isDraggingSource) 0.52f else 1f)
                     .clip(shape)
-                    .background(if (streamer == null) Color(0xFF0D0F14) else Color.Black)
+                    .background(if (streamer == null) Color(0xFF0C0F15) else Color(0xFF05070A))
                     .border(borderWidth, borderColor, shape)
                     .hoverable(interaction)
                     .onPointerEvent(PointerEventType.Scroll) { ev ->
@@ -2347,22 +3225,28 @@ private fun MultiViewTileCell(
                             }
                         }
                     }
-                    .pointerInput(tile.slotIndex, streamer != null, isFocused, slotCount) {
-                        if (streamer == null || isFocused || slotCount <= 1) return@pointerInput
-                        try {
-                            detectDragGestures(
-                                onDragStart = { onDragStart() },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    onDragPosition(myBounds.topLeft + change.position)
-                                },
-                                onDragEnd = { onDragFinish() },
-                                onDragCancel = { onDragCancel() },
-                            )
-                        } finally {
-                            onDragCancel()
-                        }
-                    }
+                    .then(
+                        if (isFreeformWindow) {
+                            freeformMoveModifier
+                        } else {
+                            Modifier.pointerInput(tile.slotIndex, streamer != null, isFocused, slotCount) {
+                                if (streamer == null || isFocused || slotCount <= 1) return@pointerInput
+                                try {
+                                    detectDragGestures(
+                                        onDragStart = { onDragStart() },
+                                        onDrag = { change, _ ->
+                                            change.consume()
+                                            onDragPosition(myBounds.topLeft + change.position)
+                                        },
+                                        onDragEnd = { onDragFinish() },
+                                        onDragCancel = { onDragCancel() },
+                                    )
+                                } finally {
+                                    onDragCancel()
+                                }
+                            }
+                        },
+                    )
                     .combinedClickable(
                         onClick = {
                             when {
@@ -2379,17 +3263,14 @@ private fun MultiViewTileCell(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                        .background(Color.White.copy(alpha = 0.06f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                        .padding(9.dp),
                 ) {
                     Text(
                         text = "${tile.slotIndex + 1}",
                         fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
                         style = TabularNumberStyle,
-                        color = Color.White.copy(alpha = 0.45f),
+                        color = Color.White.copy(alpha = if (hovered) 0.55f else 0.28f),
                     )
                 }
                 Column(
@@ -2397,31 +3278,42 @@ private fun MultiViewTileCell(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    val ringBg by animateColorAsState(
+                        targetValue = if (hovered) AppleColors.Accent.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.04f),
+                        animationSpec = tween(140, easing = AppMotion.EaseOutFluid),
+                        label = "empty_slot_ring",
+                    )
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(34.dp)
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = if (hovered) 0.16f else 0.07f)),
+                            .background(ringBg)
+                            .border(
+                                0.8.dp,
+                                if (hovered) AppleColors.Accent.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.12f),
+                                CircleShape,
+                            ),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = null,
-                            tint = Color.White.copy(alpha = 0.75f),
-                            modifier = Modifier.size(19.dp),
+                            tint = if (hovered) AppleColors.Accent else Color.White.copy(alpha = 0.58f),
+                            modifier = Modifier.size(17.dp),
                         )
                     }
                     Text(
                         text = tr("第 {0} 格 · 点击添加主播", tile.slotIndex + 1),
-                        fontSize = 11.5.sp,
-                        color = Color.White.copy(alpha = 0.52f),
+                        fontSize = 11.sp,
+                        color = Color.White.copy(alpha = if (hovered) 0.72f else 0.38f),
                     )
                 }
             } else {
-                // 视频画布（零重组 + Medium 抗锯齿缩放）
+                // 视频画布（零重组 + 双引擎一致画面增强变换）
                 if (tile.phase == MultiViewTilePhase.PLAYING) {
                     LiveVideoCanvas(
                         frameState = MultiViewController.frameStateFor(tile.slotIndex),
+                        visualTransform = tile.visualTransform,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -2431,12 +3323,13 @@ private fun MultiViewTileCell(
                         displayName = displayName,
                         avatarUrl = avatarUrl,
                         onRefresh = onRefresh,
+                        onSwitchNextLine = onSwitchNextLine,
                         onResume = onTogglePause,
                         modifier = Modifier.align(Alignment.Center),
                     )
                 }
 
-                // 顶部极简导播名牌条（非悬停时非常轻巧无遮挡）
+                // 顶部极简演播室名牌条：非悬停时保持克制清透，仅留核心状态；次级徽标与操作按钮悬停平滑淡显
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopStart)
@@ -2444,32 +3337,34 @@ private fun MultiViewTileCell(
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    Color.Black.copy(alpha = if (hovered) 0.76f else 0.48f),
+                                    Color.Black.copy(alpha = if (showChrome) 0.72f else 0.42f),
                                     Color.Transparent,
                                 ),
                             ),
                         )
-                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                        .padding(horizontal = 8.dp, vertical = 5.5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Text(
-                        text = "${tile.slotIndex + 1}",
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        style = TabularNumberStyle,
-                        color = Color.White.copy(alpha = 0.65f),
-                    )
+                    if (slotCount > 1) {
+                        Text(
+                            text = "${tile.slotIndex + 1}",
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TabularNumberStyle,
+                            color = Color.White.copy(alpha = if (showChrome) 0.72f else 0.45f),
+                        )
+                    }
                     if (directorCutEnabled && tile.slotIndex == 0 && !isFocused) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(AppleColors.Accent.copy(alpha = 0.90f))
+                                .background(AppleColors.Accent.copy(alpha = 0.88f))
                                 .padding(horizontal = 4.dp, vertical = 1.dp),
                         ) {
                             Text(
                                 text = "PGM",
-                                fontSize = 9.sp,
+                                fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color.White,
                                 maxLines = 1,
@@ -2478,40 +3373,109 @@ private fun MultiViewTileCell(
                     }
                     Box(
                         modifier = Modifier
-                            .size(6.dp)
+                            .size(5.5.dp)
                             .clip(CircleShape)
                             .background(PlatformBrand.colorOf(streamer.platform)),
                     )
                     Text(
                         text = displayName.ifBlank { streamer.label },
                         fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.94f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (showChrome && !roomTitle.isNullOrBlank() && myBounds.width >= 380f) {
+                        Text(
+                            text = "· $roomTitle",
+                            fontSize = 10.5.sp,
+                            color = Color.White.copy(alpha = 0.56f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 180.dp),
+                        )
+                    }
+                    // 画质独立微标：悬停或已设置独立画质时可见，点击直接展开本窗口画质菜单
                     val shownQuality = tile.qualityLabel?.takeIf { it.isNotBlank() && tile.phase == MultiViewTilePhase.PLAYING }
-                    if (shownQuality != null) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color.White.copy(alpha = 0.14f))
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                        ) {
-                            Text(
-                                text = shownQuality,
-                                fontSize = 9.5.sp,
-                                color = Color.White.copy(alpha = 0.85f),
-                                maxLines = 1,
+                    val qualityBadgeText = shownQuality ?: if (hasCustomQuality) {
+                        when (tile.effectiveQualityPreset) {
+                            MultiViewQualityPreset.ECO -> tr("省资源")
+                            MultiViewQualityPreset.BALANCED -> tr("均衡")
+                            MultiViewQualityPreset.HIGH -> tr("高清")
+                        }
+                    } else {
+                        null
+                    }
+                    if (qualityBadgeText != null && (showChrome || hasCustomQuality)) {
+                        Box {
+                            AppTooltip(tr("点击调整本窗口独立画质与清晰度")) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(
+                                            if (hasCustomQuality) AppleColors.Accent.copy(alpha = 0.24f)
+                                            else Color.White.copy(alpha = 0.12f),
+                                        )
+                                        .border(
+                                            0.5.dp,
+                                            if (hasCustomQuality) AppleColors.Accent.copy(alpha = 0.55f)
+                                            else Color.White.copy(alpha = 0.12f),
+                                            RoundedCornerShape(4.dp),
+                                        )
+                                        .clickable { qualityMenuOpen = true }
+                                        .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Text(
+                                        text = qualityBadgeText,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = if (hasCustomQuality) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (hasCustomQuality) AppleColors.Accent else Color.White.copy(alpha = 0.86f),
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            TileQualityDropdownMenu(
+                                expanded = qualityMenuOpen,
+                                onDismissRequest = { qualityMenuOpen = false },
+                                streamer = streamer,
+                                tile = tile,
+                                onSelectPreset = { preset ->
+                                    qualityMenuOpen = false
+                                    onSelectQualityPresetOverride(preset)
+                                },
+                                onSelectStreamQuality = { code, label ->
+                                    qualityMenuOpen = false
+                                    onSelectStreamQualityOverride(code, label)
+                                },
+                            )
+                        }
+                    } else if (qualityMenuOpen) {
+                        // 右键或底栏触发但无顶部角标时的锚点菜单
+                        Box {
+                            TileQualityDropdownMenu(
+                                expanded = qualityMenuOpen,
+                                onDismissRequest = { qualityMenuOpen = false },
+                                streamer = streamer,
+                                tile = tile,
+                                onSelectPreset = { preset ->
+                                    qualityMenuOpen = false
+                                    onSelectQualityPresetOverride(preset)
+                                },
+                                onSelectStreamQuality = { code, label ->
+                                    qualityMenuOpen = false
+                                    onSelectStreamQualityOverride(code, label)
+                                },
                             )
                         }
                     }
-                    if (tile.isLocalRelay) {
+                    if (tile.isLocalRelay && showChrome) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(AppleColors.Accent.copy(alpha = 0.24f))
+                                .background(AppleColors.Accent.copy(alpha = 0.22f))
                                 .padding(horizontal = 4.dp, vertical = 1.dp),
                         ) {
                             Text(
@@ -2528,7 +3492,7 @@ private fun MultiViewTileCell(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Queued.copy(alpha = 0.92f))
+                                .background(StatusColors.Queued.copy(alpha = 0.90f))
                                 .padding(horizontal = 4.5.dp, vertical = 1.dp),
                         ) {
                             Text(
@@ -2545,7 +3509,7 @@ private fun MultiViewTileCell(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(StatusColors.Queued.copy(alpha = 0.88f))
+                                .background(StatusColors.Queued.copy(alpha = 0.85f))
                                 .padding(horizontal = 4.5.dp, vertical = 1.dp),
                         ) {
                             Text(
@@ -2569,50 +3533,76 @@ private fun MultiViewTileCell(
                             imageVector = Icons.AutoMirrored.Filled.VolumeUp,
                             contentDescription = null,
                             tint = AppleColors.Accent,
-                            modifier = Modifier.size(13.dp),
+                            modifier = Modifier.size(12.5.dp),
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    if (hovered) {
-                        if (tile.slotIndex > 0 && slotCount > 1 && !isFocused) {
+                    AnimatedVisibility(
+                        visible = showChrome,
+                        enter = fadeIn(tween(130, easing = AppMotion.EaseOutFluid)),
+                        exit = fadeOut(tween(100, easing = AppMotion.EaseOutFluid)),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            if (tile.slotIndex > 0 && slotCount > 1 && !isFocused && !isFreeformWindow) {
+                                TileHudIconButton(
+                                    icon = Icons.Default.NorthWest,
+                                    tooltip = tr("移至主画面（第 1 格）"),
+                                    onClick = onPromoteToHero,
+                                )
+                            }
                             TileHudIconButton(
-                                icon = Icons.Default.NorthWest,
-                                tooltip = tr("移至主画面（第 1 格）"),
-                                onClick = onPromoteToHero,
+                                icon = Icons.Default.SwapHoriz,
+                                tooltip = tr("更换该格主播"),
+                                onClick = onPickStreamer,
+                            )
+                            TileHudIconButton(
+                                icon = Icons.Default.Refresh,
+                                tooltip = tr("刷新直播流"),
+                                onClick = onRefresh,
+                            )
+                            TileHudIconButton(
+                                icon = Icons.Default.Close,
+                                tooltip = tr("移出格位"),
+                                onClick = onRemove,
                             )
                         }
-                        TileHudIconButton(
-                            icon = Icons.Default.SwapHoriz,
-                            tooltip = tr("更换该格主播"),
-                            onClick = onPickStreamer,
-                        )
-                        TileHudIconButton(
-                            icon = Icons.Default.Refresh,
-                            tooltip = tr("刷新直播流"),
-                            onClick = onRefresh,
-                        )
-                        TileHudIconButton(
-                            icon = Icons.Default.Close,
-                            tooltip = tr("移出格位"),
-                            onClick = onRemove,
-                        )
                     }
                 }
 
-                // 常驻左下角实时 VU 音频电平条（静音格同样实时跳动，零重组纯 Canvas 绘制）
+                // 叶子级流健康遥测浮层（右上角，仅开启 HUD 时渲染，1Hz 更新零父树重组）
+                if (showStreamHealthHud && (tile.phase == MultiViewTilePhase.PLAYING || tile.phase == MultiViewTilePhase.AUDIO_ONLY)) {
+                    TileStreamHealthHud(
+                        healthState = MultiViewController.healthStateFor(tile.slotIndex),
+                        isLocalRelay = tile.isLocalRelay,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = if (showChrome) 32.dp else 28.dp, end = 8.dp),
+                    )
+                }
+
+                // 叶子级关键词雷达命中高亮边框与提醒角标（零父树重组）
+                TileKeywordAlertOverlay(
+                    slotIndex = tile.slotIndex,
+                    modifier = Modifier.fillMaxSize(),
+                )
+
+                // 左下角实时 VU 音频电平光条（libmpv + FFmpeg 双引擎均实时跳动；无声时自动静隐不留死黑条）
                 if (tile.phase == MultiViewTilePhase.PLAYING || tile.phase == MultiViewTilePhase.AUDIO_ONLY) {
                     LiveVuMeterBar(
                         levelState = MultiViewController.audioLevelStateFor(tile.slotIndex),
                         audible = tile.audioEnabled,
                         modifier = Modifier
                             .align(Alignment.BottomStart)
-                            .padding(start = 7.dp, bottom = if (hovered) 42.dp else 7.dp)
-                            .width(44.dp)
-                            .height(5.dp),
+                            .padding(start = 8.dp, bottom = if (showChrome) 42.dp else 8.dp)
+                            .width(42.dp)
+                            .height(3.5.dp),
                     )
                 }
 
-                // 双模式实时弹幕浮层（独立叶子 State 订阅，联动全局传统滚动 / 右侧聊天流样式）
+                // 双模式实时弹幕浮层（独立叶子 State 订阅，切格换位不断流且精确适配 FIT / COVER 画幅）
                 if (tile.danmakuEnabled) {
                     val density = LocalDensity.current
                     MultiViewLiveDanmakuOverlay(
@@ -2620,8 +3610,9 @@ private fun MultiViewTileCell(
                         streamerId = tile.streamerId,
                         sessionPlatform = streamer?.platform,
                         danmakuStyle = danmakuStyle,
+                        scaleMode = tile.scaleMode,
                         topHudInsetPx = with(density) { 30.dp.toPx() },
-                        bottomHudInsetPx = with(density) { (if (hovered) 46.dp else 14.dp).toPx() },
+                        bottomHudInsetPx = with(density) { (if (showChrome) 46.dp else 14.dp).toPx() },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -2632,8 +3623,8 @@ private fun MultiViewTileCell(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(999.dp))
+                            .background(Color(0xD90D1016))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2645,7 +3636,11 @@ private fun MultiViewTileCell(
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
-                            text = "$wheelVolumePercent%",
+                            text = if (!tile.audioEnabled && wheelVolumePercent > 0) {
+                                tr("已静音 · {0}%", wheelVolumePercent)
+                            } else {
+                                "$wheelVolumePercent%"
+                            },
                             fontSize = 12.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             style = TabularNumberStyle,
@@ -2654,26 +3649,28 @@ private fun MultiViewTileCell(
                     }
                 }
 
-                // 底部悬停悬浮胶囊控制条（窄格自动收起 58dp 音量滑条并允许横向微滚，避免按钮被圆角裁切；滚轮调音始终可用）
+                // 底部磨砂悬浮胶囊控制条（分组清晰 + 流畅滑入淡出）
                 val tileWidthDp = with(LocalDensity.current) { myBounds.width.toDp() }
-                val compactHoverBar = myBounds.width > 0f && tileWidthDp < 320.dp
+                val compactHoverBar = myBounds.width > 0f && tileWidthDp < 340.dp
                 AnimatedVisibility(
-                    visible = hovered,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
+                    visible = showChrome,
+                    enter = fadeIn(tween(145, easing = AppMotion.EaseOutFluid)) +
+                        slideInVertically(tween(155, easing = AppMotion.EaseOutFluid)) { 8 },
+                    exit = fadeOut(tween(110, easing = AppMotion.EaseOutFluid)) +
+                        slideOutVertically(tween(110, easing = AppMotion.EaseOutFluid)) { 6 },
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
                 ) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .border(0.7.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(999.dp))
+                            .background(Color(0xDC0D1016))
+                            .border(0.7.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = if (compactHoverBar) 6.dp else 8.dp, vertical = 3.dp),
+                            .padding(horizontal = if (compactHoverBar) 6.dp else 9.dp, vertical = 3.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (compactHoverBar) 2.dp else 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (compactHoverBar) 2.dp else 3.5.dp),
                     ) {
                         TileHudIconButton(
                             icon = if (tile.audioEnabled) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
@@ -2682,7 +3679,6 @@ private fun MultiViewTileCell(
                             onClick = onSelectAudio,
                         )
                         if (!compactHoverBar) {
-                            // 隔离音量滑条拖拽手势，避免斜向微调音量时穿透触发外层拖拽换格
                             Box(
                                 modifier = Modifier
                                     .pointerInput(Unit) {
@@ -2691,36 +3687,35 @@ private fun MultiViewTileCell(
                                         )
                                     },
                             ) {
-                                Slider(
+                                DesktopSlider(
                                     value = tile.volume,
                                     onValueChange = onVolumeChange,
                                     onValueChangeFinished = onVolumeCommit,
-                                    modifier = Modifier.width(58.dp).height(20.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = AppleColors.Accent,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f),
-                                    ),
+                                    modifier = Modifier.width(62.dp).height(20.dp),
+                                    activeTrackColor = AppleColors.Accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
                                 )
                             }
                         }
 
+                        TileDockSeparator()
+
                         TileHudIconButton(
                             icon = if (isRecordingActive) Icons.Default.StopCircle else Icons.Default.FiberManualRecord,
-                            tooltip = if (isRecordingActive) tr("停止录制") else tr("立即开录"),
+                            tooltip = if (isRecordingActive) tr("停止录制 (R)") else tr("立即开录 (R)"),
                             tint = if (isRecordingActive) StatusColors.Recording else Color.White,
                             onClick = onToggleRecord,
                         )
                         if (isRecording) {
                             TileHudIconButton(
                                 icon = Icons.Default.Flag,
-                                tooltip = tr("记录高能打点"),
+                                tooltip = tr("记录高能打点 (B)"),
                                 tint = StatusColors.Queued,
                                 onClick = onAddMarker,
                             )
                             TileHudIconButton(
                                 icon = Icons.Default.ContentCut,
-                                tooltip = if (recSummary?.splitPending == true) tr("正在等待关键帧切段…") else tr("不断流切分段"),
+                                tooltip = if (recSummary?.splitPending == true) tr("正在等待关键帧切段…") else tr("不断流切分段 (K)"),
                                 tint = if (recSummary?.splitPending == true) AppleColors.Accent else Color.White,
                                 onClick = onSplitSegment,
                             )
@@ -2728,7 +3723,7 @@ private fun MultiViewTileCell(
                         if (isReplaying) {
                             TileHudIconButton(
                                 icon = Icons.Default.Replay,
-                                tooltip = tr("立即保存即时回放"),
+                                tooltip = tr("立即保存即时回放 (E)"),
                                 tint = StatusColors.Info,
                                 onClick = onSaveReplay,
                             )
@@ -2739,6 +3734,15 @@ private fun MultiViewTileCell(
                                 onClick = onForwardCapture,
                             )
                         }
+
+                        TileDockSeparator()
+
+                        TileHudIconButton(
+                            icon = Icons.Outlined.HighQuality,
+                            tooltip = tr("本窗口独立画质与清晰度"),
+                            tint = if (hasCustomQuality) AppleColors.Accent else Color.White,
+                            onClick = { qualityMenuOpen = true },
+                        )
                         if (tile.phase == MultiViewTilePhase.PLAYING) {
                             TileHudIconButton(
                                 icon = Icons.Outlined.PhotoCamera,
@@ -2762,7 +3766,7 @@ private fun MultiViewTileCell(
                         if (danmakuSupported) {
                             TileHudIconButton(
                                 icon = Icons.Default.ChatBubbleOutline,
-                                tooltip = if (tile.danmakuEnabled) tr("关闭实时弹幕") else tr("开启实时弹幕"),
+                                tooltip = if (tile.danmakuEnabled) tr("关闭实时弹幕 (D)") else tr("开启实时弹幕 (D)"),
                                 tint = if (tile.danmakuEnabled) AppleColors.Accent else Color.White,
                                 onClick = onToggleDanmaku,
                             )
@@ -2771,7 +3775,7 @@ private fun MultiViewTileCell(
                                 TileHudIconButton(
                                     icon = if (isChatStream) Icons.AutoMirrored.Filled.ViewSidebar else Icons.Outlined.Subtitles,
                                     tooltip = tr(
-                                        "切换弹幕模式：{0}",
+                                        "本格弹幕模式：{0}",
                                         if (isChatStream) tr("传统滚动") else tr("右侧聊天流"),
                                     ),
                                     tint = Color.White,
@@ -2779,45 +3783,64 @@ private fun MultiViewTileCell(
                                 )
                             }
                         }
+
+                        TileDockSeparator()
+
                         TileHudIconButton(
                             icon = if (isFocused) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            tooltip = if (isFocused) tr("退出单格聚焦") else tr("单格放大聚焦"),
+                            tooltip = if (isFocused) tr("退出单格聚焦 (F)") else tr("单格放大聚焦 (F)"),
                             onClick = onToggleFocus,
                         )
                     }
                 }
             }
 
+            // 自由窗口右下角极简缩放手柄视觉提示（仅悬停显露，不遮画面）
+            if (isFreeformWindow && showChrome) {
+                Canvas(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(4.dp)
+                        .size(10.dp),
+                ) {
+                    val strokeColor = Color.White.copy(alpha = 0.45f)
+                    val sw = 1.2.dp.toPx()
+                    drawLine(strokeColor, Offset(size.width * 0.25f, size.height), Offset(size.width, size.height * 0.25f), sw)
+                    drawLine(strokeColor, Offset(size.width * 0.62f, size.height), Offset(size.width, size.height * 0.62f), sw)
+                }
+            }
+
             // 快门截图柔和闪光反馈
             AnimatedVisibility(
                 visible = snapshotFlash,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(70)),
+                exit = fadeOut(tween(150, easing = AppMotion.EaseOutFluid)),
                 modifier = Modifier.fillMaxSize(),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.White.copy(alpha = 0.28f)),
+                        .background(Color.White.copy(alpha = 0.24f)),
                 )
             }
 
-            // 拖拽换格目标高亮提示
+            // 拖拽换格 / 抽屉拖放上墙目标高亮提示
             if (isDragTarget) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(AppleColors.Accent.copy(alpha = 0.16f)),
+                        .background(AppleColors.Accent.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = tr("松开互换至第 {0} 格", tile.slotIndex + 1),
-                        fontSize = 12.5.sp,
+                        text = dragTargetLabel,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = Color.White,
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
+                            .background(Color(0xD90D1016))
+                            .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 12.dp, vertical = 5.dp),
                     )
                 }
@@ -2827,8 +3850,137 @@ private fun MultiViewTileCell(
     }
 }
 
+@Composable
+private fun TileDockSeparator() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 1.dp)
+            .width(0.8.dp)
+            .height(12.dp)
+            .background(Color.White.copy(alpha = 0.14f)),
+    )
+}
+
 /**
- * 零重组实时 VU 音频电平条：纯 Canvas 绘制，在静音格同样实时显示绿→黄→红音量脉冲。
+ * 单格独立画质与上游直播清晰度下拉菜单：
+ * - 上半区控制该窗口独立的渲染性能档位（省资源 / 均衡 / 高清 / 跟随全局，libmpv 热更新无需断开重连）；
+ * - 下半区按该主播所在平台动态列出真实上游清晰度选项（原画 / 蓝光 / 超清 / 高清…），可随时切回「自动 / 跟随同源」。
+ */
+@Composable
+private fun TileQualityDropdownMenu(
+    expanded: Boolean,
+    onDismissRequest: () -> Unit,
+    streamer: Streamer,
+    tile: MultiViewTileSnapshot,
+    onSelectPreset: (MultiViewQualityPreset?) -> Unit,
+    onSelectStreamQuality: (Int?, String) -> Unit,
+) {
+    val language = LocalAppLanguage.current
+    val platformQualities = remember(streamer.platform) {
+        Platforms.get(streamer.platform).qualityOptions.filter { it.code != QUALITY_AUTO }
+    }
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+    ) {
+        Text(
+            text = tr("窗口渲染画质（本格独立）"),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = AppleColors.LabelTertiary,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+        val presetChoices: List<Pair<MultiViewQualityPreset?, String>> = listOf(
+            null to I18nCatalog.tr(language, "跟随全局档位"),
+            MultiViewQualityPreset.ECO to I18nCatalog.tr(language, "省资源（低负载）"),
+            MultiViewQualityPreset.BALANCED to I18nCatalog.tr(language, "均衡画质"),
+            MultiViewQualityPreset.HIGH to I18nCatalog.tr(language, "高清画质（60fps）"),
+        )
+        presetChoices.forEach { (preset, label) ->
+            val checked = tile.qualityPresetOverride == preset
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (checked) AppleColors.Accent else AppleColors.LabelPrimary,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (checked) Icons.Default.Check else Icons.Outlined.HighQuality,
+                        contentDescription = null,
+                        tint = if (checked) AppleColors.Accent else AppleColors.LabelTertiary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = { onSelectPreset(preset) },
+            )
+        }
+        if (platformQualities.isNotEmpty()) {
+            HorizontalDivider(color = AppleColors.HairlineBorder, modifier = Modifier.padding(vertical = 2.dp))
+            Text(
+                text = tr("直播源清晰度（{0}）", streamer.platform.displayName),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = AppleColors.LabelTertiary,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+            )
+            val autoChecked = tile.streamQualityOverride == null
+            val autoLabel = I18nCatalog.tr(language, "自动 / 跟随录制同源")
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        text = autoLabel,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (autoChecked) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (autoChecked) AppleColors.Accent else AppleColors.LabelPrimary,
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (autoChecked) Icons.Default.Check else Icons.Default.Autorenew,
+                        contentDescription = null,
+                        tint = if (autoChecked) AppleColors.Accent else AppleColors.LabelTertiary,
+                        modifier = Modifier.size(15.dp),
+                    )
+                },
+                onClick = { onSelectStreamQuality(null, autoLabel) },
+            )
+            platformQualities.forEach { opt ->
+                val checked = tile.streamQualityOverride == opt.code
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = opt.label,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (checked) AppleColors.Accent else AppleColors.LabelPrimary,
+                        )
+                    },
+                    leadingIcon = {
+                        if (checked) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = AppleColors.Accent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.size(15.dp))
+                        }
+                    },
+                    onClick = { onSelectStreamQuality(opt.code, opt.label) },
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 零重组实时 VU 音频电平光条：纯 Canvas 绘制，libmpv 与 FFmpeg 双引擎均实时跳动；
+ * 静音/无信号时完全静隐，不再在画面左下角留下突兀死黑块。
  */
 @Composable
 private fun LiveVuMeterBar(
@@ -2841,11 +3993,11 @@ private fun LiveVuMeterBar(
     val peakColor = StatusColors.Recording
     Canvas(modifier = modifier) {
         val level = levelState.floatValue.coerceIn(0f, 1f)
+        if (level <= 0.015f) return@Canvas
         val r = CornerRadius(size.height / 2f)
-        drawRoundRect(color = Color.Black.copy(alpha = 0.55f), cornerRadius = r)
-        if (level <= 0.01f) return@Canvas
+        drawRoundRect(color = Color.Black.copy(alpha = 0.42f), cornerRadius = r)
         val fillW = (size.width * level).coerceAtLeast(size.height)
-        val alpha = if (audible) 0.96f else 0.58f
+        val alpha = if (audible) 0.94f else 0.52f
         val barColor = when {
             level > 0.82f -> peakColor
             level > 0.55f -> midColor
@@ -2860,12 +4012,54 @@ private fun LiveVuMeterBar(
 }
 
 @Composable
+private fun TileStreamHealthHud(
+    healthState: State<MultiViewStreamHealth?>,
+    isLocalRelay: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val h = healthState.value ?: return
+    val cacheColor = when {
+        h.catchUpActive -> AppleColors.Accent
+        h.cacheDurationSec >= 3.8f -> StatusColors.Queued
+        else -> Color.White.copy(alpha = 0.85f)
+    }
+    val parts = buildList {
+        if (h.fps >= 1f) add("${h.fps.roundToInt()}fps")
+        add(String.format(java.util.Locale.ROOT, "%.1fs", h.cacheDurationSec))
+        if (h.bitrateKbps >= 100) {
+            add(String.format(java.util.Locale.ROOT, "%.1fM", h.bitrateKbps / 1000f))
+        }
+        if (h.hwdec.isNotEmpty()) add("HW")
+        if (isLocalRelay) add("同源")
+        if (h.catchUpActive) add(String.format(java.util.Locale.ROOT, "追帧%.2f×", h.speed))
+    }
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(Color(0xB8090C11))
+            .border(0.5.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(5.dp))
+            .padding(horizontal = 6.dp, vertical = 2.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = parts.joinToString(" · "),
+            fontSize = 9.5.sp,
+            style = TabularNumberStyle,
+            color = cacheColor,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun TilePlaceholderContent(
     tile: MultiViewTileSnapshot,
     streamer: Streamer,
     displayName: String,
     avatarUrl: String?,
     onRefresh: () -> Unit,
+    onSwitchNextLine: () -> Unit,
     onResume: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -2953,8 +4147,15 @@ private fun TilePlaceholderContent(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                DesktopGhostButton(onClick = onRefresh) {
-                    Text(tr("重试"), fontSize = 11.5.sp, color = Color.White)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DesktopGhostButton(onClick = onRefresh) {
+                        Text(tr("重试"), fontSize = 11.5.sp, color = Color.White)
+                    }
+                    if (tile.candidateLineCount > 1) {
+                        DesktopGhostButton(onClick = onSwitchNextLine) {
+                            Text(tr("切换线路"), fontSize = 11.5.sp, color = AppleColors.Accent)
+                        }
+                    }
                 }
             }
             else -> Unit
@@ -3177,25 +4378,49 @@ private fun MultiViewClipActionBar(
 @Composable
 private fun LiveVideoCanvas(
     frameState: State<ManagedSkiaFrame?>,
+    visualTransform: MultiViewTileVisualTransform = MultiViewTileVisualTransform(),
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier) {
-        val frame = frameState.value ?: return@Canvas
-        val cw = size.width
-        val ch = size.height
-        if (cw <= 1f || ch <= 1f || frame.width <= 0 || frame.height <= 0) return@Canvas
-        val scale = min(cw / frame.width.toFloat(), ch / frame.height.toFloat())
-        val dw = (frame.width * scale).coerceAtLeast(1f)
-        val dh = (frame.height * scale).coerceAtLeast(1f)
-        val ox = (cw - dw) / 2f
-        val oy = (ch - dh) / 2f
-        drawManagedSkiaFrame(
-            frame = frame,
-            dstLeft = ox,
-            dstTop = oy,
-            dstWidth = dw,
-            dstHeight = dh,
-        )
+    val cleanVt = remember(visualTransform) { visualTransform.sanitized() }
+    val transformModifier = if (cleanVt.isDefault) {
+        modifier
+    } else {
+        modifier.graphicsLayer {
+            rotationZ = cleanVt.rotationDegrees.toFloat()
+            scaleX = cleanVt.zoom * if (cleanVt.mirrored) -1f else 1f
+            scaleY = cleanVt.zoom
+            alpha = if (cleanVt.nightDimmed) 0.72f else 1f
+        }
+    }
+    Box(modifier = modifier) {
+        Canvas(modifier = transformModifier.fillMaxSize()) {
+            val frame = frameState.value ?: return@Canvas
+            val cw = size.width
+            val ch = size.height
+            if (cw <= 1f || ch <= 1f || frame.width <= 0 || frame.height <= 0) return@Canvas
+            val swapAxes = cleanVt.rotationDegrees == 90 || cleanVt.rotationDegrees == 270
+            val effFw = if (swapAxes) frame.height.toFloat() else frame.width.toFloat()
+            val effFh = if (swapAxes) frame.width.toFloat() else frame.height.toFloat()
+            val scale = min(cw / effFw, ch / effFh)
+            val dw = (frame.width * scale).coerceAtLeast(1f)
+            val dh = (frame.height * scale).coerceAtLeast(1f)
+            val ox = (cw - dw) / 2f
+            val oy = (ch - dh) / 2f
+            drawManagedSkiaFrame(
+                frame = frame,
+                dstLeft = ox,
+                dstTop = oy,
+                dstWidth = dw,
+                dstHeight = dh,
+            )
+        }
+        if (cleanVt.nightDimmed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0x2E1A1106)),
+            )
+        }
     }
 }
 
@@ -3235,13 +4460,16 @@ private fun MultiViewShortcutsDialog(
     onDismiss: () -> Unit,
 ) {
     val items = listOf(
-        "1 ~ 9" to tr("切换对应格位发声"),
-        "M" to tr("全局静音 / 取消静音"),
+        "1 ~ 9" to tr("切换对应格位发声（聚焦态直切聚焦格，支持小键盘）"),
+        "Tab / Shift+Tab" to tr("顺切 / 逆切当前操控格位"),
+        "M / Space" to tr("全局静音 / 取消静音"),
         "F" to tr("单格放大聚焦 / 退出聚焦"),
+        "D / Shift+D" to tr("开关当前格弹幕 / 切换滚动与聊天流"),
         "S" to tr("当前格高清截图并复制剪贴板"),
         "P" to tr("当前格暂停省流 / 恢复画面"),
         "R" to tr("当前格立即开录 / 停止录制"),
-        "B" to tr("当前在录格记录高能打点"),
+        "B / K / E" to tr("高能打点 / 不断流切段 / 保存即时回放"),
+        "I / L" to tr("开关流健康遥测 / 无感追齐最新直播"),
         "F11" to tr("副屏进入 / 退出真全屏"),
         "Esc" to tr("退出聚焦、全屏或收起侧栏"),
     )
@@ -3322,14 +4550,26 @@ private fun MultiViewStreamerDrawer(
     directory: Map<String, RoomDirectory.Entry>,
     liveStateByStreamerId: Map<String, MiniPassLiveState>,
     allowMotion: Boolean,
+    activeTab: Int,
+    onSelectTab: (Int) -> Unit,
+    alertKeywords: List<String>,
+    onUpdateAlertKeywords: (List<String>) -> Unit,
+    onJumpToSlot: (Int) -> Unit,
+    onOpenDanmakuStyle: () -> Unit,
+    onClearWallChat: () -> Unit,
     assignedSlotById: Map<String, Int>,
     onSelectStreamer: (Streamer) -> Unit,
+    onStartDragStreamer: (Streamer, String, Offset) -> Unit,
+    onDragStreamerPosition: (Offset) -> Unit,
+    onDropStreamer: () -> Unit,
+    onCancelDragStreamer: () -> Unit,
     onClose: () -> Unit,
 ) {
     val ms = LocalAppStrings.current.monitor
     var query by remember { mutableStateOf("") }
-    val filtered = remember(streamers, statuses, directory, liveStateByStreamerId, query, ms) {
-        filterAndSortMultiViewStreamers(
+    var liveOnly by remember { mutableStateOf(false) }
+    val filtered = remember(streamers, statuses, directory, liveStateByStreamerId, query, liveOnly, ms) {
+        val base = filterAndSortMultiViewStreamers(
             streamers = streamers,
             statuses = statuses,
             directory = directory,
@@ -3337,6 +4577,10 @@ private fun MultiViewStreamerDrawer(
             query = query,
             platformNames = ms.platformNames,
         )
+        if (!liveOnly) base
+        else base.filter { (s, _) ->
+            liveStateByStreamerId[s.id]?.isLiveActive == true || isMonitorLivePhase(statuses[s.id]?.phase)
+        }
     }
     Column(
         modifier = Modifier
@@ -3353,43 +4597,126 @@ private fun MultiViewStreamerDrawer(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text(
-                text = tr("主播上墙"),
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = AppleColors.LabelPrimary,
-            )
-            AppTooltip(tr("关闭")) {
-                IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = tr("关闭"), modifier = Modifier.size(15.dp))
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(AppleColors.SubPanelBackground)
+                    .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (activeTab == 0) AppleColors.Accent else Color.Transparent)
+                        .clickable { onSelectTab(0) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = tr("主播上墙"),
+                        fontSize = 11.5.sp,
+                        fontWeight = if (activeTab == 0) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (activeTab == 0) Color.White else AppleColors.LabelSecondary,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(if (activeTab == 1) AppleColors.Accent else Color.Transparent)
+                        .clickable { onSelectTab(1) }
+                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = tr("聚合弹幕"),
+                        fontSize = 11.5.sp,
+                        fontWeight = if (activeTab == 1) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (activeTab == 1) Color.White else AppleColors.LabelSecondary,
+                    )
+                    if (alertKeywords.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.5.dp)
+                                .clip(CircleShape)
+                                .background(if (activeTab == 1) Color.White else StatusColors.Queued),
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (activeTab == 0) {
+                    ToolbarCompactChip(
+                        text = tr("仅看在播"),
+                        icon = null,
+                        active = liveOnly,
+                        onClick = { liveOnly = !liveOnly },
+                    )
+                }
+                AppTooltip(tr("关闭")) {
+                    IconButton(onClick = onClose, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.Default.Close, contentDescription = tr("关闭"), modifier = Modifier.size(15.dp))
+                    }
                 }
             }
         }
-        AppSearchField(
-            value = query,
-            onValueChange = { query = it },
-            placeholder = tr("搜索主播…"),
-            modifier = Modifier.fillMaxWidth().testTag("multiview-drawer-search"),
-        )
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(filtered, key = { it.first.id }) { (s, shownName) ->
-                val assignedSlot = assignedSlotById[s.id]
-                MiniPlatformPassCard(
-                    streamer = s,
-                    label = shownName,
-                    entry = directory[s.sessionKey],
-                    roomStatus = statuses[s.id],
-                    liveState = liveStateByStreamerId[s.id] ?: MiniPassLiveState(),
-                    selected = assignedSlot != null,
-                    trailingBadge = assignedSlot?.let { tr("第 {0} 格", it + 1) },
-                    allowMotion = allowMotion,
-                    onClick = { onSelectStreamer(s) },
-                    modifier = Modifier.testTag("multiview-drawer-card:${s.id}"),
-                )
+        if (activeTab == 1) {
+            MultiViewWallChatTab(
+                alertKeywords = alertKeywords,
+                onUpdateKeywords = onUpdateAlertKeywords,
+                onJumpToSlot = onJumpToSlot,
+                onOpenDanmakuStyle = onOpenDanmakuStyle,
+                onClearMessages = onClearWallChat,
+            )
+        } else {
+            AppSearchField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = tr("搜索主播…（可拖卡片直接上墙）"),
+                modifier = Modifier.fillMaxWidth().testTag("multiview-drawer-search"),
+            )
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(filtered, key = { it.first.id }) { (s, shownName) ->
+                    val assignedSlot = assignedSlotById[s.id]
+                    var cardBounds by remember { mutableStateOf(Rect.Zero) }
+                    Box(
+                        modifier = Modifier
+                            .onGloballyPositioned { cardBounds = it.boundsInRoot() }
+                            .pointerInput(s.id, shownName) {
+                                detectDragGestures(
+                                    onDragStart = { offset ->
+                                        onStartDragStreamer(s, shownName, cardBounds.topLeft + offset)
+                                    },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        onDragStreamerPosition(cardBounds.topLeft + change.position)
+                                    },
+                                    onDragEnd = { onDropStreamer() },
+                                    onDragCancel = { onCancelDragStreamer() },
+                                )
+                            },
+                    ) {
+                        MiniPlatformPassCard(
+                            streamer = s,
+                            label = shownName,
+                            entry = directory[s.sessionKey],
+                            roomStatus = statuses[s.id],
+                            liveState = liveStateByStreamerId[s.id] ?: MiniPassLiveState(),
+                            selected = assignedSlot != null,
+                            trailingBadge = assignedSlot?.let { tr("第 {0} 格", it + 1) },
+                            allowMotion = allowMotion,
+                            onClick = { onSelectStreamer(s) },
+                            modifier = Modifier.testTag("multiview-drawer-card:${s.id}"),
+                        )
+                    }
+                }
             }
         }
     }
@@ -3464,6 +4791,13 @@ private fun MultiViewStreamerPickerDialog(
         }
     }
 }
+
+private data class QuickMarkerDialogTarget(
+    val streamer: Streamer?,
+    val title: String,
+    val isWallSync: Boolean,
+    val wallRecCount: Int,
+)
 
 private data class ReplayBadgeSnapshot(
     val bufferedSeconds: Long = 0L,

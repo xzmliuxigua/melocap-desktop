@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -663,6 +665,11 @@ object LiveAlertPopupManager {
                                     )
                                     DesktopUtils.openUrl(webUrl)
                                 },
+                                onOpenMultiView = {
+                                    dismiss(streamer)
+                                    com.liverec.desktop.multiview.MultiViewController.assignFirstAvailableSlot(streamer.id)
+                                    com.liverec.desktop.ui.onOpenMultiViewRequested?.invoke()
+                                },
                                 onClose = closeAction,
                                 floatingCanvas = supportsTranslucency,
                                 allowMotion = true,
@@ -1132,6 +1139,7 @@ internal fun LiveAlertPopupCard(
     onOpenBrowser: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenMultiView: (() -> Unit)? = null,
     floatingCanvas: Boolean = true,
     allowMotion: Boolean = true,
     dismissing: Boolean = false,
@@ -1830,12 +1838,18 @@ internal fun LiveAlertPopupCard(
                     )
                 }
 
-                // 底行：右对齐快捷按钮
+                // 底行：右对齐快捷按钮（含一键上墙监控室紧凑图标键）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (onOpenMultiView != null) {
+                        AlertMultiViewIconButton(
+                            isDark = isDark,
+                            onClick = onOpenMultiView,
+                        )
+                    }
                     AlertCompactActionButton(
                         label = tr("去看看"),
                         primary = false,
@@ -1851,6 +1865,50 @@ internal fun LiveAlertPopupCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AlertMultiViewIconButton(
+    isDark: Boolean,
+    onClick: () -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val alpha by animateFloatAsState(
+        targetValue = when {
+            isDark && hovered -> 0.16f
+            isDark -> 0.09f
+            hovered -> 0.11f
+            else -> 0.06f
+        },
+        animationSpec = tween(AppMotion.QuickDurationMs),
+        label = "alert_mv_alpha",
+    )
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .desktopPressScale(interaction, targetScale = 0.95f)
+            .clip(shape)
+            .background((if (isDark) Color.White else Color.Black).copy(alpha = alpha))
+            .border(0.7.dp, AppleColors.HairlineBorderLight, shape)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = Icons.Outlined.GridView,
+            contentDescription = tr("在监控室观看"),
+            tint = if (hovered) AppleColors.Accent else AppleColors.LabelPrimary,
+            modifier = Modifier.size(13.dp),
+        )
     }
 }
 
@@ -1874,11 +1932,7 @@ private fun AlertCompactActionButton(
         label = "alert_action_secondary_alpha",
     )
     val primaryBg by animateColorAsState(
-        targetValue = when {
-            hovered && isDark -> Color(0xFF4AD96E)
-            hovered -> Color(0xFF0E5A1C)
-            else -> AppleColors.Accent
-        },
+        targetValue = if (hovered) AppleColors.AccentHover else AppleColors.Accent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "alert_action_primary_bg",
     )
@@ -1888,7 +1942,7 @@ private fun AlertCompactActionButton(
         (if (isDark) Color.White else Color.Black).copy(alpha = secondaryAlpha)
     }
     val contentColor = if (primary) {
-        if (isDark) Color(0xFF051C0B) else Color.White
+        if (isDark) Color(0xFF042216) else Color.White
     } else {
         AppleColors.LabelPrimary
     }

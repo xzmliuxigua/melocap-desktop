@@ -11,18 +11,22 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
+import com.liverec.desktop.ui.components.WatermelonLogo
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.appleCardSurface
@@ -102,16 +106,26 @@ internal fun OnboardingScreen(onDone: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Column(
-                    modifier = Modifier.widthIn(max = 720.dp).fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                Row(
+                    modifier = Modifier
+                        .widthIn(max = 720.dp)
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    Text(strings.onboardingTitle, style = MaterialTheme.typography.headlineSmall)
-                    Text(
-                        text = strings.onboardingSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AppleColors.LabelSecondary,
-                    )
+                    WatermelonLogo(size = 44.dp, drawBackground = true)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(strings.onboardingTitle, style = MaterialTheme.typography.headlineSmall)
+                        Text(
+                            text = strings.onboardingSubtitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AppleColors.LabelSecondary,
+                        )
+                    }
                 }
             }
 
@@ -195,19 +209,31 @@ private fun OnboardingCard(
 ) {
     Column(
         modifier = modifier
-            .appleCardSurface(AppDimens.RadiusCard)
-            .let { mod ->
-                if (notice) mod.border(0.9.dp, AppleColors.SystemRed.copy(alpha = 0.35f), AppDimens.RadiusCard) else mod
-            }
+            .appleCardSurface(
+                shape = AppDimens.RadiusCard,
+                accentColor = if (notice) AppleColors.SystemRed else null,
+            )
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = if (notice) AppleColors.DangerText else AppleColors.LabelPrimary,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(14.dp)
+                    .clip(CircleShape)
+                    .background(if (notice) AppleColors.SystemRed else AppleColors.Accent),
+            )
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (notice) AppleColors.DangerText else AppleColors.LabelPrimary,
+            )
+        }
         content()
     }
 }

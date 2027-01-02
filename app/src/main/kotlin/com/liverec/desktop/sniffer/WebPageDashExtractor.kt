@@ -62,11 +62,12 @@ internal object WebPageDashExtractor {
           var imgNodes = document.querySelectorAll('img');
           for (var ii = 0; ii < imgNodes.length; ii++) {
             var img = imgNodes[ii];
-            if (img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth < 48 && img.naturalHeight < 48) continue;
-            pushUrl(normUrl(img.currentSrc));
-            pushUrl(normUrl(img.src));
-            pushUrl(normUrl(img.getAttribute('data-src')));
-            pushUrl(normUrl(img.getAttribute('data-original')));
+            if (img.naturalWidth > 0 && img.naturalHeight > 0 &&
+                ((img.naturalWidth < 48 && img.naturalHeight < 48) || img.naturalWidth <= 2 || img.naturalHeight <= 2)) continue;
+            var bestImg = (img.naturalWidth >= 48 || img.naturalHeight >= 48)
+              ? (normUrl(img.getAttribute('data-original')) || normUrl(img.currentSrc) || normUrl(img.getAttribute('data-src')) || normUrl(img.src))
+              : (normUrl(img.getAttribute('data-original')) || normUrl(img.getAttribute('data-src')) || normUrl(img.currentSrc) || normUrl(img.src));
+            pushUrl(bestImg);
           }
 
           var linkNodes = document.querySelectorAll('a[href]');
@@ -205,8 +206,9 @@ internal object WebPageDashExtractor {
             val flv = url.substringBefore('?').endsWith(".flv", true)
             val ext = if (flv) "flv" else "mp4"
             val q = biliQualities[info.optInt("quality")]
+            val durlSize = obj.optLong("size", -1L).takeIf { it > 0L } ?: -1L
             page.resource(url, SnifferResourceKind.VIDEO, q?.first ?: ext.uppercase(), ext, q?.first ?: "视频",
-                if (flv) "video/x-flv" else "video/mp4", obj.optLong("size", -1), q?.second ?: 0)
+                if (flv) "video/x-flv" else "video/mp4", durlSize, q?.second ?: 0)
         }.distinctBy { it.url })
         val allVideos = tracks(dash.opt("video"), page.href)
         val stdAudio = tracks(dash.opt("audio"), page.href)
@@ -217,13 +219,21 @@ internal object WebPageDashExtractor {
         val resources = videos.mapTo(mutableListOf()) { v ->
             val label = v.quality?.first ?: if (v.height > 0) "${v.height}P" else "HD"
             val codec = codecLabel(v.obj.optString("codecs", v.obj.optString("codec")), v.obj.optInt("codecid"))
-            val size = if (v.bandwidth > 0 && duration > 0) ((v.bandwidth.toDouble() + (audio?.bandwidth ?: 0)) * duration / 8).toLong() else -1L
+            val size = if (v.bandwidth > 0 && duration > 0) {
+                ((v.bandwidth.toDouble() + (audio?.bandwidth ?: 0)) * duration / 8).toLong().takeIf { it > 0L } ?: -1L
+            } else -1L
             page.resource(v.url, SnifferResourceKind.VIDEO, if (audio == null) "DASH $label" else "$label·合流", "mp4",
                 if (codec == null || codec == "AVC") label else "${label}_$codec", v.obj.optString("mimeType", v.obj.optString("mime_type", "video/mp4")),
                 size, v.height, codec, v.bandwidth, audio?.url)
         }
-        if (audio != null) resources += page.resource(audio.url, SnifferResourceKind.AUDIO, "M4A", "m4a", "音频",
-            audio.obj.optString("mimeType", audio.obj.optString("mime_type", "audio/mp4")))
+        if (audio != null) {
+            val audioSize = if (audio.bandwidth > 0 && duration > 0) {
+                (audio.bandwidth.toDouble() * duration / 8.0).toLong().takeIf { it > 0L } ?: -1L
+            } else -1L
+            resources += page.resource(audio.url, SnifferResourceKind.AUDIO, "M4A", "m4a", "音频",
+                audio.obj.optString("mimeType", audio.obj.optString("mime_type", "audio/mp4")),
+                size = audioSize, bandwidth = audio.bandwidth)
+        }
 
         // An alias shared with a representation we didn't emit is not safe to suppress.
         val emitted = (videos + listOfNotNull(audio)).toSet()
@@ -241,8 +251,9 @@ internal object WebPageDashExtractor {
                 val height = obj.height().takeIf { it > 0 } ?: pixelsLabel.find(desc)?.groupValues?.get(1)?.toIntOrNull() ?: 0
                 val label = if (height > 0) "${height}P" else desc.ifBlank { "视频" }.take(16)
                 val bitrate = listOf("videoBitrate", "avgBitrate", "bitrate", "bandwidth").firstNotNullOfOrNull { k -> obj.optLong(k).takeIf { it > 0 } } ?: 0L
+                val xhsSize = obj.optLong("size", -1L).takeIf { it > 0L } ?: -1L
                 add(page.resource(url, SnifferResourceKind.VIDEO, "$label·$codec", "mp4", "${label}_$codec", "video/mp4",
-                    obj.optLong("size", -1L), height, codec, bitrate))
+                    xhsSize, height, codec, bitrate))
             }
         }
     }.sortedWith(qualityOrder).distinctBy { it.url }
@@ -323,9 +334,9 @@ internal object WebPageDashExtractor {
                 val label = obj.optString("label").ifBlank { "视频" }
                 val bandwidth = obj.optLong("bandwidth", 0L)
                 val durationSec = obj.optDouble("durationSec", 0.0)
-                var size = obj.optLong("size", -1L)
+                var size = obj.optLong("size", -1L).takeIf { it > 0L } ?: -1L
                 if (size <= 0L && bandwidth > 0L && durationSec > 0.0) {
-                    size = (bandwidth * durationSec / 8.0).toLong()
+                    size = (bandwidth * durationSec / 8.0).toLong().takeIf { it > 0L } ?: -1L
                 }
                 val companionAudioUrl = WebPageSnifferUtils
                     .validateWebPageUrl(obj.optString("audioUrl"))
@@ -378,7 +389,7 @@ internal object WebPageDashExtractor {
                 val mime = obj.optString("mime").ifBlank {
                     if (isAudio) "audio/mp4" else "video/mp4"
                 }
-                val size = obj.optLong("size", -1L)
+                val size = obj.optLong("size", -1L).takeIf { it > 0L } ?: -1L
 
                 val safeLabel = SnifferClassifier.sanitizeFilename(label).take(20)
                 val base = SnifferClassifier.guardSafeBaseName(

@@ -350,10 +350,9 @@ fun BilibiliUploadDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    Checkbox(
+                                    DesktopCheckbox(
                                         checked = forceReburn,
                                         onCheckedChange = { forceReburn = it },
-                                        modifier = Modifier.size(18.dp),
                                     )
                                     Text(
                                         text = tr("按所选模式重新压制弹幕版"),

@@ -11,6 +11,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
@@ -48,6 +49,7 @@ import com.liverec.desktop.danmaku.isGiftBannerEvent
 import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.data.DanmakuDisplayMode
 import com.liverec.desktop.data.DanmakuStyleConfig
+import com.liverec.desktop.data.MultiViewScaleMode
 import com.liverec.desktop.multiview.LiveScrollingDanmakuTrack
 import com.liverec.desktop.multiview.MultiViewController
 import com.liverec.desktop.multiview.MultiViewDanmakuClock
@@ -120,6 +122,7 @@ internal fun MultiViewLiveDanmakuOverlay(
     streamerId: String?,
     sessionPlatform: PlatformId?,
     danmakuStyle: DanmakuStyleConfig,
+    scaleMode: MultiViewScaleMode = MultiViewScaleMode.FIT,
     topHudInsetPx: Float,
     bottomHudInsetPx: Float,
     modifier: Modifier = Modifier,
@@ -134,23 +137,25 @@ internal fun MultiViewLiveDanmakuOverlay(
         }
     }
     val cleanStyle = remember(danmakuStyle) { danmakuStyle.sanitized() }
+    val streamKey = streamerId ?: "slot:$slotIndex"
+    val latestSlotIndex by rememberUpdatedState(slotIndex)
 
     val rawItems = remember(events) { events.map { it.item } }
     val scItems = remember(rawItems) { rawItems.filter { it.kind == DanmakuKind.SUPER_CHAT && it.text.isNotBlank() } }
     val giftItems = remember(rawItems, sessionPlatform) { rawItems.filter { it.isGiftBannerEvent(sessionPlatform) } }
 
-    // 增量资产缓存：按格位与主播隔离；下载协程挂载在长生命周期 LaunchedEffect，不会被新弹幕到来打断
-    var emoteBitmaps by remember(slotIndex, streamerId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    var avatarBitmaps by remember(slotIndex, streamerId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
-    var giftIconBitmaps by remember(slotIndex, streamerId) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    // 增量资产缓存与排轨器按 streamerId 隔离：导播切台/拖拽换格时仅变更 slotIndex，绝不重置在飞弹幕或重复下载表情头像
+    var emoteBitmaps by remember(streamKey) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var avatarBitmaps by remember(streamKey) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var giftIconBitmaps by remember(streamKey) { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
 
-    LaunchedEffect(slotIndex, streamerId, cleanStyle.displayMode, cleanStyle.chatShowAvatar, sessionPlatform) {
+    LaunchedEffect(streamKey, cleanStyle.displayMode, cleanStyle.chatShowAvatar, sessionPlatform) {
         val uiScope = this
         val requestedEmoteUrls = HashSet<String>()
         val requestedGiftUrls = HashSet<String>()
         val requestedAvatarKeys = HashSet<String>()
 
-        snapshotFlow { MultiViewController.danmakuEventsStateFor(slotIndex).value }.collect { latestEvents ->
+        snapshotFlow { MultiViewController.danmakuEventsStateFor(latestSlotIndex).value }.collect { latestEvents ->
             if (latestEvents.isEmpty()) return@collect
 
             val activeEmoteUrls = HashSet<String>()
@@ -273,11 +278,11 @@ internal fun MultiViewLiveDanmakuOverlay(
         }
     }
 
-    val scrollTrack = remember(slotIndex, streamerId, cleanStyle.displayMode) {
+    val scrollTrack = remember(streamKey, cleanStyle.displayMode) {
         LiveScrollingDanmakuTrack()
     }
-    var clockMs by remember(slotIndex, streamerId) { mutableLongStateOf(MultiViewDanmakuClock.nowMillis()) }
-    var bucketClockMs by remember(slotIndex, streamerId) { mutableLongStateOf((clockMs / 250L) * 250L) }
+    var clockMs by remember(streamKey) { mutableLongStateOf(MultiViewDanmakuClock.nowMillis()) }
+    var bucketClockMs by remember(streamKey) { mutableLongStateOf((clockMs / 250L) * 250L) }
 
     val travelMillis = remember(cleanStyle.speedFactor) { DanmakuLayout.travelMillisFor(cleanStyle.speedFactor) }
     val chatWindowMillis = remember(cleanStyle.speedFactor) { DanmakuChatLayout.windowMillisFor(cleanStyle.speedFactor) }
@@ -358,7 +363,12 @@ internal fun MultiViewLiveDanmakuOverlay(
         val viewportRect: Rect
         val effW: Int
         val effH: Int
-        if (activeFrameSize != null) {
+        if (scaleMode == MultiViewScaleMode.COVER) {
+            // 铺满裁切模式（去黑边）：弹幕直接覆盖整格可视区域，不再缩回中心黑边内框
+            viewportRect = Rect(0f, 0f, cw, ch)
+            effW = cw.roundToInt().coerceAtLeast(1)
+            effH = ch.roundToInt().coerceAtLeast(1)
+        } else if (activeFrameSize != null) {
             val scale = min(cw / activeFrameSize.width.toFloat(), ch / activeFrameSize.height.toFloat())
             val dw = (activeFrameSize.width * scale).coerceAtLeast(1f)
             val dh = (activeFrameSize.height * scale).coerceAtLeast(1f)

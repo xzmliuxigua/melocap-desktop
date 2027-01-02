@@ -98,30 +98,22 @@ fun DesktopStatusBadge(
     modifier: Modifier = Modifier,
 ) {
     val numberStyle = LocalTextStyle.current.merge(TabularNumberStyle)
-    val badgeShape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp)
+    val badgeShape = CircleShape
     Row(
         modifier = modifier
             .clip(badgeShape)
             .background(status.tone.background)
-            .border(0.7.dp, status.tone.color.copy(alpha = 0.24f), badgeShape)
+            .border(0.75.dp, status.tone.color.copy(alpha = 0.24f), badgeShape)
             .padding(horizontal = 8.dp, vertical = 3.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(16.dp)
-                .clip(CircleShape)
-                .background(status.tone.color.copy(alpha = 0.14f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = status.icon,
-                contentDescription = null,
-                tint = status.tone.color,
-                modifier = Modifier.size(11.dp),
-            )
-        }
+        Icon(
+            imageVector = status.icon,
+            contentDescription = null,
+            tint = status.tone.color,
+            modifier = Modifier.size(12.dp),
+        )
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = status.label,

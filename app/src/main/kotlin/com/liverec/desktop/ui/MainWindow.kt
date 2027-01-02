@@ -245,6 +245,9 @@ private class OffsetHolder(var value: Offset? = null)
 
 var onNavRequested: ((NavItem) -> Unit)? = null
 var onOpenLibraryRoomRequested: ((String) -> Unit)? = null
+var onOpenMultiViewRequested: (() -> Unit)? = null
+var onOpenPlaybackRequested: ((PlaybackRequest) -> Unit)? = null
+var onOpenEditorProjectRequested: ((String) -> Unit)? = null
 
 @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
@@ -443,6 +446,20 @@ fun MainWindow(
             usageOpen = false
             playback = null
             demoEditorSession = null
+        }
+        onOpenPlaybackRequested = { req ->
+            navChangedByKeyboard = false
+            usageOpen = false
+            demoEditorSession = null
+            playback = req
+        }
+        onOpenEditorProjectRequested = { projectId ->
+            navChangedByKeyboard = false
+            usageOpen = false
+            playback = null
+            demoEditorSession = null
+            editingProjectId = projectId
+            selectedNav = NavItem.EDITING
         }
     }
 
@@ -1233,6 +1250,16 @@ fun MainWindow(
                                                                     guideController.start(GuideTourId.CLIP_EDITOR_WORKBENCH, GuideStartSource.EMPTY_STATE)
                                                                 },
                                                             )
+                                                            NavItem.MULTIVIEW -> MultiViewScreen(
+                                                                isPopoutWindow = false,
+                                                                hostVisible = isActiveSlot && windowVisible && playback == null && !usageOpen,
+                                                                onRequestPlay = { playback = it },
+                                                                onOpenEditor = { projectId ->
+                                                                    editingProjectId = projectId
+                                                                    navChangedByKeyboard = false
+                                                                    selectedNav = NavItem.EDITING
+                                                                },
+                                                            )
                                                             else -> Unit
                                                         }
                                                     }
@@ -1321,16 +1348,6 @@ fun MainWindow(
                                                             when (route.nav) {
                                                                 NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
                                                                 NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
-                                                                NavItem.MULTIVIEW -> MultiViewScreen(
-                                                                    isPopoutWindow = false,
-                                                                    hostVisible = windowVisible && playback == null && !usageOpen && selectedNav == NavItem.MULTIVIEW,
-                                                                    onRequestPlay = { playback = it },
-                                                                    onOpenEditor = { projectId ->
-                                                                        editingProjectId = projectId
-                                                                        navChangedByKeyboard = false
-                                                                        selectedNav = NavItem.EDITING
-                                                                    },
-                                                                )
                                                                 NavItem.SETTINGS -> SettingsScreen(
                                                                     onOpenUsage = {
                                                                         navChangedByKeyboard = false
@@ -1650,6 +1667,7 @@ private val KEEP_ALIVE_TABS_ORDER = listOf(
     NavItem.MONITOR,
     NavItem.LIBRARY,
     NavItem.EDITING,
+    NavItem.MULTIVIEW,
 )
 private val KEEP_ALIVE_TABS = KEEP_ALIVE_TABS_ORDER.toSet()
 
@@ -2377,7 +2395,16 @@ private fun SidebarLanguagePill(
     val isDark = AppleColors.isDark
     var expanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val bg = AppleColors.CardBackground
+    val pillShape = RoundedCornerShape(7.dp)
+    val bg by animateColorAsState(
+        targetValue = if (expanded) {
+            AppleColors.AccentSoft
+        } else {
+            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "lang_toggle_bg",
+    )
 
     Box {
         AppTooltip(text = strings.languageSwitchTooltip) {
@@ -2389,25 +2416,25 @@ private fun SidebarLanguagePill(
                         pressScale = 0.94f,
                         dockScaleCap = if (compact) 1.18f else 1.08f,
                     )
-                    .clip(CircleShape)
+                    .clip(pillShape)
                     .background(bg)
                     .cursorRevealGlass(
-                        shape = CircleShape,
+                        shape = pillShape,
                         fillPeakAlpha = if (isDark) 0.13f else 0.075f,
                         borderPeakAlpha = if (isDark) 0.56f else 0.42f,
                         minRadiusDp = 30.dp,
                         maxRadiusDp = 50.dp,
                     )
                     .border(
-                        0.6.dp,
-                        if (expanded) AppleColors.Accent else AppleColors.HairlineBorder,
-                        CircleShape,
+                        0.7.dp,
+                        if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.85f),
+                        pillShape,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                         expanded = !expanded
                     }
-                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 5.dp),
+                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -2509,7 +2536,8 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val themeController = LocalThemeTransitionController.current
     val toggleCenterHolder = remember { OffsetHolder() }
     val themeInteraction = remember { MutableInteractionSource() }
-    val themeBg = AppleColors.CardBackground
+    val pillShape = RoundedCornerShape(7.dp)
+    val themeBg = AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
     val iconRotationState = animateFloatAsState(
         targetValue = if (isDark) 0f else 180f,
         animationSpec = AppMotion.NavIndicatorSpring,
@@ -2528,17 +2556,17 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                     pressScale = 0.94f,
                     dockScaleCap = if (compact) 1.18f else 1.08f,
                 )
-                .clip(CircleShape)
+                .clip(pillShape)
                 .background(themeBg)
                 .cursorRevealGlass(
-                    shape = CircleShape,
+                    shape = pillShape,
                     tintColor = if (isDark) null else AppleColors.SystemOrange,
                     fillPeakAlpha = if (isDark) 0.13f else 0.08f,
                     borderPeakAlpha = if (isDark) 0.56f else 0.44f,
                     minRadiusDp = 30.dp,
                     maxRadiusDp = 50.dp,
                 )
-                .border(0.6.dp, AppleColors.HairlineBorder, CircleShape)
+                .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.85f), pillShape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = themeInteraction, indication = null, role = Role.Button) {
                     val nextMode = if (isDark) "light" else "dark"
@@ -2548,7 +2576,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                         MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                     }
                 }
-                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 5.dp else 4.dp),
+                .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {

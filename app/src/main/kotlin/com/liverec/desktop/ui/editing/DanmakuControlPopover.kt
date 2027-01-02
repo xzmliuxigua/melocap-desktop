@@ -34,8 +34,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
+import com.liverec.desktop.ui.components.DesktopSlider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -100,9 +99,15 @@ import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
+import com.liverec.desktop.ui.theme.DarkAppColors
+import com.liverec.desktop.ui.theme.DarkEditorPalette
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
 import com.liverec.desktop.ui.theme.EditorDimens
+import com.liverec.desktop.ui.theme.LightAppColors
+import com.liverec.desktop.ui.theme.LightEditorPalette
+import com.liverec.desktop.ui.theme.LocalAppColors
+import com.liverec.desktop.ui.theme.LocalEditorColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import java.util.Locale
 import kotlin.math.abs
@@ -218,6 +223,8 @@ fun DanmakuControlPopover(
     onStartChatAdjust: (() -> Unit)? = null,
     onStartSuperChatAdjust: (() -> Unit)? = null,
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
+    subtitle: String? = null,
+    useDarkTheme: Boolean? = null,
 ) {
     if (!expanded) return
 
@@ -274,6 +281,8 @@ fun DanmakuControlPopover(
             },
             initialTab = initialTab,
             maxHeight = 528.dp,
+            subtitle = subtitle,
+            useDarkTheme = useDarkTheme,
         )
     }
 }
@@ -298,13 +307,15 @@ fun DanmakuControlPanel(
     initialTab: DanmakuControlTab = DanmakuControlTab.STYLE,
     maxHeight: androidx.compose.ui.unit.Dp = 560.dp,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    useDarkTheme: Boolean? = null,
 ) {
     val cleanStyle = remember(style) { style.sanitized() }
     val cleanFilter = remember(filter) { filter.sanitized() }
     var activeTab by remember { mutableStateOf(initialTab) }
     val activeFilterRules = remember(cleanFilter) { activeDanmakuFilterCount(cleanFilter) }
     val scrollState = rememberScrollState()
-    val isDark = EditorColors.isDark
+    val isDark = useDarkTheme ?: EditorColors.isDark
     val panelShape = EditorDimens.RadiusOverlay
 
     val currentOnTextEditingChange by rememberUpdatedState(onTextEditingChange)
@@ -312,61 +323,65 @@ fun DanmakuControlPanel(
         onDispose { currentOnTextEditingChange(false) }
     }
 
-    Column(
-        modifier = modifier
-            .width(348.dp)
-            .heightIn(max = maxHeight)
-            .shadow(
-                elevation = if (isDark) 20.dp else 12.dp,
-                shape = panelShape,
-                ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.10f),
-                spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.16f),
-            )
-            .clip(panelShape)
-            .background(EditorColors.OverlaySurface)
-            .border(0.8.dp, EditorColors.Divider, panelShape)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    CompositionLocalProvider(
+        LocalAppColors provides if (isDark) DarkAppColors else LightAppColors,
+        LocalEditorColors provides if (isDark) DarkEditorPalette else LightEditorPalette,
     ) {
-        // ── 顶栏：标题 + 关闭按钮 ──
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = modifier
+                .width(348.dp)
+                .heightIn(max = maxHeight)
+                .shadow(
+                    elevation = if (isDark) 20.dp else 12.dp,
+                    shape = panelShape,
+                    ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.10f),
+                    spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.16f),
+                )
+                .clip(panelShape)
+                .background(EditorColors.OverlaySurface)
+                .border(0.8.dp, EditorColors.Divider, panelShape)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(
-                    text = tr("弹幕样式与过滤"),
-                    color = EditorColors.TextPrimary,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = tr("与 1:1 预览及成片硬压制导出实时同步"),
-                    color = EditorColors.TextTertiary,
-                    fontSize = 11.5.sp,
-                )
-            }
-            if (onClose != null) {
-                AppTooltip(tr("关闭弹幕控制面板")) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(EditorDimens.RadiusControl)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(role = Role.Button, onClick = onClose),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = tr("关闭"),
-                            tint = EditorColors.TextSecondary,
-                            modifier = Modifier.size(14.dp),
-                        )
+            // ── 顶栏：标题 + 关闭按钮 ──
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Text(
+                        text = tr("弹幕样式与过滤"),
+                        color = EditorColors.TextPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = subtitle ?: tr("与 1:1 预览及成片硬压制导出实时同步"),
+                        color = EditorColors.TextTertiary,
+                        fontSize = 11.5.sp,
+                    )
+                }
+                if (onClose != null) {
+                    AppTooltip(tr("关闭弹幕控制面板")) {
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(EditorDimens.RadiusControl)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(role = Role.Button, onClick = onClose),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = tr("关闭"),
+                                tint = EditorColors.TextSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
                     }
                 }
             }
-        }
 
         // ── 下划线 Tab 切换：样式 | 过滤 ──
         Row(
@@ -439,6 +454,7 @@ fun DanmakuControlPanel(
                 )
             }
         }
+        }
     }
 }
 
@@ -451,11 +467,6 @@ private fun DanmakuStyleSection(
     onStartSuperChatAdjust: (() -> Unit)? = null,
 ) {
     val language = LocalAppLanguage.current
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = EditorColors.Accent,
-        activeTrackColor = EditorColors.Accent,
-        inactiveTrackColor = EditorColors.Raised,
-    )
     val clean = style.sanitized()
     val isChatMode = clean.displayMode == DanmakuDisplayMode.CHAT_STREAM
 
@@ -599,7 +610,7 @@ private fun DanmakuStyleSection(
                             style = TabularNumberStyle,
                         )
                     }
-                    Slider(
+                    DesktopSlider(
                         value = clean.chatBgOpacity,
                         onValueChange = { raw ->
                             val snapped = ((raw * 20f).roundToInt() / 20f)
@@ -607,8 +618,9 @@ private fun DanmakuStyleSection(
                             onStyleChange(clean.copy(chatBgOpacity = snapped))
                         },
                         valueRange = DanmakuStyleConfig.MIN_CHAT_BG_OPACITY..DanmakuStyleConfig.MAX_CHAT_BG_OPACITY,
-                        colors = sliderColors,
-                        modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-danmaku-chat-bg-opacity-slider"),
+                        activeTrackColor = EditorColors.Accent,
+                        inactiveTrackColor = EditorColors.Raised,
+                        modifier = Modifier.fillMaxWidth().height(22.dp).testTag("editor-danmaku-chat-bg-opacity-slider"),
                     )
                 }
             }
@@ -628,7 +640,7 @@ private fun DanmakuStyleSection(
                         style = TabularNumberStyle,
                     )
                 }
-                Slider(
+                DesktopSlider(
                     value = clean.chatWidthRatio,
                     onValueChange = { raw ->
                         val snapped = ((raw * 50f).roundToInt() / 50f)
@@ -636,8 +648,9 @@ private fun DanmakuStyleSection(
                         onStyleChange(clean.copy(chatWidthRatio = snapped))
                     },
                     valueRange = DanmakuStyleConfig.MIN_CHAT_WIDTH_RATIO..DanmakuStyleConfig.MAX_CHAT_WIDTH_RATIO,
-                    colors = sliderColors,
-                    modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-danmaku-chat-width-slider"),
+                    activeTrackColor = EditorColors.Accent,
+                    inactiveTrackColor = EditorColors.Raised,
+                    modifier = Modifier.fillMaxWidth().height(22.dp).testTag("editor-danmaku-chat-width-slider"),
                 )
             }
             if (onStartChatAdjust != null || clean.hasCustomChatPosition) {
@@ -772,7 +785,7 @@ private fun DanmakuStyleSection(
                 style = TabularNumberStyle,
             )
         }
-        Slider(
+        DesktopSlider(
             value = style.fontScale,
             onValueChange = { raw ->
                 val snapped = ((raw * 20f).roundToInt() / 20f)
@@ -780,8 +793,9 @@ private fun DanmakuStyleSection(
                 onStyleChange(style.copy(fontScale = snapped))
             },
             valueRange = DanmakuStyleConfig.MIN_FONT_SCALE..DanmakuStyleConfig.MAX_FONT_SCALE,
-            colors = sliderColors,
-            modifier = Modifier.fillMaxWidth().height(20.dp),
+            activeTrackColor = EditorColors.Accent,
+            inactiveTrackColor = EditorColors.Raised,
+            modifier = Modifier.fillMaxWidth().height(22.dp),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             FONT_SCALE_PRESETS.forEach { (preset, label) ->
@@ -810,7 +824,7 @@ private fun DanmakuStyleSection(
                 style = TabularNumberStyle,
             )
         }
-        Slider(
+        DesktopSlider(
             value = style.opacity,
             onValueChange = { raw ->
                 val snapped = ((raw * 20f).roundToInt() / 20f)
@@ -818,8 +832,9 @@ private fun DanmakuStyleSection(
                 onStyleChange(style.copy(opacity = snapped))
             },
             valueRange = DanmakuStyleConfig.MIN_OPACITY..DanmakuStyleConfig.MAX_OPACITY,
-            colors = sliderColors,
-            modifier = Modifier.fillMaxWidth().height(20.dp),
+            activeTrackColor = EditorColors.Accent,
+            inactiveTrackColor = EditorColors.Raised,
+            modifier = Modifier.fillMaxWidth().height(22.dp),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             OPACITY_PRESETS.forEach { (preset, label) ->
@@ -897,7 +912,7 @@ private fun DanmakuStyleSection(
                 style = TabularNumberStyle,
             )
         }
-        Slider(
+        DesktopSlider(
             value = style.speedFactor,
             onValueChange = { raw ->
                 val snapped = ((raw * 20f).roundToInt() / 20f)
@@ -905,8 +920,9 @@ private fun DanmakuStyleSection(
                 onStyleChange(style.copy(speedFactor = snapped))
             },
             valueRange = DanmakuStyleConfig.MIN_SPEED_FACTOR..DanmakuStyleConfig.MAX_SPEED_FACTOR,
-            colors = sliderColors,
-            modifier = Modifier.fillMaxWidth().height(20.dp),
+            activeTrackColor = EditorColors.Accent,
+            inactiveTrackColor = EditorColors.Raised,
+            modifier = Modifier.fillMaxWidth().height(22.dp),
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             SPEED_PRESETS.forEach { (preset, label) ->
@@ -935,7 +951,7 @@ private fun DanmakuStyleSection(
                 style = TabularNumberStyle,
             )
         }
-        Slider(
+        DesktopSlider(
             value = style.offsetMillis.toFloat().coerceIn(-30_000f, 30_000f),
             onValueChange = { raw ->
                 val snapped = ((raw / 500f).roundToInt() * 500L)
@@ -943,8 +959,9 @@ private fun DanmakuStyleSection(
                 onStyleChange(style.copy(offsetMillis = snapped))
             },
             valueRange = -30_000f..30_000f,
-            colors = sliderColors,
-            modifier = Modifier.fillMaxWidth().height(20.dp),
+            activeTrackColor = EditorColors.Accent,
+            inactiveTrackColor = EditorColors.Raised,
+            modifier = Modifier.fillMaxWidth().height(22.dp),
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1029,7 +1046,7 @@ private fun DanmakuStyleSection(
                     style = TabularNumberStyle,
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = scScale,
                 onValueChange = { raw ->
                     val snapped = ((raw * 20f).roundToInt() / 20f)
@@ -1037,8 +1054,9 @@ private fun DanmakuStyleSection(
                     onStyleChange(style.copy(superChatScale = snapped))
                 },
                 valueRange = DanmakuStyleConfig.MIN_SC_SCALE..DanmakuStyleConfig.MAX_SC_SCALE,
-                colors = sliderColors,
-                modifier = Modifier.fillMaxWidth().height(20.dp).testTag("editor-sc-scale-slider"),
+                activeTrackColor = EditorColors.Accent,
+                inactiveTrackColor = EditorColors.Raised,
+                modifier = Modifier.fillMaxWidth().height(22.dp).testTag("editor-sc-scale-slider"),
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 listOf(0.75f to "75%", 1.0f to "100%", 1.25f to "125%", 1.5f to "150%").forEach { (preset, label) ->
@@ -1160,12 +1178,6 @@ private fun DanmakuFilterSection(
     val parsedRegexes = remember(regexText) { DanmakuFilter.parseRegexes(regexText) }
     val invalidRegexes = remember(parsedRegexes) { DanmakuFilter.findInvalidRegexes(parsedRegexes) }
 
-    val sliderColors = SliderDefaults.colors(
-        thumbColor = EditorColors.Accent,
-        activeTrackColor = EditorColors.Accent,
-        inactiveTrackColor = EditorColors.Raised,
-    )
-
     // 1. 关键词屏蔽
     PopoverRuleTextField(
         label = tr("关键词屏蔽"),
@@ -1264,7 +1276,7 @@ private fun DanmakuFilterSection(
                     onTextEditingChange = { markFilterField("dup-window", it) },
                 )
             }
-            Slider(
+            DesktopSlider(
                 value = windowSec.coerceIn(0.5f, 15f),
                 onValueChange = { sec ->
                     val ms = ((sec * 2f).roundToInt() * 500L)
@@ -1272,8 +1284,9 @@ private fun DanmakuFilterSection(
                     onFilterChange(filter.copy(duplicateWindowMillis = ms))
                 },
                 valueRange = 0.5f..15f,
-                colors = sliderColors,
-                modifier = Modifier.fillMaxWidth().height(18.dp),
+                activeTrackColor = EditorColors.Accent,
+                inactiveTrackColor = EditorColors.Raised,
+                modifier = Modifier.fillMaxWidth().height(22.dp),
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),

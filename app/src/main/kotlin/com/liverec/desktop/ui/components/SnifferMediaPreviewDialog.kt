@@ -35,8 +35,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -605,7 +603,7 @@ fun SnifferMediaPreviewDialog(
                                 contentDescription = if (playerState.muted) tr("取消静音（M）") else tr("静音（M）"),
                             )
 
-                            Slider(
+                            DesktopSlider(
                                 value = if (playerState.muted) 0f else playerState.volume,
                                 onValueChange = { next ->
                                     if (playerState.muted && next > 0f) {
@@ -614,11 +612,8 @@ fun SnifferMediaPreviewDialog(
                                     session.controller.setVolume(next)
                                 },
                                 valueRange = 0f..1f,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = Color.White,
-                                    activeTrackColor = EditorColors.Accent,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                                ),
+                                activeTrackColor = EditorColors.Accent,
+                                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
                                 modifier = Modifier
                                     .width(96.dp)
                                     .height(24.dp),

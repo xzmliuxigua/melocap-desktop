@@ -9,6 +9,7 @@ import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.AppVersion
 import com.liverec.desktop.core.DesktopUtils
 import com.liverec.desktop.core.GlobalHotkeyManager
+import com.liverec.desktop.core.HotkeyBinding
 import com.liverec.desktop.core.HotkeyStatus
 import com.liverec.desktop.core.RemoteUpdateInfo
 import com.liverec.desktop.data.Credentials
@@ -88,6 +89,8 @@ private data class TrayUiFlags(
     val language: AppLanguage,
     val windowVisible: Boolean,
     val multiViewPoppedOut: Boolean,
+    val multiViewPipMode: Boolean = false,
+    val multiViewPipClickThrough: Boolean = false,
 )
 
 private data class TraySnapshot(
@@ -474,6 +477,7 @@ fun main(args: Array<String>) {
         var bringToFrontNonce by remember { mutableStateOf(0) }
         var mainWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         var multiViewPopoutWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
+        var multiViewPipWindowRef by remember { mutableStateOf<java.awt.Frame?>(null) }
         // 尺寸单位是 dp，Compose 会按系统 DPI 自动换算物理像素。
         // AGENTS.md 要求最小 980x640 dp；本机 150% 缩放下即 1470x960 px，屏幕 1707x1067 能放下。
         val windowState = rememberWindowState(
@@ -511,6 +515,22 @@ fun main(args: Array<String>) {
                 activateMainWindow()
                 SwingUtilities.invokeLater { onNavRequested?.invoke(tab) }
             }
+        }
+        val latestOpenMultiView by rememberUpdatedState<() -> Unit>({
+            SwingUtilities.invokeLater {
+                val mvCur = com.liverec.desktop.multiview.MultiViewController.state.value
+                val pip = multiViewPipWindowRef
+                val popout = multiViewPopoutWindowRef
+                when {
+                    mvCur.pipMode && pip != null -> bringFrameToFront(pip)
+                    mvCur.poppedOut && popout != null -> bringFrameToFront(popout)
+                    else -> navigateToMainTab(NavItem.MULTIVIEW)
+                }
+            }
+        })
+        DisposableEffect(Unit) {
+            com.liverec.desktop.ui.onOpenMultiViewRequested = { latestOpenMultiView() }
+            onDispose { com.liverec.desktop.ui.onOpenMultiViewRequested = null }
         }
 
         // 应用顶层只订阅主题模式与界面语言，避免录制/回放高频状态发射触发根部重组。
@@ -679,19 +699,21 @@ fun main(args: Array<String>) {
                 }
                 TrayMonitorCounts(totalStreamers = streamers.size, liveStreamers = live)
             }.distinctUntilChanged()
-            val multiViewPoppedFlow = com.liverec.desktop.multiview.MultiViewController.state
-                .map { it.poppedOut }
+            val multiViewWindowFlow = com.liverec.desktop.multiview.MultiViewController.state
+                .map { Triple(it.poppedOut, it.pipMode, it.pipClickThrough) }
                 .distinctUntilChanged()
             val uiFlagsFlow = combine(
                 MonitorHost.config.map { (it.themeMode != "light") to AppLanguage.fromCode(it.appLanguage) }.distinctUntilChanged(),
                 windowVisibleFlow,
-                multiViewPoppedFlow,
-            ) { (isDark, lang), visible, mvPopped ->
+                multiViewWindowFlow,
+            ) { (isDark, lang), visible, (mvPopped, mvPip, mvClickThrough) ->
                 TrayUiFlags(
                     isDark = isDark,
                     language = lang,
                     windowVisible = visible,
                     multiViewPoppedOut = mvPopped,
+                    multiViewPipMode = mvPip,
+                    multiViewPipClickThrough = mvClickThrough,
                 )
             }.distinctUntilChanged()
 
@@ -830,18 +852,37 @@ fun main(args: Array<String>) {
                                 onClick = if (snapshot.ui.windowVisible) hideMainWindow else activateMainWindow,
                             ),
                         )
+                        if (snapshot.ui.multiViewPipClickThrough) {
+                            add(
+                                TrayMenuEntry.Action(
+                                    label = I18nCatalog.tr(lang, "关闭监控室鼠标穿透"),
+                                    icon = TrayMenuIcon.MULTIVIEW,
+                                    badgeText = I18nCatalog.tr(lang, "穿透中"),
+                                    badgeTone = TrayBadgeTone.WARNING,
+                                    onClick = {
+                                        com.liverec.desktop.multiview.MultiViewController.setPipClickThrough(false)
+                                    },
+                                ),
+                            )
+                        }
                         add(
                             TrayMenuEntry.Action(
                                 label = I18nCatalog.tr(lang, "多画面监控室"),
                                 icon = TrayMenuIcon.MULTIVIEW,
-                                badgeText = if (snapshot.ui.multiViewPoppedOut) I18nCatalog.tr(lang, "独立窗") else null,
+                                badgeText = when {
+                                    snapshot.ui.multiViewPipMode -> I18nCatalog.tr(lang, "画中画")
+                                    snapshot.ui.multiViewPoppedOut -> I18nCatalog.tr(lang, "独立窗")
+                                    else -> null
+                                },
                                 badgeTone = TrayBadgeTone.ACCENT,
                                 onClick = {
+                                    val mvCur = com.liverec.desktop.multiview.MultiViewController.state.value
+                                    val pip = multiViewPipWindowRef
                                     val popout = multiViewPopoutWindowRef
-                                    if (com.liverec.desktop.multiview.MultiViewController.state.value.poppedOut && popout != null) {
-                                        bringFrameToFront(popout)
-                                    } else {
-                                        navigateToMainTab(NavItem.MULTIVIEW)
+                                    when {
+                                        mvCur.pipMode && pip != null -> bringFrameToFront(pip)
+                                        mvCur.poppedOut && popout != null -> bringFrameToFront(popout)
+                                        else -> navigateToMainTab(NavItem.MULTIVIEW)
                                     }
                                 },
                             ),
@@ -990,12 +1031,70 @@ fun main(args: Array<String>) {
         }
 
         LaunchedEffect(hotkeyManager) {
-            MonitorHost.config
+            // 冷启动即水合监控室配置（非活跃态不会启动任何解码器），确保重启/静默托盘启动后监控室 5 组全局热键立即注册生效
+            com.liverec.desktop.multiview.MultiViewController.ensureStarted()
+            val replayFlow = MonitorHost.config
                 .map { it.replayHotkeyEnabled to it.replayHotkey }
                 .distinctUntilChanged()
-                .collect { (enabled, hotkey) ->
+            val multiViewHotkeyFlow = com.liverec.desktop.multiview.MultiViewController.state
+                .map {
+                    listOf(
+                        it.hotkeysEnabled,
+                        it.hotkeyMute,
+                        it.hotkeyNextAudio,
+                        it.hotkeyMarker,
+                        it.hotkeySnapshot,
+                        it.hotkeyClickThrough,
+                    )
+                }
+                .distinctUntilChanged()
+            combine(replayFlow, multiViewHotkeyFlow) { replay, mv -> replay to mv }
+                .collect { (replay, mv) ->
+                    val (replayEnabled, replayHotkey) = replay
+                    val mvEnabled = mv[0] as Boolean
+                    val bindings = listOf(
+                        HotkeyBinding(
+                            id = GlobalHotkeyManager.DEFAULT_BINDING_ID,
+                            enabled = replayEnabled,
+                            hotkeyText = replayHotkey,
+                            onTriggered = { ReplayController.saveActiveTargetReplay(viaHotkey = true) },
+                        ),
+                        HotkeyBinding(
+                            id = com.liverec.desktop.ui.screens.MV_HOTKEY_MUTE,
+                            enabled = mvEnabled,
+                            hotkeyText = mv[1] as String,
+                            onTriggered = { com.liverec.desktop.multiview.MultiViewController.toggleGlobalMute() },
+                        ),
+                        HotkeyBinding(
+                            id = com.liverec.desktop.ui.screens.MV_HOTKEY_NEXT_AUDIO,
+                            enabled = mvEnabled,
+                            hotkeyText = mv[2] as String,
+                            onTriggered = { com.liverec.desktop.multiview.MultiViewController.cycleNextAudioSlot() },
+                        ),
+                        HotkeyBinding(
+                            id = com.liverec.desktop.ui.screens.MV_HOTKEY_MARKER,
+                            enabled = mvEnabled,
+                            hotkeyText = mv[3] as String,
+                            onTriggered = { com.liverec.desktop.multiview.MultiViewController.triggerActiveSlotLiveMarker() },
+                        ),
+                        HotkeyBinding(
+                            id = com.liverec.desktop.ui.screens.MV_HOTKEY_SNAPSHOT,
+                            enabled = mvEnabled,
+                            hotkeyText = mv[4] as String,
+                            onTriggered = { com.liverec.desktop.multiview.MultiViewController.triggerActiveSlotSnapshot() },
+                        ),
+                        HotkeyBinding(
+                            id = com.liverec.desktop.ui.screens.MV_HOTKEY_CLICK_THROUGH,
+                            enabled = mvEnabled,
+                            hotkeyText = mv[5] as String,
+                            onTriggered = {
+                                val cur = com.liverec.desktop.multiview.MultiViewController.state.value.pipClickThrough
+                                com.liverec.desktop.multiview.MultiViewController.setPipClickThrough(!cur)
+                            },
+                        ),
+                    )
                     // 注册线程首次启动可能需要等待，不能阻塞窗口。
-                    withContext(Dispatchers.IO) { hotkeyManager.update(enabled, hotkey) }
+                    withContext(Dispatchers.IO) { hotkeyManager.updateBindings(bindings, replaceAll = true) }
                 }
         }
 
@@ -1091,16 +1190,20 @@ fun main(args: Array<String>) {
                     bringFrameToFront(window)
                 }
             }
-            MainWindow(
-                windowState = windowState,
-                windowVisible = isOpen && !windowState.isMinimized,
-                onExitComparison = if (compareUi) requestExit else null,
-                initialPlayback = startupPlayback,
-                windowScope = this,
-                onCloseWindow = closeWindowAction,
-                hotkeyStatusFlow = hotkeyManager.status,
-                onPlayerFullscreenChanged = { playerFullscreen = it },
-            )
+            androidx.compose.runtime.CompositionLocalProvider(
+                com.liverec.desktop.ui.screens.LocalMultiViewHotkeyStatuses provides hotkeyManager.statuses,
+            ) {
+                MainWindow(
+                    windowState = windowState,
+                    windowVisible = isOpen && !windowState.isMinimized,
+                    onExitComparison = if (compareUi) requestExit else null,
+                    initialPlayback = startupPlayback,
+                    windowScope = this,
+                    onCloseWindow = closeWindowAction,
+                    hotkeyStatusFlow = hotkeyManager.status,
+                    onPlayerFullscreenChanged = { playerFullscreen = it },
+                )
+            }
 
             if (isOpen) {
                 StartupUpdateDialog(
@@ -1114,15 +1217,56 @@ fun main(args: Array<String>) {
 
         val multiViewPopoutMeta by remember {
             com.liverec.desktop.multiview.MultiViewController.state
-                .map { Triple(it.poppedOut, it.popoutAlwaysOnTop, it.popoutWidthDp to it.popoutHeightDp) }
+                .map {
+                    listOf(
+                        it.poppedOut,
+                        it.popoutAlwaysOnTop,
+                        it.popoutWidthDp,
+                        it.popoutHeightDp,
+                        it.popoutX,
+                        it.popoutY,
+                    )
+                }
                 .distinctUntilChanged()
-        }.collectAsState(initial = Triple(false, false, 1200 to 740))
-        val (multiViewPoppedOut, multiViewAlwaysOnTop, popoutSavedDims) = multiViewPopoutMeta
+        }.collectAsState(initial = listOf(false, false, 1200, 740, null, null))
+        val multiViewPoppedOut = multiViewPopoutMeta[0] as Boolean
+        val multiViewAlwaysOnTop = multiViewPopoutMeta[1] as Boolean
+        val popoutSavedW = multiViewPopoutMeta[2] as Int
+        val popoutSavedH = multiViewPopoutMeta[3] as Int
+        val popoutSavedX = multiViewPopoutMeta[4] as Int?
+        val popoutSavedY = multiViewPopoutMeta[5] as Int?
         if (multiViewPoppedOut && !isExiting) {
+            val initialPopoutPos = remember {
+                val sx = popoutSavedX
+                val sy = popoutSavedY
+                if (sx != null && sy != null) {
+                    val screens = runCatching {
+                        java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.map {
+                            it.defaultConfiguration.bounds
+                        }
+                    }.getOrDefault(emptyList())
+                    val visibleOnAnyScreen = screens.any { b ->
+                        sx + popoutSavedW > b.x + 80 &&
+                            sx < b.x + b.width - 80 &&
+                            sy >= b.y - 12 &&
+                            sy < b.y + b.height - 60
+                    }
+                    if (visibleOnAnyScreen) {
+                        WindowPosition(
+                            x = androidx.compose.ui.unit.Dp(sx.toFloat()),
+                            y = androidx.compose.ui.unit.Dp(sy.toFloat()),
+                        )
+                    } else {
+                        WindowPosition.Aligned(androidx.compose.ui.Alignment.Center)
+                    }
+                } else {
+                    WindowPosition.Aligned(androidx.compose.ui.Alignment.Center)
+                }
+            }
             val popoutState = rememberWindowState(
-                width = androidx.compose.ui.unit.Dp(popoutSavedDims.first.toFloat()),
-                height = androidx.compose.ui.unit.Dp(popoutSavedDims.second.toFloat()),
-                position = WindowPosition.Aligned(androidx.compose.ui.Alignment.Center),
+                width = androidx.compose.ui.unit.Dp(popoutSavedW.toFloat()),
+                height = androidx.compose.ui.unit.Dp(popoutSavedH.toFloat()),
+                position = initialPopoutPos,
             )
             var popoutWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
             var popoutBorderlessFullscreen by remember { mutableStateOf(false) }
@@ -1167,19 +1311,33 @@ fun main(args: Array<String>) {
                     }
                 }
             }
-            LaunchedEffect(popoutState.size, popoutState.placement, popoutFullscreen) {
+            LaunchedEffect(popoutState.size, popoutState.position, popoutState.placement, popoutState.isMinimized, popoutFullscreen) {
                 if (!popoutFullscreen &&
+                    !popoutState.isMinimized &&
                     popoutState.placement == WindowPlacement.Floating &&
                     popoutState.size.width != androidx.compose.ui.unit.Dp.Unspecified &&
                     popoutState.size.height != androidx.compose.ui.unit.Dp.Unspecified
                 ) {
                     kotlinx.coroutines.delay(500L)
                     val win = popoutWindowRef
-                    val isMaximizedNow = (((win as? java.awt.Frame)?.extendedState ?: 0) and java.awt.Frame.MAXIMIZED_BOTH) != 0
-                    if (win != null && !popoutFullscreen && !isMaximizedNow && popoutState.placement == WindowPlacement.Floating) {
-                        com.liverec.desktop.multiview.MultiViewController.savePopoutSize(
-                            win.width,
-                            win.height,
+                    val extState = (win as? java.awt.Frame)?.extendedState ?: 0
+                    val isMaximizedNow = (extState and java.awt.Frame.MAXIMIZED_BOTH) != 0
+                    val isIconifiedNow = (extState and java.awt.Frame.ICONIFIED) != 0
+                    if (win != null &&
+                        win.isShowing &&
+                        !popoutFullscreen &&
+                        !popoutState.isMinimized &&
+                        !isMaximizedNow &&
+                        !isIconifiedNow &&
+                        win.x > -16_000 &&
+                        win.y > -16_000 &&
+                        popoutState.placement == WindowPlacement.Floating
+                    ) {
+                        com.liverec.desktop.multiview.MultiViewController.savePopoutBounds(
+                            x = win.x,
+                            y = win.y,
+                            widthDp = win.width,
+                            heightDp = win.height,
                         )
                     }
                 }
@@ -1258,6 +1416,7 @@ fun main(args: Array<String>) {
                 LiveRecDesktopTheme(isDark = popoutDark, language = currentLanguage) {
                     androidx.compose.runtime.CompositionLocalProvider(
                         com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled provides popoutCard3d,
+                        com.liverec.desktop.ui.screens.LocalMultiViewHotkeyStatuses provides hotkeyManager.statuses,
                     ) {
                         com.liverec.desktop.ui.screens.MultiViewScreen(
                             isPopoutWindow = true,
@@ -1267,6 +1426,176 @@ fun main(args: Array<String>) {
                             onDockToMain = {
                                 com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
                                 com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)
+                                activateMainWindow()
+                            },
+                            onRequestPlay = { req ->
+                                com.liverec.desktop.ui.onOpenPlaybackRequested?.invoke(req)
+                                activateMainWindow()
+                            },
+                            onOpenEditor = { projectId ->
+                                com.liverec.desktop.ui.onOpenEditorProjectRequested?.invoke(projectId)
+                                activateMainWindow()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        // 极简悬浮画中画（PiP）窗口：始终置顶、无边框、保持 D3D11 60fps 硬件加速并通过 Win32 分层属性零开销调透/穿透
+        val multiViewPipMeta by remember {
+            com.liverec.desktop.multiview.MultiViewController.state
+                .map {
+                    listOf(
+                        it.pipMode,
+                        it.pipClickThrough,
+                        it.pipOpacity,
+                        it.pipWidthDp,
+                        it.pipHeightDp,
+                        it.pipX,
+                        it.pipY,
+                    )
+                }
+                .distinctUntilChanged()
+        }.collectAsState(initial = listOf(false, false, 0.94f, 440, 260, null, null))
+        val multiViewPipMode = multiViewPipMeta[0] as Boolean
+        val multiViewPipClickThrough = multiViewPipMeta[1] as Boolean
+        val multiViewPipOpacity = multiViewPipMeta[2] as Float
+        val pipSavedW = multiViewPipMeta[3] as Int
+        val pipSavedH = multiViewPipMeta[4] as Int
+        val pipSavedX = multiViewPipMeta[5] as Int?
+        val pipSavedY = multiViewPipMeta[6] as Int?
+        if (multiViewPipMode && !isExiting) {
+            val initialPipPos = remember {
+                val sx = pipSavedX
+                val sy = pipSavedY
+                if (sx != null && sy != null) {
+                    val screens = runCatching {
+                        java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment().screenDevices.map {
+                            it.defaultConfiguration.bounds
+                        }
+                    }.getOrDefault(emptyList())
+                    val visibleOnAnyScreen = screens.any { b ->
+                        sx + pipSavedW > b.x + 80 &&
+                            sx < b.x + b.width - 80 &&
+                            sy >= b.y - 12 &&
+                            sy < b.y + b.height - 60
+                    }
+                    if (visibleOnAnyScreen) {
+                        WindowPosition(
+                            x = androidx.compose.ui.unit.Dp(sx.toFloat()),
+                            y = androidx.compose.ui.unit.Dp(sy.toFloat()),
+                        )
+                    } else {
+                        WindowPosition.Aligned(androidx.compose.ui.Alignment.BottomEnd)
+                    }
+                } else {
+                    WindowPosition.Aligned(androidx.compose.ui.Alignment.BottomEnd)
+                }
+            }
+            val pipState = rememberWindowState(
+                width = androidx.compose.ui.unit.Dp(pipSavedW.toFloat()),
+                height = androidx.compose.ui.unit.Dp(pipSavedH.toFloat()),
+                position = initialPipPos,
+            )
+            var pipWindowRef by remember { mutableStateOf<java.awt.Window?>(null) }
+            LaunchedEffect(pipState.size, pipState.position, pipState.isMinimized) {
+                if (!pipState.isMinimized &&
+                    pipState.size.width != androidx.compose.ui.unit.Dp.Unspecified &&
+                    pipState.size.height != androidx.compose.ui.unit.Dp.Unspecified
+                ) {
+                    kotlinx.coroutines.delay(500L)
+                    val win = pipWindowRef
+                    val extState = (win as? java.awt.Frame)?.extendedState ?: 0
+                    val isIconifiedNow = (extState and java.awt.Frame.ICONIFIED) != 0
+                    if (win != null &&
+                        win.isShowing &&
+                        !pipState.isMinimized &&
+                        !isIconifiedNow &&
+                        win.x > -16_000 &&
+                        win.y > -16_000
+                    ) {
+                        com.liverec.desktop.multiview.MultiViewController.savePipBounds(
+                            x = win.x,
+                            y = win.y,
+                            widthDp = win.width,
+                            heightDp = win.height,
+                        )
+                    }
+                }
+            }
+            Window(
+                onCloseRequest = { com.liverec.desktop.multiview.MultiViewController.setPipMode(false) },
+                state = pipState,
+                undecorated = true,
+                transparent = false,
+                alwaysOnTop = true,
+                title = I18nCatalog.tr(currentLanguage, "西瓜录制 · 画中画监控室"),
+                icon = appIconPainter,
+            ) {
+                LaunchedEffect(window) {
+                    window.minimumSize = java.awt.Dimension(280, 160)
+                    (window as? androidx.compose.ui.awt.ComposeWindow)?.undecoratedResizerThickness = androidx.compose.ui.unit.Dp(0f)
+                    if (pipState.position is WindowPosition.Aligned) {
+                        androidx.compose.runtime.withFrameNanos { }
+                        if (pipState.position is WindowPosition.Aligned && window.isShowing) {
+                            pipState.position = WindowPosition(
+                                x = androidx.compose.ui.unit.Dp(window.x.toFloat()),
+                                y = androidx.compose.ui.unit.Dp(window.y.toFloat()),
+                            )
+                        }
+                    }
+                }
+                DisposableEffect(window) {
+                    multiViewPipWindowRef = window
+                    pipWindowRef = window
+                    onDispose {
+                        if (multiViewPipWindowRef === window) multiViewPipWindowRef = null
+                        if (pipWindowRef === window) pipWindowRef = null
+                    }
+                }
+                val pipDark = themeMode != "light"
+                LaunchedEffect(window, pipDark, multiViewPipOpacity, multiViewPipClickThrough) {
+                    if (!window.isDisplayable) {
+                        androidx.compose.runtime.withFrameNanos { }
+                    }
+                    // 先设穿透标志再立即应用 LWA_ALPHA，确保新增 WS_EX_LAYERED 后窗口永不意外全透明
+                    com.liverec.desktop.ui.components.WindowsNativeWindowOps.setWindowClickThrough(window, multiViewPipClickThrough)
+                    com.liverec.desktop.ui.components.WindowsNativeWindowOps.setWindowOpacity(window, multiViewPipOpacity)
+                    val caption = if (pipDark) {
+                        com.liverec.desktop.ui.theme.DarkAppColors.sidebarBackground
+                    } else {
+                        com.liverec.desktop.ui.theme.LightAppColors.sidebarBackground
+                    }
+                    com.liverec.desktop.ui.WindowsWindowTheme.apply(
+                        window = window,
+                        isDark = pipDark,
+                        captionColor = caption,
+                        roundedCorners = true,
+                    )
+                }
+                LiveRecDesktopTheme(isDark = pipDark, language = currentLanguage) {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        com.liverec.desktop.ui.components.LocalWindowDragScope provides this,
+                        com.liverec.desktop.ui.screens.LocalMultiViewHotkeyStatuses provides hotkeyManager.statuses,
+                    ) {
+                        com.liverec.desktop.ui.screens.MultiViewScreen(
+                            isPopoutWindow = true,
+                            isPipWindow = true,
+                            hostVisible = !pipState.isMinimized,
+                            isFullscreen = false,
+                            onToggleFullscreen = null,
+                            onDockToMain = {
+                                com.liverec.desktop.multiview.MultiViewController.requestDockToMain()
+                                com.liverec.desktop.ui.onNavRequested?.invoke(com.liverec.desktop.ui.NavItem.MULTIVIEW)
+                                activateMainWindow()
+                            },
+                            onRequestPlay = { req ->
+                                com.liverec.desktop.ui.onOpenPlaybackRequested?.invoke(req)
+                                activateMainWindow()
+                            },
+                            onOpenEditor = { projectId ->
+                                com.liverec.desktop.ui.onOpenEditorProjectRequested?.invoke(projectId)
                                 activateMainWindow()
                             },
                         )

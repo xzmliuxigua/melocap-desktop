@@ -810,7 +810,7 @@ private fun CaptionButton(
     AppTooltip(text = tooltip) {
         Box(
             modifier = Modifier
-                .size(width = 30.dp, height = 26.dp)
+                .size(width = 32.dp, height = 28.dp)
                 .desktopFluidScale(
                     interaction,
                     hoverScale = 1.12f,

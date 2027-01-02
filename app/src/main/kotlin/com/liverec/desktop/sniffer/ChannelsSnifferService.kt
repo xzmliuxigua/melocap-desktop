@@ -62,6 +62,12 @@ object ChannelsSnifferService {
     private val certInFlight = AtomicBoolean(false)
     private val thumbDecodeSemaphore = Semaphore(2)
     private val pendingThumbDecodes = AtomicInteger(0)
+    private val sizeProbeCoordinator = SnifferSizeProbeCoordinator(
+        scope = scope,
+        currentGeneration = { clearGen.get() },
+        isShuttingDown = { shuttingDown },
+        onSizeResolved = { key, size -> updateResourceSize(key, size, overwriteExisting = false) },
+    )
 
     @Volatile
     private var shuttingDown = false
@@ -170,8 +176,18 @@ object ChannelsSnifferService {
         }
     }
 
+    /** 将缩略图解码、下载完成或后台探测确认的文件大小原地回写到已捕获列表。 */
+    fun updateResourceSize(dedupKey: String, sizeBytes: Long, overwriteExisting: Boolean = false) {
+        if (shuttingDown || sizeBytes <= 0L) return
+        _state.update { current ->
+            val updated = SnifferClassifier.backfillSize(current.resources, dedupKey, sizeBytes, overwriteExisting)
+            if (updated === current.resources) current else current.copy(resources = updated)
+        }
+    }
+
     fun clearCaptured() {
         clearGen.incrementAndGet()
+        sizeProbeCoordinator.reset()
         _state.update { it.copy(resources = emptyList()) }
         _thumbnails.value = emptyMap()
     }
@@ -346,6 +362,8 @@ object ChannelsSnifferService {
         }
         runCatching { WebPageSnifferService.shutdown() }
         runCatching { SnifferDownloadManager.shared.cancelAll() }
+        runCatching { SnifferImageRepository.clearPrivateCacheIfInitialized() }
+        sizeProbeCoordinator.reset()
         runCatching { scope.cancel() }
     }
 
@@ -360,30 +378,20 @@ object ChannelsSnifferService {
     private fun recordCapturedResource(resource: CapturedResource, previewBytes: ByteArray?) {
         val captureClearGen = clearGen.get()
         AppLog.i(TAG, "捕获资源 [${resource.kind.label}/${resource.formatBadge}] ${resource.host} (${resource.suggestedFilename})")
+        var retainedResource: CapturedResource? = null
         _state.update { current ->
-            val existingIdx = current.resources.indexOfFirst { it.dedupKey == resource.dedupKey }
-            val updated = if (existingIdx >= 0) {
-                // 同一资源的重复 206 分段请求原地刷新，保留 id 与列表顺序，防止勾选态丢失与界面抖动
-                val existing = current.resources[existingIdx]
-                val merged = resource.copy(
-                    id = existing.id,
-                    contentType = resource.contentType ?: existing.contentType,
-                    suggestedFilename = if (resource.contentType == null && existing.contentType != null) {
-                        existing.suggestedFilename
-                    } else {
-                        resource.suggestedFilename
-                    },
-                    capturedAtMillis = existing.capturedAtMillis,
-                    contentLength = if (resource.contentLength > 0L) resource.contentLength else existing.contentLength,
-                    referer = resource.referer ?: existing.referer,
-                    userAgent = resource.userAgent ?: existing.userAgent,
-                    cookieHeader = resource.cookieHeader ?: existing.cookieHeader,
-                )
-                current.resources.toMutableList().apply { set(existingIdx, merged) }
-            } else {
-                (listOf(resource) + current.resources).take(MAX_CAPTURED_RESOURCES)
-            }
+            val updated = SnifferClassifier.insertWithCap(
+                existing = current.resources,
+                incoming = resource,
+                maxCount = MAX_CAPTURED_RESOURCES,
+                merge = { existing, incoming -> existing.mergeProxyCapture(incoming) },
+            )
+            retainedResource = updated.firstOrNull { it.dedupKey == resource.dedupKey }
             current.copy(resources = updated)
+        }
+        val toProbe = retainedResource
+        if (toProbe != null && toProbe.kind != SnifferResourceKind.LIVE && toProbe.contentLength <= 0L && !shuttingDown) {
+            sizeProbeCoordinator.enqueueIfNeeded(toProbe, captureClearGen)
         }
         if (previewBytes != null && previewBytes.isNotEmpty() && !shuttingDown) {
             if (pendingThumbDecodes.incrementAndGet() <= MAX_PREVIEW_THUMBNAILS) {

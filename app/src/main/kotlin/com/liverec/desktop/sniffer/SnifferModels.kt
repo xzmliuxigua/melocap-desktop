@@ -35,6 +35,14 @@ enum class SnifferSizeFilter(
     MB_1("≥ 1 MB", 1024 * 1024L),
 }
 
+enum class SnifferSortMode(
+    val label: String,
+) {
+    DEFAULT("默认顺序"),
+    SIZE_DESC("文件从大到小"),
+    SIZE_ASC("文件从小到大"),
+}
+
 data class ResourceClassification(
     val kind: SnifferResourceKind,
     val formatBadge: String,
@@ -112,10 +120,17 @@ internal fun CapturedResource.mergeWebCapture(incoming: CapturedResource): Captu
     val best = if (preferNew) incoming else this
     val other = if (preferNew) this else incoming
     val audio = best.companionAudioUrl ?: other.companionAudioUrl
+    val isHlsLive = best.kind == SnifferResourceKind.LIVE &&
+        (best.formatBadge == "HLS" || best.formatBadge.endsWith("·HLS"))
+    val mergedLength = if (isHlsLive) {
+        -1L
+    } else {
+        best.contentLength.takeIf { it > 0L } ?: other.contentLength
+    }
     return best.copy(
         id = id, url = incoming.url, host = incoming.host, capturedAtMillis = capturedAtMillis,
         contentType = best.contentType ?: other.contentType,
-        contentLength = best.contentLength.takeIf { it > 0 } ?: other.contentLength,
+        contentLength = mergedLength,
         referer = incoming.referer ?: referer, userAgent = incoming.userAgent ?: userAgent,
         cookieHeader = incoming.cookieHeader ?: cookieHeader.takeIf { url == incoming.url },
         qualityHeight = best.qualityHeight.takeIf { it > 0 } ?: other.qualityHeight,
@@ -124,6 +139,32 @@ internal fun CapturedResource.mergeWebCapture(incoming: CapturedResource): Captu
         companionAudioUrl = audio,
         companionAudioCookieHeader = incoming.companionAudioCookieHeader.takeIf { audio != null && audio == incoming.companionAudioUrl }
             ?: companionAudioCookieHeader.takeIf { audio != null && audio == companionAudioUrl },
+    )
+}
+
+/** 代理模式原地合并同一资源，防止 206 小分片覆盖已获知的整文件大小。 */
+internal fun CapturedResource.mergeProxyCapture(incoming: CapturedResource): CapturedResource {
+    val isHlsLive = incoming.kind == SnifferResourceKind.LIVE &&
+        (incoming.formatBadge == "HLS" || incoming.formatBadge.endsWith("·HLS"))
+    val mergedLength = when {
+        isHlsLive -> -1L
+        contentLength > 0L && incoming.contentLength > 0L -> maxOf(contentLength, incoming.contentLength)
+        incoming.contentLength > 0L -> incoming.contentLength
+        else -> contentLength
+    }
+    return incoming.copy(
+        id = id,
+        contentType = incoming.contentType ?: contentType,
+        suggestedFilename = if (incoming.contentType == null && contentType != null) {
+            suggestedFilename
+        } else {
+            incoming.suggestedFilename
+        },
+        capturedAtMillis = capturedAtMillis,
+        contentLength = mergedLength,
+        referer = incoming.referer ?: referer,
+        userAgent = incoming.userAgent ?: userAgent,
+        cookieHeader = incoming.cookieHeader ?: cookieHeader,
     )
 }
 
@@ -530,10 +571,11 @@ object SnifferClassifier {
         selectedKind: SnifferResourceKind?,
         sizeFilter: SnifferSizeFilter,
         query: String,
+        effectiveSize: Long = resource.contentLength,
     ): Boolean {
         if (selectedKind != null && resource.kind != selectedKind) return false
         if (resource.kind != SnifferResourceKind.LIVE && sizeFilter.minBytes > 0L) {
-            if (resource.contentLength in 0L until sizeFilter.minBytes) return false
+            if (effectiveSize in 0L until sizeFilter.minBytes) return false
         }
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isNotEmpty()) {
@@ -544,6 +586,124 @@ object SnifferClassifier {
             if (!hit) return false
         }
         return true
+    }
+
+    /**
+     * 对嗅探结果执行稳定排序：
+     * - [SnifferSortMode.DEFAULT] 保持当前顺序；
+     * - [SnifferSortMode.SIZE_DESC] / [SnifferSortMode.SIZE_ASC] 下已知大小的非直播资源优先排序，
+     *   未知大小（<= 0）次之，直播实时流（LIVE）统一沉底；相同大小保持原有相对顺序避免列表跳动。
+     */
+    fun sortResources(
+        resources: List<CapturedResource>,
+        sortMode: SnifferSortMode,
+        effectiveSizeProvider: (CapturedResource) -> Long = { it.contentLength },
+    ): List<CapturedResource> {
+        if (sortMode == SnifferSortMode.DEFAULT || resources.size <= 1) return resources
+        class Entry(val resource: CapturedResource, val size: Long, val bucket: Int)
+        val entries = resources.map { res ->
+            val size = if (res.kind == SnifferResourceKind.LIVE) -1L else effectiveSizeProvider(res).takeIf { it > 0L } ?: -1L
+            val bucket = when {
+                size > 0L -> 0
+                res.kind != SnifferResourceKind.LIVE -> 1
+                else -> 2
+            }
+            Entry(res, size, bucket)
+        }
+        return entries.sortedWith(
+            Comparator { a, b ->
+                if (a.bucket != b.bucket) return@Comparator a.bucket.compareTo(b.bucket)
+                if (a.bucket != 0) return@Comparator 0
+                if (sortMode == SnifferSortMode.SIZE_DESC) {
+                    b.size.compareTo(a.size)
+                } else {
+                    a.size.compareTo(b.size)
+                }
+            },
+        ).map { it.resource }
+    }
+
+    /**
+     * 插入或原地合并捕获项，保证结果内 `dedupKey` 严格唯一；
+     * 达到容量上限时优先淘汰最旧的 IMAGE 条目（含新到达的 IMAGE），
+     * 防止图片瀑布流挤掉已捕获的主视频、音频、直播流或文件。
+     */
+    internal fun insertWithCap(
+        existing: List<CapturedResource>,
+        incoming: CapturedResource,
+        maxCount: Int,
+        merge: (CapturedResource, CapturedResource) -> CapturedResource,
+    ): List<CapturedResource> {
+        val normalizedIncoming = if (
+            incoming.kind == SnifferResourceKind.LIVE &&
+                (incoming.formatBadge == "HLS" || incoming.formatBadge.endsWith("·HLS")) &&
+                incoming.contentLength > 0L
+        ) {
+            incoming.copy(contentLength = -1L)
+        } else {
+            incoming
+        }
+        val incomingBareUrl = normalizedIncoming.url.substringBefore('#')
+        val existingIdx = if (normalizedIncoming.kind == SnifferResourceKind.LIVE) {
+            existing.indexOfFirst { cur ->
+                cur.kind == SnifferResourceKind.LIVE && cur.url.substringBefore('#') == incomingBareUrl
+            }.takeIf { it >= 0 } ?: existing.indexOfFirst { it.dedupKey == normalizedIncoming.dedupKey }
+        } else {
+            existing.indexOfFirst { it.dedupKey == normalizedIncoming.dedupKey }
+        }
+        if (existingIdx >= 0) {
+            var merged = merge(existing[existingIdx], normalizedIncoming)
+            val result = ArrayList<CapturedResource>(existing.size)
+            for (i in existing.indices) {
+                if (i == existingIdx) {
+                    result.add(merged)
+                } else {
+                    val item = existing[i]
+                    if (item.dedupKey == merged.dedupKey) {
+                        merged = merge(merged, item)
+                        result[existingIdx] = merged
+                    } else {
+                        result.add(item)
+                    }
+                }
+            }
+            return result
+        }
+        if (maxCount <= 0) return emptyList()
+        val next = ArrayList<CapturedResource>(minOf(existing.size + 1, maxCount + 1))
+        next.add(normalizedIncoming)
+        next.addAll(existing)
+        while (next.size > maxCount) {
+            var evictIdx = -1
+            for (i in next.lastIndex downTo 0) {
+                if (next[i].kind == SnifferResourceKind.IMAGE) {
+                    evictIdx = i
+                    break
+                }
+            }
+            if (evictIdx < 0) evictIdx = next.lastIndex
+            next.removeAt(evictIdx)
+        }
+        return next
+    }
+
+    /** 将后台探测、缩略图解码或下载确认的字节大小原地回写到列表项。 */
+    internal fun backfillSize(
+        existing: List<CapturedResource>,
+        dedupKey: String,
+        sizeBytes: Long,
+        overwriteExisting: Boolean = false,
+    ): List<CapturedResource> {
+        if (sizeBytes <= 0L) return existing
+        val idx = existing.indexOfFirst { it.dedupKey == dedupKey }
+        if (idx < 0) return existing
+        val target = existing[idx]
+        if (target.kind == SnifferResourceKind.LIVE) return existing
+        if (!overwriteExisting && target.contentLength > 0L) return existing
+        if (target.contentLength == sizeBytes) return existing
+        return existing.toMutableList().apply {
+            set(idx, target.copy(contentLength = sizeBytes))
+        }
     }
 
     internal fun extractDispositionFilename(header: String?): String? {

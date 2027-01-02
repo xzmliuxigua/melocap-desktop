@@ -43,6 +43,35 @@ internal class MultiViewAudioMixer(
         }
     }
 
+    /**
+     * 非阻塞停音入口：立即在锁内截断发声标志与缓冲队列，将耗时的声卡关闭与混音线程回收交给后台线程池，
+     * 彻底避免切离监控室页签时在 Swing EDT 同步等待 350ms 导致切页卡顿。
+     */
+    fun stopOutputAsync(submitCleanup: (() -> Unit) -> Unit) {
+        val threadToJoin: Thread?
+        val lineToClose: SourceDataLine?
+        synchronized(lifecycleLock) {
+            outputAllowed = false
+            running = false
+            threadToJoin = mixerThread
+            mixerThread = null
+            lineToClose = line
+            line = null
+        }
+        channels.forEach { it.queue.clear() }
+        if (lineToClose != null || threadToJoin != null) {
+            submitCleanup {
+                runCatching { lineToClose?.stop() }
+                runCatching { lineToClose?.flush() }
+                runCatching { lineToClose?.close() }
+                if (threadToJoin != null && threadToJoin !== Thread.currentThread()) {
+                    runCatching { threadToJoin.interrupt() }
+                    runCatching { threadToJoin.join(350L) }
+                }
+            }
+        }
+    }
+
     fun setGlobalMuted(muted: Boolean) {
         globalMuted = muted
     }

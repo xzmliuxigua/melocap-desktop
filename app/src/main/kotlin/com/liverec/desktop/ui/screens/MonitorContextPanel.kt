@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -726,6 +727,16 @@ internal fun MonitorRoomDetail(
                     icon = Icons.Default.Tune,
                     label = MonitorRoomAction.Edit.localizedLabel(ms),
                     onClick = { onAction(MonitorRoomAction.Edit) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    color = AppleColors.HairlineBorder.copy(alpha = 0.65f),
+                    thickness = 0.6.dp,
+                )
+                InspectorActionRow(
+                    icon = Icons.Outlined.GridView,
+                    label = MonitorRoomAction.OpenInMultiView.localizedLabel(ms),
+                    onClick = { onAction(MonitorRoomAction.OpenInMultiView) },
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 10.dp),
