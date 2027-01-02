@@ -1,7 +1,9 @@
 package com.liverec.desktop.ui.editing
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -63,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -70,7 +73,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockPointerTrack
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -520,42 +533,100 @@ fun InspectorPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .then(
-                                if (fitsEvenly) Modifier else Modifier.horizontalScroll(rememberScrollState()),
-                            ),
-                        horizontalArrangement = if (fitsEvenly) Arrangement.spacedBy(2.dp) else Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        InspectorTab.entries.forEach { tab ->
-                            val tabLabel = when (tab) {
-                                InspectorTab.CLIP -> tr("片段")
-                                InspectorTab.OVERLAY -> tr("字幕弹幕")
-                                InspectorTab.EXPORT -> tr("导出")
+                    DockScope(preset = DockPreset.TabStrip) { inspectorTabDock ->
+                        val tabBounds = remember { mutableStateMapOf<InspectorTab, Pair<Float, Float>>() }
+                        val underlineX = remember { Animatable(0f) }
+                        val underlineW = remember { Animatable(0f) }
+                        var lastInspectorTab by remember { mutableStateOf<InspectorTab?>(null) }
+                        val targetBounds = tabBounds[currentTab]
+                        LaunchedEffect(currentTab, targetBounds) {
+                            val bounds = targetBounds ?: return@LaunchedEffect
+                            val (tx, tw) = bounds
+                            val prev = lastInspectorTab
+                            lastInspectorTab = currentTab
+                            if (prev == null || prev == currentTab || underlineW.value <= 0.5f) {
+                                underlineX.snapTo(tx)
+                                underlineW.snapTo(tw)
+                            } else {
+                                coroutineScope {
+                                    launch { underlineX.animateTo(tx, AppMotion.NavIndicatorSpring) }
+                                    launch { underlineW.animateTo(tw, AppMotion.NavIndicatorSpring) }
+                                }
                             }
-                            InspectorTabPill(
-                                label = tabLabel,
-                                selected = currentTab == tab,
-                                onClick = {
-                                    currentTab = tab
-                                    onSelectTab(tab)
-                                },
-                                modifier = if (fitsEvenly) Modifier.weight(1f) else Modifier,
+                        }
+                        val accentBar = EditorColors.Accent
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .then(
+                                    if (fitsEvenly) Modifier else Modifier.horizontalScroll(rememberScrollState()),
+                                )
+                                .dockPointerTrack(inspectorTabDock),
+                        ) {
+                            Spacer(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .drawBehind {
+                                        val w = underlineW.value
+                                        if (w <= 1f) return@drawBehind
+                                        val inset = 6.dp.toPx().coerceAtMost(w * 0.25f)
+                                        val barH = 2.dp.toPx()
+                                        drawRoundRect(
+                                            color = accentBar,
+                                            topLeft = Offset(underlineX.value + inset, size.height - barH),
+                                            size = Size((w - inset * 2f).coerceAtLeast(2f), barH),
+                                            cornerRadius = CornerRadius(barH * 0.5f, barH * 0.5f),
+                                        )
+                                    },
                             )
+                            Row(
+                                modifier = if (fitsEvenly) Modifier.fillMaxSize() else Modifier.fillMaxHeight(),
+                                horizontalArrangement = if (fitsEvenly) Arrangement.spacedBy(2.dp) else Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                InspectorTab.entries.forEach { tab ->
+                                    val tabLabel = when (tab) {
+                                        InspectorTab.CLIP -> tr("片段")
+                                        InspectorTab.OVERLAY -> tr("字幕弹幕")
+                                        InspectorTab.EXPORT -> tr("导出")
+                                    }
+                                    InspectorTabPill(
+                                        label = tabLabel,
+                                        selected = currentTab == tab,
+                                        onClick = {
+                                            currentTab = tab
+                                            onSelectTab(tab)
+                                        },
+                                        useSharedUnderline = true,
+                                        modifier = (if (fitsEvenly) Modifier.weight(1f) else Modifier)
+                                            .onPlaced { coords ->
+                                                val b = coords.positionInParent().x to coords.size.width.toFloat()
+                                                val prev = tabBounds[tab]
+                                                if (prev == null || abs(prev.first - b.first) > 0.5f || abs(prev.second - b.second) > 0.5f) {
+                                                    tabBounds[tab] = b
+                                                }
+                                            },
+                                    )
+                                }
+                            }
                         }
                     }
                     if (onCollapse != null) {
                         val collapseInteraction = remember { MutableInteractionSource() }
                         val collapseHovered by collapseInteraction.collectIsHoveredAsState()
+                        val collapseBg by animateColorAsState(
+                            targetValue = if (collapseHovered) EditorColors.Hover else Color.Transparent,
+                            animationSpec = AppMotion.quickTween(),
+                            label = "inspector_collapse_bg",
+                        )
                         AppTooltip(tr("折叠属性检视栏（扩大预览与时间线空间）")) {
                             Box(
                                 modifier = Modifier
                                     .size(26.dp)
+                                    .desktopFluidScale(collapseInteraction, hoverScale = 1.13f, pressScale = 0.92f)
                                     .clip(EditorDimens.RadiusControl)
-                                    .background(if (collapseHovered) EditorColors.Hover else Color.Transparent)
+                                    .background(collapseBg)
                                     .hoverable(collapseInteraction)
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(
@@ -580,6 +651,16 @@ fun InspectorPanel(
             HorizontalDivider(color = EditorColors.Divider, thickness = 1.dp)
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AnimatedContent(
+                    targetState = currentTab,
+                    transitionSpec = {
+                        AppMotion.tabFadeSpec(
+                            direction = targetState.ordinal.compareTo(initialState.ordinal),
+                        )
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                    label = "inspector_tab_body",
+                ) { activeInspectorTab ->
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -588,7 +669,7 @@ fun InspectorPanel(
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    when (currentTab) {
+                    when (activeInspectorTab) {
                         InspectorTab.CLIP -> {
                             val activeTextOverlay = selectedTextOverlayId?.let { id -> textOverlays.firstOrNull { it.id == id } }
                             val activePipOverlay = selectedPipOverlayId?.let { id -> pipOverlays.firstOrNull { it.id == id } }
@@ -766,6 +847,7 @@ fun InspectorPanel(
                         )
                     }
                 }
+                }
                 if (scrollState.maxValue > 0) {
                     AppVerticalScrollbar(
                         scrollState = scrollState,
@@ -811,19 +893,30 @@ private fun InspectorTabPill(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    useSharedUnderline: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val textColor = when {
-        selected -> EditorColors.Accent
-        hovered -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
-    }
+    val textColor by animateColorAsState(
+        targetValue = when {
+            selected -> EditorColors.Accent
+            hovered -> EditorColors.TextPrimary
+            else -> EditorColors.TextSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "inspector_tab_ink",
+    )
     Box(
         modifier = modifier
             .fillMaxHeight()
-            .desktopPressScale(interaction, targetScale = 0.98f)
+            .desktopFluidScale(
+                interaction,
+                hoverScale = 1.055f,
+                pressScale = 0.96f,
+                liftDp = 0.dp,
+                dockScaleCap = 1.07f,
+            )
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .semantics { this.selected = selected }
@@ -844,7 +937,7 @@ private fun InspectorTabPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
-        if (selected) {
+        if (selected && !useSharedUnderline) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)

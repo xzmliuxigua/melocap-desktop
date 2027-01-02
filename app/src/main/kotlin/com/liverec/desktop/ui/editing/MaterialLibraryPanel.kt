@@ -1,7 +1,22 @@
 package com.liverec.desktop.ui.editing
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInParent
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockPointerTrack
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -131,85 +146,134 @@ fun EditorLeftPanelModeSwitch(
     recognizing: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier = modifier.height(44.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalAlignment = Alignment.Bottom,
-    ) {
-        EditorLeftPanelMode.entries.forEach { entry ->
-            val selected = entry == mode
-            val interaction = remember(entry) { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            val bg = when {
-                hovered && !selected -> EditorColors.Hover.copy(alpha = 0.5f)
-                else -> Color.Transparent
+    DockScope(preset = DockPreset.TabStrip) { modeDock ->
+        val tabBounds = remember { mutableStateMapOf<EditorLeftPanelMode, Pair<Float, Float>>() }
+        val indicatorCenterX = remember { Animatable(0f) }
+        var lastMode by remember { mutableStateOf<EditorLeftPanelMode?>(null) }
+        val targetBounds = tabBounds[mode]
+        LaunchedEffect(mode, targetBounds) {
+            val bounds = targetBounds ?: return@LaunchedEffect
+            val targetCenter = bounds.first + bounds.second * 0.5f
+            val prev = lastMode
+            lastMode = mode
+            if (prev == null || prev == mode || indicatorCenterX.value <= 0.5f) {
+                indicatorCenterX.snapTo(targetCenter)
+            } else {
+                indicatorCenterX.animateTo(targetCenter, AppMotion.NavIndicatorSpring)
             }
-            val ink = when {
-                selected -> EditorColors.Accent
-                hovered -> EditorColors.TextPrimary
-                else -> EditorColors.TextSecondary
-            }
-            val icon = when (entry) {
-                EditorLeftPanelMode.MATERIALS -> Icons.Default.Folder
-                EditorLeftPanelMode.SPEECH_CUT -> Icons.Default.GraphicEq
-            }
-            val label = when {
-                entry == EditorLeftPanelMode.MATERIALS -> tr("素材")
-                entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> tr("剪口播…")
-                entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> tr("剪口播 ({0})", subtitleCount)
-                else -> tr(entry.label)
-            }
-            val tooltip = when (entry) {
-                EditorLeftPanelMode.MATERIALS -> tr("浏览录播场次、本地视频与图片素材")
-                EditorLeftPanelMode.SPEECH_CUT -> tr("剪映同款智能剪口播：识别字幕、一键去气口与水词")
-            }
-            AppTooltip(tooltip) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .widthIn(min = 58.dp)
-                        .clip(EditorDimens.RadiusControl)
-                        .background(bg)
-                        .hoverable(interaction)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
-                            role = Role.Tab,
-                            onClick = { onModeChange(entry) },
+        }
+        val accent = EditorColors.Accent
+        Box(modifier = modifier.height(44.dp).dockPointerTrack(modeDock)) {
+            Spacer(
+                modifier = Modifier
+                    .matchParentSize()
+                    .drawBehind {
+                        val cx = indicatorCenterX.value
+                        if (cx <= 0.5f) return@drawBehind
+                        val barW = 22.dp.toPx()
+                        val barH = 2.dp.toPx()
+                        drawRoundRect(
+                            color = accent,
+                            topLeft = Offset(cx - barW * 0.5f, size.height - barH),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(barH * 0.5f, barH * 0.5f),
                         )
-                        .padding(horizontal = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(bottom = 2.dp),
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = ink,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = label,
-                            color = ink,
-                            fontSize = 11.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            style = TabularNumberStyle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    },
+            )
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                EditorLeftPanelMode.entries.forEach { entry ->
+                    val selected = entry == mode
+                    val interaction = remember(entry) { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val bg by animateColorAsState(
+                        targetValue = when {
+                            hovered && !selected -> EditorColors.Hover.copy(alpha = 0.5f)
+                            else -> Color.Transparent
+                        },
+                        animationSpec = AppMotion.quickTween(),
+                        label = "editor_left_mode_bg_${entry.name}",
+                    )
+                    val ink by animateColorAsState(
+                        targetValue = when {
+                            selected -> EditorColors.Accent
+                            hovered -> EditorColors.TextPrimary
+                            else -> EditorColors.TextSecondary
+                        },
+                        animationSpec = AppMotion.quickTween(),
+                        label = "editor_left_mode_ink_${entry.name}",
+                    )
+                    val icon = when (entry) {
+                        EditorLeftPanelMode.MATERIALS -> Icons.Default.Folder
+                        EditorLeftPanelMode.SPEECH_CUT -> Icons.Default.GraphicEq
                     }
-                    if (selected) {
+                    val label = when {
+                        entry == EditorLeftPanelMode.MATERIALS -> tr("素材")
+                        entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> tr("剪口播…")
+                        entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> tr("剪口播 ({0})", subtitleCount)
+                        else -> tr(entry.label)
+                    }
+                    val tooltip = when (entry) {
+                        EditorLeftPanelMode.MATERIALS -> tr("浏览录播场次、本地视频与图片素材")
+                        EditorLeftPanelMode.SPEECH_CUT -> tr("剪映同款智能剪口播：识别字幕、一键去气口与水词")
+                    }
+                    AppTooltip(tooltip) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .width(22.dp)
-                                .height(2.dp)
-                                .background(EditorColors.Accent),
-                        )
+                                .fillMaxHeight()
+                                .widthIn(min = 58.dp)
+                                .onPlaced { coords ->
+                                    val b = coords.positionInParent().x to coords.size.width.toFloat()
+                                    val prev = tabBounds[entry]
+                                    if (prev == null || abs(prev.first - b.first) > 0.5f || abs(prev.second - b.second) > 0.5f) {
+                                        tabBounds[entry] = b
+                                    }
+                                }
+                                .desktopFluidScale(
+                                    interaction,
+                                    hoverScale = 1.06f,
+                                    pressScale = 0.95f,
+                                    liftDp = 0.dp,
+                                    dockScaleCap = 1.08f,
+                                )
+                                .clip(EditorDimens.RadiusControl)
+                                .background(bg)
+                                .hoverable(interaction)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    role = Role.Tab,
+                                    onClick = { onModeChange(entry) },
+                                )
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = ink,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = label,
+                                    color = ink,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    style = TabularNumberStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -276,20 +340,24 @@ fun MaterialLibraryPanel(
             modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 轻量扁平分类文字标签：无外框胶囊堆叠，靠选中柔和青底区分
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MaterialTab.entries.forEach { entry ->
-                    TabChip(
-                        shortLabel = tr(entry.shortLabel),
-                        fullLabel = tr(entry.label),
-                        selected = entry == tab,
-                        onClick = { setTab(entry) },
-                        modifier = Modifier.weight(1f),
-                    )
+            // 轻量扁平分类文字标签：无外框胶囊堆叠，接入 Dock 波浪悬停
+            DockScope(preset = DockPreset.TabStrip) { matTabDock ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .dockPointerTrack(matTabDock),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MaterialTab.entries.forEach { entry ->
+                        TabChip(
+                            shortLabel = tr(entry.shortLabel),
+                            fullLabel = tr(entry.label),
+                            selected = entry == tab,
+                            onClick = { setTab(entry) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
 
@@ -666,23 +734,37 @@ private fun TabChip(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = when {
-        selected -> EditorColors.AccentSoft
-        hovered -> EditorColors.Hover
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        selected -> EditorColors.Accent
-        hovered -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
-    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            selected -> EditorColors.AccentSoft
+            hovered -> EditorColors.Hover
+            else -> Color.Transparent
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "material_tab_bg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            selected -> EditorColors.Accent
+            hovered -> EditorColors.TextPrimary
+            else -> EditorColors.TextSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "material_tab_ink",
+    )
     Box(modifier = modifier) {
         AppTooltip(fullLabel) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(26.dp)
-                    .desktopPressScale(interaction, targetScale = 0.98f)
+                    .desktopFluidScale(
+                        interaction,
+                        hoverScale = 1.05f,
+                        pressScale = 0.96f,
+                        liftDp = 0.dp,
+                        dockScaleCap = 1.06f,
+                    )
                     .clip(EditorDimens.RadiusControl)
                     .background(bg)
                     .hoverable(interaction)

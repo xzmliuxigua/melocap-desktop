@@ -1,11 +1,17 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
@@ -54,8 +61,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.animateHoverWash
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockPointerTrack
+import com.liverec.desktop.ui.components.resolveSegmentedIndex
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
@@ -318,6 +333,8 @@ fun PlayerAdjustSidebar(
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    val closeInteraction = remember { MutableInteractionSource() }
+                    val closeHovered by closeInteraction.collectIsHoveredAsState()
                     Text(
                         text = tr("收起"),
                         fontFamily = DesktopFontFamily,
@@ -326,81 +343,137 @@ fun PlayerAdjustSidebar(
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
+                            .desktopFluidScale(closeInteraction, hoverScale = 1.07f, pressScale = 0.94f)
                             .clip(RoundedCornerShape(6.dp))
+                            .background(animateHoverWash(hovered = closeHovered, tint = palette.accent, tintAlpha = 0.12f))
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onDismiss() }
+                            .clickable(interactionSource = closeInteraction, indication = null) { onDismiss() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("player-sidebar-close"),
                     )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.tabTrackBg)
-                        .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    availableTabs.forEach { tab ->
-                        val selected = localTab == tab
-                        val localizedTab = tr(tab.label)
-                        val tabText = if (tab == PlayerSettingsTab.FILTER && activeFilterCount > 0) {
-                            "$localizedTab·$activeFilterCount"
-                        } else {
-                            localizedTab
-                        }
+                DockScope(preset = DockPreset.TabStrip) { tabDock ->
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.tabTrackBg)
+                            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+                            .padding(3.dp)
+                            .dockPointerTrack(tabDock),
+                    ) {
+                        val gap = 4.dp
+                        val count = availableTabs.size.coerceAtLeast(1)
+                        val slotWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
+                        val selectedIndex = resolveSegmentedIndex(availableTabs.size, availableTabs.indexOf(localTab))
+                        val indicatorOffsetState = animateDpAsState(
+                            targetValue = (slotWidth + gap) * selectedIndex,
+                            animationSpec = AppMotion.ControlSpring,
+                            label = "player_settings_tab_indicator",
+                        )
+                        val tabPillShape = RoundedCornerShape(7.dp)
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
+                                .width(slotWidth)
                                 .height(34.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (selected) palette.chipSelectedBg else Color.Transparent)
-                                .border(
-                                    width = if (selected) 0.8.dp else 0.dp,
-                                    color = if (selected) palette.chipSelectedBorder else Color.Transparent,
-                                    shape = RoundedCornerShape(7.dp),
-                                )
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable {
-                                    localTab = tab
-                                    onActiveTabChange(tab)
-                                }
-                                .testTag("player-settings-tab-${tab.name}"),
-                            contentAlignment = Alignment.Center,
+                                .clip(tabPillShape)
+                                .background(palette.chipSelectedBg)
+                                .border(0.8.dp, palette.chipSelectedBorder, tabPillShape),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
                         ) {
-                            Text(
-                                text = tabText,
-                                style = TabularNumberStyle.copy(fontFamily = DesktopFontFamily),
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.accent else palette.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            availableTabs.forEach { tab ->
+                                val selected = localTab == tab
+                                val interaction = remember(tab) { MutableInteractionSource() }
+                                val hovered by interaction.collectIsHoveredAsState()
+                                val localizedTab = tr(tab.label)
+                                val tabText = if (tab == PlayerSettingsTab.FILTER && activeFilterCount > 0) {
+                                    "$localizedTab·$activeFilterCount"
+                                } else {
+                                    localizedTab
+                                }
+                                val ink by animateColorAsState(
+                                    targetValue = when {
+                                        selected -> palette.accent
+                                        hovered -> palette.textPrimary
+                                        else -> palette.textSecondary
+                                    },
+                                    animationSpec = AppMotion.quickTween(),
+                                    label = "player_settings_tab_ink_${tab.name}",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .desktopFluidScale(
+                                            interaction,
+                                            hoverScale = 1.04f,
+                                            pressScale = 0.96f,
+                                            liftDp = 0.dp,
+                                            dockScaleCap = 1.055f,
+                                        )
+                                        .clip(tabPillShape)
+                                        .background(
+                                            animateHoverWash(
+                                                hovered = hovered && !selected,
+                                                lightAlpha = 0.05f,
+                                                darkAlpha = 0.07f,
+                                            ),
+                                        )
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            localTab = tab
+                                            onActiveTabChange(tab)
+                                        }
+                                        .testTag("player-settings-tab-${tab.name}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tabText,
+                                        style = TabularNumberStyle.copy(fontFamily = DesktopFontFamily),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = ink,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val activeScroll = when (localTab) {
+                AnimatedContent(
+                    targetState = localTab,
+                    transitionSpec = {
+                        AppMotion.tabFadeSpec(
+                            direction = targetState.ordinal.compareTo(initialState.ordinal),
+                        )
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    label = "player_settings_tab_body",
+                ) { activeTab ->
+                val activeScroll = when (activeTab) {
                     PlayerSettingsTab.DANMAKU -> scrollState
                     PlayerSettingsTab.FILTER -> filterScrollState
                     PlayerSettingsTab.SUBTITLE -> subtitleScrollState
                 }
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .verticalScroll(activeScroll),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    when (localTab) {
+                    when (activeTab) {
                         PlayerSettingsTab.DANMAKU -> {
                             PlayerDanmakuStyleBody(
                                 danmakuOn = danmakuOn,
@@ -447,6 +520,7 @@ fun PlayerAdjustSidebar(
                         }
                     }
                     Spacer(modifier = Modifier.height(14.dp))
+                }
                 }
             }
         }

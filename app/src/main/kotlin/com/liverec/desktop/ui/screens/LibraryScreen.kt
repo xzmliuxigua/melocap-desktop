@@ -136,8 +136,11 @@ import com.liverec.desktop.ui.components.DesktopFilterPill
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
 import com.liverec.desktop.ui.components.DraggableCardGrid
 import com.liverec.desktop.ui.components.FeedbackMessage
+import com.liverec.desktop.ui.components.dockPointerTrack
 import com.liverec.desktop.ui.components.LocalCard3dEffectsEnabled
 import com.liverec.desktop.ui.components.LocalCardAmbientAnimating
 import com.liverec.desktop.ui.components.LocalIsWindowResizing
@@ -961,18 +964,22 @@ internal fun LibraryWorkbench(
                         }
                     } else if (tabs.size > 1) {
                         // 一级才显示平台筛选条，进入二级主播房间后彻底收起避免错点跳回
-                        FlowRow(
-                            modifier = Modifier.align(Alignment.CenterVertically),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            tabs.forEach { tab ->
-                                val selected = tab.platform == platform
-                                DesktopFilterPill(
-                                    selected = selected,
-                                    onClick = { selectedPlatformKey = tab.platform?.key },
-                                    label = "${tab.label} ${tab.count}",
-                                )
+                        DockScope(preset = DockPreset.FilterBar) { platformDock ->
+                            FlowRow(
+                                modifier = Modifier
+                                    .align(Alignment.CenterVertically)
+                                    .dockPointerTrack(platformDock),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tabs.forEach { tab ->
+                                    val selected = tab.platform == platform
+                                    DesktopFilterPill(
+                                        selected = selected,
+                                        onClick = { selectedPlatformKey = tab.platform?.key },
+                                        label = "${tab.label} ${tab.count}",
+                                    )
+                                }
                             }
                         }
                     }
@@ -994,12 +1001,14 @@ internal fun LibraryWorkbench(
                     val selectedBytes = remember(selectedItems) { selectedItems.sumOf { it.occupiedBytes } }
                     val allSelected = roomSessions.isNotEmpty() && selectedItems.size == roomSessions.size
 
+                    DockScope(preset = DockPreset.CompactToolbar) { bulkDock ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(AppDimens.RadiusControl)
                             .background(AppleColors.SubPanelBackground)
                             .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+                            .dockPointerTrack(bulkDock)
                             .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1057,6 +1066,7 @@ internal fun LibraryWorkbench(
                             Spacer(Modifier.width(4.dp))
                             Text(ls.multiSelectDelete, fontSize = 12.sp)
                         }
+                    }
                     }
                 }
 

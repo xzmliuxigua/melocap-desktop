@@ -97,11 +97,14 @@ import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.WindowsNativeWindowOps
+import com.liverec.desktop.ui.components.dockPointerTrack
 import com.sun.jna.Platform
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
@@ -1254,8 +1257,7 @@ fun PlayerScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(topCapsuleShape)
-                            .background(Color(0xCC12141C))
+                            .background(Color(0xCC12141C), topCapsuleShape)
                             .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
                             .padding(horizontal = 12.dp, vertical = 8.dp)
                             .guideAnchor(GuideAnchorId.PLAYER_TOP_BAR),
@@ -1301,9 +1303,12 @@ fun PlayerScreen(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
+                        DockScope(preset = DockPreset.FloatingTopBar) { topDock ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.guideAnchor(GuideAnchorId.PLAYER_OVERLAYS_AND_INFO_GROUP),
+                            modifier = Modifier
+                                .guideAnchor(GuideAnchorId.PLAYER_OVERLAYS_AND_INFO_GROUP)
+                                .dockPointerTrack(topDock),
                         ) {
                         PlayerTopBarSubtitleActions(
                             allowSubtitleTools = allowSubtitleTools,
@@ -1384,6 +1389,7 @@ fun PlayerScreen(
                             active = settingsOpen,
                             contentDescription = tr("弹幕与字幕调整"),
                         )
+                        }
                         }
                         if (!fullscreen && LocalWindowChromeActions.current != null) {
                             Spacer(modifier = Modifier.width(8.dp))
@@ -1889,8 +1895,12 @@ fun PlayerScreen(
                         )
                     }
 
+                    DockScope(preset = DockPreset.FloatingBottomBar) { bottomDock ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                            .dockPointerTrack(bottomDock),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -2110,6 +2120,7 @@ fun PlayerScreen(
                             onClick = { applyFullscreen(!fullscreen) },
                             contentDescription = tr("全屏"),
                         )
+                    }
                     }
                     }
                 }

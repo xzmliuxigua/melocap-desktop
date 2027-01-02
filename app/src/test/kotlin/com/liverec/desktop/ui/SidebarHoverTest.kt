@@ -9,6 +9,8 @@ import androidx.compose.ui.ImageComposeScene
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.unit.Density
+import androidx.compose.runtime.CompositionLocalProvider
+import com.liverec.desktop.ui.components.LocalRecordingPulseAllowed
 import com.liverec.desktop.ui.theme.LiveRecDesktopTheme
 import com.liverec.desktop.ui.theme.AppleColors
 import org.junit.Assert.*
@@ -19,20 +21,24 @@ import kotlin.math.abs
 
 @OptIn(ExperimentalComposeUiApi::class)
 class SidebarHoverTest {
-    @Test fun `hover and exit settle immediately without fading frames in either theme`() {
+    @Test fun `hover and exit transition fluidly and settle cleanly in either theme`() {
         for (dark in listOf(false, true)) {
             lateinit var scene: ImageComposeScene
             SwingUtilities.invokeAndWait {
                 scene = ImageComposeScene(180, 48, Density(1f)) {
                     LiveRecDesktopTheme(dark) {
-                        MacSidebarItem(NavItem.LIBRARY, false, null, AppleColors.SystemGreen, {})
+                        CompositionLocalProvider(LocalRecordingPulseAllowed provides true) {
+                            MacSidebarItem(NavItem.LIBRARY, false, null, AppleColors.SystemGreen, {})
+                        }
                     }
                 }
             }
+            var t = 1_000_000_000L
             fun frame(): IntArray {
+                t += 16_000_000L
                 lateinit var pixels: IntArray
                 SwingUtilities.invokeAndWait {
-                    scene.render(System.nanoTime()).use { image ->
+                    scene.render(t).use { image ->
                         image.encodeToData()!!.use { data ->
                             val bitmap = ImageIO.read(data.bytes.inputStream())
                             pixels = bitmap.getRGB(0, 0, 180, 48, null, 0, 180)
@@ -41,23 +47,33 @@ class SidebarHoverTest {
                 }
                 return pixels
             }
-            fun move(x: Float, y: Float) {
-                SwingUtilities.invokeAndWait { scene.sendPointerEvent(PointerEventType.Move, Offset(x, y)) }
-                frame() // Dispatch/recompose the new hover state before comparing paint frames.
-                Thread.sleep(10)
-            }
             try {
-                frame(); Thread.sleep(180); val resting = frame()
-                move(60f, 20f)
-                val entered = frame()
-                Thread.sleep(180)
+                repeat(4) { frame() }
+                val resting = frame()
+
+                SwingUtilities.invokeAndWait { scene.sendPointerEvent(PointerEventType.Move, Offset(60f, 20f)) }
+                val firstHoverFrame = frame()
+                val secondHoverFrame = frame()
+                repeat(32) { frame() }
                 val settled = frame()
-                assertFalse("Hover should visibly distinguish the item", resting.contentEquals(settled))
-                assertArrayEquals("Hover must not keep repainting intermediate colors (dark=$dark)", settled, entered)
-                move(250f, 70f)
+                val settledAfter = frame()
+
+                assertFalse("Hover should visibly distinguish the item (dark=$dark)", resting.contentEquals(settled))
+                assertFalse(
+                    "Hover should glide across intermediate frames rather than snapping rigidly (dark=$dark)",
+                    firstHoverFrame.contentEquals(settled) && secondHoverFrame.contentEquals(settled),
+                )
+                assertArrayEquals("Settled hover must stop repainting (dark=$dark)", settled, settledAfter)
+
+                SwingUtilities.invokeAndWait { scene.sendPointerEvent(PointerEventType.Move, Offset(250f, 70f)) }
+                val firstExitFrame = frame()
+                repeat(36) { frame() }
                 val exited = frame()
-                Thread.sleep(180)
-                assertArrayEquals("Exit must not fade (dark=$dark)", frame(), exited)
+                val exitedAfter = frame()
+
+                assertFalse("Exit should animate smoothly back to rest (dark=$dark)", firstExitFrame.contentEquals(exited))
+                assertArrayEquals("Exit must settle cleanly with zero residual drift (dark=$dark)", resting, exited)
+                assertArrayEquals("Settled rest must stop repainting (dark=$dark)", exited, exitedAfter)
             } finally { SwingUtilities.invokeAndWait { scene.close() } }
         }
     }

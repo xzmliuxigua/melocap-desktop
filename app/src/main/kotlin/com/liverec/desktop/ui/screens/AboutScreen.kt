@@ -50,7 +50,7 @@ import com.liverec.desktop.ui.components.DesktopTopBar
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.WatermelonLogo
 import com.liverec.desktop.ui.components.appleCardSurface
-import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
@@ -212,7 +212,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopPressScale(authorInteraction, targetScale = 0.99f)
+                        .desktopFluidScale(authorInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
                         .background(authorBg)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = authorInteraction, indication = null) {
@@ -292,7 +292,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopPressScale(usageInteraction, targetScale = 0.99f)
+                        .desktopFluidScale(usageInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
                         .background(usageBg)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = usageInteraction, indication = null, onClick = onOpenUsage)
@@ -341,7 +341,7 @@ fun AboutScreen(onOpenUsage: () -> Unit) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .desktopPressScale(githubInteraction, targetScale = 0.99f)
+                        .desktopFluidScale(githubInteraction, hoverScale = 1.012f, pressScale = 0.988f, joinDock = false)
                         .background(githubBg)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(interactionSource = githubInteraction, indication = null) {

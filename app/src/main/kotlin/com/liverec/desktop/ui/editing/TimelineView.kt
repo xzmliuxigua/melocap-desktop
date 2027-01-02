@@ -122,6 +122,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -147,6 +148,11 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockPointerTrack
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.guideAnchor
 import androidx.compose.ui.zIndex
@@ -1362,10 +1368,12 @@ private fun TimelineToolbar(
     ) {
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
             val needsScroll = maxWidth < neededToolbarDp.dp
+            DockScope(preset = DockPreset.CompactToolbar) { timelineDock ->
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(if (needsScroll) Modifier.horizontalScroll(toolbarScroll) else Modifier),
+                    .then(if (needsScroll) Modifier.horizontalScroll(toolbarScroll) else Modifier)
+                    .dockPointerTrack(timelineDock),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
@@ -1501,6 +1509,7 @@ private fun TimelineToolbar(
                 )
             }
             }
+            }
         }
 
         Row(
@@ -1544,21 +1553,37 @@ private fun ToolIcon(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = when {
-        active && enabled -> EditorColors.AccentSoft
-        hovered && enabled -> EditorColors.Hover
-        else -> Color.Transparent
-    }
-    val tint = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
-        active -> EditorColors.Accent
-        hovered -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
-    }
+    val bg by animateColorAsState(
+        targetValue = when {
+            active && enabled -> EditorColors.AccentSoft
+            hovered && enabled -> EditorColors.Hover
+            else -> Color.Transparent
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_tool_icon_bg",
+    )
+    val tint by animateColorAsState(
+        targetValue = when {
+            !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
+            active -> EditorColors.Accent
+            hovered -> EditorColors.TextPrimary
+            else -> EditorColors.TextSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_tool_icon_tint",
+    )
     AppTooltip(text = description) {
         Box(
             modifier = Modifier
                 .size(26.dp)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = enabled,
+                    hoverScale = 1.14f,
+                    pressScale = 0.91f,
+                    liftDp = 0.dp,
+                    dockScaleCap = 1.16f,
+                )
                 .clip(EditorDimens.RadiusControl)
                 .background(bg)
                 .hoverable(interaction)
@@ -1593,16 +1618,32 @@ private fun SplitAtPlayheadButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val bg = if (hovered && enabled) EditorColors.Hover else Color.Transparent
-    val tint = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
-        hovered -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
-    }
+    val bg by animateColorAsState(
+        targetValue = if (hovered && enabled) EditorColors.Hover else Color.Transparent,
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_split_bg",
+    )
+    val tint by animateColorAsState(
+        targetValue = when {
+            !enabled -> EditorColors.TextSecondary.copy(alpha = 0.42f)
+            hovered -> EditorColors.TextPrimary
+            else -> EditorColors.TextSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_split_tint",
+    )
     AppTooltip(text = description) {
         Box(
             modifier = Modifier
                 .size(26.dp)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = enabled,
+                    hoverScale = 1.14f,
+                    pressScale = 0.91f,
+                    liftDp = 0.dp,
+                    dockScaleCap = 1.16f,
+                )
                 .clip(EditorDimens.RadiusControl)
                 .background(bg)
                 .hoverable(interaction)
@@ -1789,17 +1830,25 @@ internal fun TimelineToolChip(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val background = when {
-        checked && enabled -> EditorColors.AccentSoft
-        checked -> EditorColors.AccentSoft.copy(alpha = 0.55f)
-        hovered && enabled -> EditorColors.Hover
-        else -> Color.Transparent
-    }
-    val textColor = when {
-        checked -> EditorColors.Accent
-        hovered && enabled -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
-    }
+    val background by animateColorAsState(
+        targetValue = when {
+            checked && enabled -> EditorColors.AccentSoft
+            checked -> EditorColors.AccentSoft.copy(alpha = 0.55f)
+            hovered && enabled -> EditorColors.Hover
+            else -> Color.Transparent
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_chip_bg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = when {
+            checked -> EditorColors.Accent
+            hovered && enabled -> EditorColors.TextPrimary
+            else -> EditorColors.TextSecondary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "timeline_chip_text",
+    )
     var focused by remember { mutableStateOf(false) }
     val control = if (action) {
         Modifier.clickable(
@@ -1823,6 +1872,14 @@ internal fun TimelineToolChip(
         Box(
             modifier = Modifier
                 .height(24.dp)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = enabled,
+                    hoverScale = 1.06f,
+                    pressScale = 0.94f,
+                    liftDp = 0.dp,
+                    dockScaleCap = 1.07f,
+                )
                 .clip(EditorDimens.RadiusControl)
                 .background(background)
                 .hoverable(interaction)
