@@ -191,6 +191,7 @@ internal fun SubtitleTrackContent(
     val latestOnTextEditing by rememberUpdatedState(onTextEditingChange)
 
     var editingSubtitleId by remember { mutableStateOf<String?>(null) }
+    var activeGestureSubtitleId by remember { mutableStateOf<String?>(null) }
     var emptyRightClickMs by remember { mutableLongStateOf(0L) }
     var trackCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
 
@@ -288,14 +289,15 @@ internal fun SubtitleTrackContent(
 
             for (assignment in assignments) {
                 val item = assignment.item
+                val isActiveGesture = item.id == activeGestureSubtitleId
                 val leftPx = TimelineMetrics.xForTime(item.startMillis, pxPerSecond)
                 val rightPx = TimelineMetrics.xForTime(item.endMillis, pxPerSecond)
                 val widthPx = (rightPx - leftPx).coerceAtLeast(2f)
-                if (rightPx < minX || leftPx > maxX) continue
+                if (!isActiveGesture && (rightPx < minX || leftPx > maxX)) continue
                 // 必须在进入内联 @Composable 的 key(...) 前过滤不可见项，禁止在 key 内使用 return@key
                 // （Kotlin 2.0.21 + Compose 编译器会残留 $$$$$NON_LOCAL_RETURN$$$$$."<anonymous>" 导致 JVM ClassFormatError）
                 val visSlice = TimelineMetrics.viewportSlice(leftPx, widthPx, scrollPx, effectiveViewport)
-                if (visSlice.widthPx <= 0f) continue
+                if (!isActiveGesture && visSlice.widthPx <= 0f) continue
 
                 key(item.id) {
                     val isSelected = item.id == selectedSubtitleId
@@ -444,6 +446,7 @@ internal fun SubtitleTrackContent(
                                         val startStartMs = startItem.startMillis
                                         val durMs = startItem.durationMillis
                                         var cumulativePx = drag.position.x - down.position.x
+                                        activeGestureSubtitleId = item.id
                                         latestOnSelect(item.id)
                                         latestOnGestureStart()
                                         try {
@@ -487,6 +490,7 @@ internal fun SubtitleTrackContent(
                                                 applyDragDelta()
                                             }
                                         } finally {
+                                            if (activeGestureSubtitleId == item.id) activeGestureSubtitleId = null
                                             latestOnSnapGuide(null)
                                             latestOnGestureEnd()
                                         }
@@ -529,8 +533,8 @@ internal fun SubtitleTrackContent(
                                 }
                             }
 
-                            // 左右裁剪手柄（仅选择模式且未锁定时显示）
-                            if (!locked && toolMode == EditorToolMode.SELECT && !isInlineEditing && (isSelected || hovered) && visSlice.widthPx >= 18f) {
+                            // 左右裁剪手柄（仅选择模式且未锁定时显示；拖拽中始终保留手柄不卸载防断手）
+                            if (!locked && toolMode == EditorToolMode.SELECT && !isInlineEditing && (isSelected || hovered || isActiveGesture) && (visSlice.widthPx >= 18f || isActiveGesture)) {
                                 SubtitleTrimHandle(
                                     itemId = item.id,
                                     edge = TrimEdge.LEFT,
@@ -545,8 +549,14 @@ internal fun SubtitleTrackContent(
                                     readPlayheadMs = { latestReadPlayhead() },
                                     onSnapGuide = latestOnSnapGuide,
                                     onSelect = { latestOnSelect(item.id) },
-                                    onGestureStart = latestOnGestureStart,
-                                    onGestureEnd = latestOnGestureEnd,
+                                    onGestureStart = {
+                                        activeGestureSubtitleId = item.id
+                                        latestOnGestureStart()
+                                    },
+                                    onGestureEnd = {
+                                        if (activeGestureSubtitleId == item.id) activeGestureSubtitleId = null
+                                        latestOnGestureEnd()
+                                    },
                                     onTrimFromOrigin = latestOnTrim,
                                 )
                                 SubtitleTrimHandle(
@@ -563,8 +573,14 @@ internal fun SubtitleTrackContent(
                                     readPlayheadMs = { latestReadPlayhead() },
                                     onSnapGuide = latestOnSnapGuide,
                                     onSelect = { latestOnSelect(item.id) },
-                                    onGestureStart = latestOnGestureStart,
-                                    onGestureEnd = latestOnGestureEnd,
+                                    onGestureStart = {
+                                        activeGestureSubtitleId = item.id
+                                        latestOnGestureStart()
+                                    },
+                                    onGestureEnd = {
+                                        if (activeGestureSubtitleId == item.id) activeGestureSubtitleId = null
+                                        latestOnGestureEnd()
+                                    },
                                     onTrimFromOrigin = latestOnTrim,
                                 )
                             }
@@ -746,20 +762,55 @@ internal fun AudioWaveformOverlay(
     val winEnd = inMillis + (spanMs * if (reversed) (1f - safeStartRatio) else safeEndRatio).roundToLong()
     if (winEnd <= winStart) return
 
+    // 缓存最近一次采样结果并按单柱时间步长网格对齐，消除滚屏重绘时的重复计算与波形柱闪烁
+    val waveSampleCache = remember {
+        object {
+            var materialRef: ClipMaterial? = null
+            var peaksRef: Map<String, WaveformPeaks>? = null
+            var qStart: Long = -1L
+            var qEnd: Long = -1L
+            var count: Int = -1
+            var reversed: Boolean = false
+            var samples: FloatArray = FloatArray(0)
+        }
+    }
+
     Canvas(modifier = modifier.clipToBounds()) {
         if (size.width < 6f || size.height < 6f) return@Canvas
         val barWidthPx = 2.dp.toPx()
         val gapPx = 1.dp.toPx()
         val stepPx = barWidthPx + gapPx
         val count = (size.width / stepPx).toInt().coerceIn(1, 240)
-        val samples = sampleMaterialWaveformWindow(
-            material = material,
-            peaksByPath = peaksByPath,
-            inMillis = winStart,
-            outMillis = winEnd,
-            barCount = count,
-            reversed = reversed,
-        )
+        val msPerBar = ((winEnd - winStart) / count.coerceAtLeast(1)).coerceAtLeast(40L)
+        val qStart = ((winStart / msPerBar) * msPerBar).coerceAtLeast(inMillis)
+        val qEnd = (((winEnd + msPerBar - 1L) / msPerBar) * msPerBar).coerceAtMost(outMillis).coerceAtLeast(qStart + 1L)
+        val samples = if (
+            waveSampleCache.materialRef === material &&
+            waveSampleCache.peaksRef === peaksByPath &&
+            waveSampleCache.qStart == qStart &&
+            waveSampleCache.qEnd == qEnd &&
+            waveSampleCache.count == count &&
+            waveSampleCache.reversed == reversed
+        ) {
+            waveSampleCache.samples
+        } else {
+            sampleMaterialWaveformWindow(
+                material = material,
+                peaksByPath = peaksByPath,
+                inMillis = qStart,
+                outMillis = qEnd,
+                barCount = count,
+                reversed = reversed,
+            ).also {
+                waveSampleCache.materialRef = material
+                waveSampleCache.peaksRef = peaksByPath
+                waveSampleCache.qStart = qStart
+                waveSampleCache.qEnd = qEnd
+                waveSampleCache.count = count
+                waveSampleCache.reversed = reversed
+                waveSampleCache.samples = it
+            }
+        }
         if (samples.isEmpty()) return@Canvas
         val midY = size.height * 0.5f
         val maxHalfH = (size.height * 0.46f).coerceAtLeast(1f)
@@ -848,29 +899,59 @@ internal fun MultiFrameFilmstrip(
             )
         }
 
-        // 防抖 90ms 再发起后台抽帧，避免快速滚动时反复杀掉进行中的 FFmpeg 进程
-        LaunchedEffect(material, thumbCache, slots) {
-            if (material == null || thumbCache == null || slots.isEmpty()) return@LaunchedEffect
-            val pending = ArrayList<Pair<File, Long>>()
-            for (slot in slots) {
-                val target = resolveMaterialFrameTarget(material, slot.sourceMillis) ?: continue
-                val keyStr = "${target.first.absolutePath}|${quantizeThumbMillis(target.second)}"
+        // 仅按量化后的 (文件绝对路径, 2秒时间桶) 集合去重作为协程 key，剔除会随滚动每像素变化的 drawLeftPx，
+        // 彻底杜绝平滑滚屏时每帧取消并强杀进行中 FFmpeg 缩略图进程。
+        val resolvedSlotTargets = remember(material, slots) {
+            if (material == null || slots.isEmpty()) {
+                emptyList()
+            } else {
+                val seen = LinkedHashSet<String>(slots.size)
+                val out = ArrayList<Triple<File, Long, String>>(slots.size)
+                for (slot in slots) {
+                    val target = resolveMaterialFrameTarget(material, slot.sourceMillis) ?: continue
+                    val qMs = quantizeThumbMillis(target.second)
+                    val keyStr = "${target.first.absolutePath}|$qMs"
+                    if (seen.add(keyStr)) {
+                        out += Triple(target.first, qMs, keyStr)
+                    }
+                }
+                out
+            }
+        }
+        val slotTargetKeyList = remember(resolvedSlotTargets) {
+            resolvedSlotTargets.map { it.third }
+        }
+
+        LaunchedEffect(materialKey, thumbCache, slotTargetKeyList) {
+            if (material == null || thumbCache == null || resolvedSlotTargets.isEmpty()) return@LaunchedEffect
+            val pending = ArrayList<Triple<File, Long, String>>()
+            val toVerify = ArrayList<Triple<File, Long, String>>()
+            for (entry in resolvedSlotTargets) {
+                val (file, qMs, keyStr) = entry
                 if (slotBitmaps.containsKey(keyStr)) continue
-                val peeked = thumbCache.peekBitmap(target.first, target.second)
+                val peeked = thumbCache.peekBitmap(file, qMs)
                 if (peeked != null) {
                     slotBitmaps[keyStr] = peeked
                     loadedVersion++
+                    toVerify += entry
                 } else {
-                    pending += target
+                    pending += entry
                 }
             }
-            if (pending.isEmpty()) return@LaunchedEffect
-            delay(90)
-            for (target in pending.distinctBy { "${it.first.absolutePath}|${quantizeThumbMillis(it.second)}" }) {
-                val keyStr = "${target.first.absolutePath}|${quantizeThumbMillis(target.second)}"
+            if (pending.isEmpty() && toVerify.isEmpty()) return@LaunchedEffect
+            delay(80)
+            for ((file, qMs, keyStr) in pending) {
                 if (slotBitmaps.containsKey(keyStr)) continue
-                val bmp = thumbCache.loadBitmap(target.first, target.second)
+                val bmp = thumbCache.loadBitmap(file, qMs)
                 if (bmp != null) {
+                    slotBitmaps[keyStr] = bmp
+                    loadedVersion++
+                }
+            }
+            // 对先用路径缓存首屏占位的槽位，后台按文件指纹复核一次，覆盖同名更新文件时自动刷新
+            for ((file, qMs, keyStr) in toVerify) {
+                val bmp = thumbCache.loadBitmap(file, qMs)
+                if (bmp != null && bmp !== slotBitmaps[keyStr]) {
                     slotBitmaps[keyStr] = bmp
                     loadedVersion++
                 }

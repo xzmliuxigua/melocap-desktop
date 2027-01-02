@@ -55,6 +55,10 @@ data class ClipAudioSegment(
     val fadeInMillis: Long = 0L,
     val fadeOutMillis: Long = 0L,
     val disabled: Boolean = false,
+    /** FCP 风格关联主片段 ID（空表示未显式绑定；开启关联跟随时仍按所在位置跟随）。 */
+    val anchorSegmentId: String? = null,
+    /** 相对所关联主片段起点的偏移毫秒数。 */
+    val anchorOffsetMillis: Long = 0L,
 ) {
     val inMillis: Long get() = range.startMillis
     val outMillis: Long get() = range.endMillis
@@ -274,6 +278,8 @@ data class ClipEditorSessionState(
     val includeNormalDanmaku: Boolean = true,
     val includeSuperChat: Boolean = true,
     val burnGiftBanners: Boolean = false,
+    /** FCP 风格关联片段跟随主轨（默认开启：增删移拆裁主轨时音频/文字/画中画/标记同步跟随）。 */
+    val connectedClipsFollow: Boolean = true,
 ) {
     val isDefault: Boolean get() = this == ClipEditorSessionState()
 }
@@ -611,6 +617,8 @@ fun sanitizeClipAudioSegment(segment: ClipAudioSegment): ClipAudioSegment? {
         fadeInMillis = fadeIn,
         fadeOutMillis = fadeOut,
         disabled = segment.disabled,
+        anchorSegmentId = segment.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
+        anchorOffsetMillis = if (segment.anchorSegmentId.isNullOrBlank()) 0L else segment.anchorOffsetMillis.coerceAtLeast(0L),
     )
 }
 
@@ -650,6 +658,8 @@ private const val KEY_TEXT_OVERLAYS = "textOverlays"
 private const val KEY_PIP_OVERLAYS = "pipOverlays"
 private const val KEY_MARKERS = "markers"
 private const val KEY_START_AT = "startAtMillis"
+private const val KEY_ANCHOR_SEGMENT_ID = "anchorSegmentId"
+private const val KEY_ANCHOR_OFFSET_MS = "anchorOffsetMillis"
 private const val KEY_CANVAS_SETTINGS = "canvasSettings"
 private const val KEY_EDITOR_STATE = "editorState"
 private const val KEY_TRANSFORM = "transform"
@@ -810,6 +820,10 @@ fun encodeClipProject(project: ClipProject): String {
             if (clean.fadeInMillis > 0L) obj.put(KEY_FADE_IN, clean.fadeInMillis)
             if (clean.fadeOutMillis > 0L) obj.put(KEY_FADE_OUT, clean.fadeOutMillis)
             if (clean.disabled) obj.put(KEY_DISABLED, true)
+            clean.anchorSegmentId?.let {
+                obj.put(KEY_ANCHOR_SEGMENT_ID, it)
+                if (clean.anchorOffsetMillis > 0L) obj.put(KEY_ANCHOR_OFFSET_MS, clean.anchorOffsetMillis)
+            }
             audioArray.put(obj)
         }
         if (audioArray.length() > 0) {
@@ -841,6 +855,7 @@ fun encodeClipProject(project: ClipProject): String {
             .put("includeNormalDanmaku", st.includeNormalDanmaku)
             .put("includeSuperChat", st.includeSuperChat)
             .put("burnGiftBanners", st.burnGiftBanners)
+        if (!st.connectedClipsFollow) stObj.put("connectedClipsFollow", false)
         st.markInMillis?.let { stObj.put("markInMillis", it.coerceAtLeast(0L)) }
         st.markOutMillis?.let { stObj.put("markOutMillis", it.coerceAtLeast(0L)) }
         st.subtitleMode?.takeIf { it.isNotBlank() }?.let { stObj.put("subtitleMode", it) }
@@ -862,7 +877,13 @@ fun encodeClipProject(project: ClipProject): String {
                     .put("fontSize", t.fontSize)
                     .put("colorHex", t.colorHex)
                     .put("bgAlpha", t.bgAlpha.toDouble())
-                    .apply { if (t.disabled) put(KEY_DISABLED, true) },
+                    .apply {
+                        if (t.disabled) put(KEY_DISABLED, true)
+                        t.anchorSegmentId?.let {
+                            put(KEY_ANCHOR_SEGMENT_ID, it)
+                            if (t.anchorOffsetMillis > 0L) put(KEY_ANCHOR_OFFSET_MS, t.anchorOffsetMillis)
+                        }
+                    },
             )
         }
         if (arr.length() > 0) json.put(KEY_TEXT_OVERLAYS, arr)
@@ -881,7 +902,13 @@ fun encodeClipProject(project: ClipProject): String {
                     .put("posY", p.posY.toDouble())
                     .put("scale", p.scale.toDouble())
                     .put("opacity", p.opacity.toDouble())
-                    .apply { if (p.disabled) put(KEY_DISABLED, true) },
+                    .apply {
+                        if (p.disabled) put(KEY_DISABLED, true)
+                        p.anchorSegmentId?.let {
+                            put(KEY_ANCHOR_SEGMENT_ID, it)
+                            if (p.anchorOffsetMillis > 0L) put(KEY_ANCHOR_OFFSET_MS, p.anchorOffsetMillis)
+                        }
+                    },
             )
         }
         if (arr.length() > 0) json.put(KEY_PIP_OVERLAYS, arr)
@@ -894,7 +921,13 @@ fun encodeClipProject(project: ClipProject): String {
                 JSONObject()
                     .put(KEY_ID, m.id)
                     .put("atMillis", m.atMillis)
-                    .apply { if (m.label.isNotEmpty()) put("label", m.label) },
+                    .apply {
+                        if (m.label.isNotEmpty()) put("label", m.label)
+                        m.anchorSegmentId?.let {
+                            put(KEY_ANCHOR_SEGMENT_ID, it)
+                            if (m.anchorOffsetMillis > 0L) put(KEY_ANCHOR_OFFSET_MS, m.anchorOffsetMillis)
+                        }
+                    },
             )
         }
         if (arr.length() > 0) json.put(KEY_MARKERS, arr)
@@ -961,6 +994,7 @@ fun decodeClipProject(text: String?): ClipProject? {
             includeNormalDanmaku = st.optBoolean("includeNormalDanmaku", true),
             includeSuperChat = st.optBoolean("includeSuperChat", true),
             burnGiftBanners = st.optBoolean("burnGiftBanners", false),
+            connectedClipsFollow = st.optBoolean("connectedClipsFollow", true),
         )
     } ?: ClipEditorSessionState()
 
@@ -979,6 +1013,8 @@ fun decodeClipProject(text: String?): ClipProject? {
                 colorHex = obj.optString("colorHex", "#FFFFFF"),
                 bgAlpha = obj.optDouble("bgAlpha", 0.35).toFloat(),
                 disabled = obj.optBoolean(KEY_DISABLED, false),
+                anchorSegmentId = obj.optString(KEY_ANCHOR_SEGMENT_ID, "").takeIf { it.isNotBlank() },
+                anchorOffsetMillis = obj.optLong(KEY_ANCHOR_OFFSET_MS, 0L),
             )
             sanitizeClipTextOverlay(raw)?.let { textOverlays += it }
         }
@@ -999,6 +1035,8 @@ fun decodeClipProject(text: String?): ClipProject? {
                 scale = obj.optDouble("scale", 0.28).toFloat(),
                 opacity = obj.optDouble("opacity", 1.0).toFloat(),
                 disabled = obj.optBoolean(KEY_DISABLED, false),
+                anchorSegmentId = obj.optString(KEY_ANCHOR_SEGMENT_ID, "").takeIf { it.isNotBlank() },
+                anchorOffsetMillis = obj.optLong(KEY_ANCHOR_OFFSET_MS, 0L),
             )
             sanitizeClipPipOverlay(raw)?.let { pipOverlays += it }
         }
@@ -1013,6 +1051,8 @@ fun decodeClipProject(text: String?): ClipProject? {
                     id = obj.optString(KEY_ID, ""),
                     atMillis = obj.optLong("atMillis", 0L),
                     label = obj.optString("label", ""),
+                    anchorSegmentId = obj.optString(KEY_ANCHOR_SEGMENT_ID, "").takeIf { it.isNotBlank() },
+                    anchorOffsetMillis = obj.optLong(KEY_ANCHOR_OFFSET_MS, 0L),
                 ),
             )
         }
@@ -1086,6 +1126,8 @@ private fun decodeAudioSegment(obj: JSONObject): ClipAudioSegment? {
         fadeInMillis = obj.optLong(KEY_FADE_IN, 0L),
         fadeOutMillis = obj.optLong(KEY_FADE_OUT, 0L),
         disabled = obj.optBoolean(KEY_DISABLED, false),
+        anchorSegmentId = obj.optString(KEY_ANCHOR_SEGMENT_ID, "").takeIf { it.isNotBlank() },
+        anchorOffsetMillis = obj.optLong(KEY_ANCHOR_OFFSET_MS, 0L),
     )
     return sanitizeClipAudioSegment(raw)
 }

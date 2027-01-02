@@ -10,9 +10,12 @@ import com.liverec.desktop.player.FfmpegVideoSource
 import com.liverec.desktop.player.FlvFastSeeker
 import com.liverec.desktop.player.FlvFeedSession
 import com.liverec.desktop.player.FlvSeekPlan
+import com.liverec.desktop.player.LibMpvPlaybackEngine
+import com.liverec.desktop.player.LibMpvRuntime
 import com.liverec.desktop.player.ManagedSkiaFrame
 import com.liverec.desktop.player.MediaInfo
 import com.liverec.desktop.player.MediaProbe
+import com.liverec.desktop.player.MpvLoadOutcome
 import com.liverec.desktop.player.VideoColorSpace
 import com.liverec.desktop.player.terminatePlayerProcess
 import java.io.BufferedInputStream
@@ -24,6 +27,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
 import java.util.concurrent.locks.ReentrantLock
@@ -534,6 +538,116 @@ class PreviewPlayer(private val ffmpegPath: String) {
     @Volatile
     private var released = false
 
+    // ── 进程内 libmpv 常驻解码器（零重启毫秒级寻帧、裁边与连续播放；不可用或失败时自动回退 FFmpeg） ──
+    private val mpvLock = Any()
+    @Volatile private var mpvEngine: LibMpvPlaybackEngine? = null
+    @Volatile private var mpvUnavailable: Boolean = false
+    @Volatile private var mpvLoadedPath: String? = null
+    @Volatile private var mpvLoadedToken: Long = 0L
+    @Volatile private var mpvActiveGen: Int = -1
+    @Volatile private var mpvTrimGen: Long = -1L
+    @Volatile private var mpvPlayingActive: Boolean = false
+    @Volatile private var mpvLoadingInFlight: Boolean = false
+    @Volatile private var mpvNeedsRedrawAfterNonMpv: Boolean = false
+    private val mpvTokenSeq = AtomicLong(0L)
+
+    /** 供外部或单测查询当前预览是否已启用进程内 `libmpv` 加速引擎。 */
+    internal val isLibMpvActive: Boolean get() = mpvEngine != null && !mpvUnavailable
+
+    private fun ensureMpvEngine(): LibMpvPlaybackEngine? {
+        if (released || mpvUnavailable) return null
+        mpvEngine?.let { return it }
+        synchronized(mpvLock) {
+            if (released || mpvUnavailable) return null
+            mpvEngine?.let { return it }
+            val api = LibMpvRuntime.loadOrNull(ffmpegPath) ?: run {
+                mpvUnavailable = true
+                return null
+            }
+            val engine = LibMpvPlaybackEngine(
+                api = api,
+                videoEnabled = true,
+                onFrame = { token, frame -> publishMpvFrame(token, frame) },
+                onTimePos = { _, _ -> },
+                onEof = { false },
+                onError = { _, msg -> AppLog.w(TAG, "剪辑预览 libmpv 提示：$msg") },
+            )
+            engine.updateViewportSize(PREVIEW_MAX_WIDTH, 540)
+            if (!engine.initialize()) {
+                runCatching { engine.close() }
+                mpvUnavailable = true
+                return null
+            }
+            mpvEngine = engine
+            AppLog.i(TAG, "剪辑预览已启用进程内 libmpv 引擎（零重启寻帧与连续播放）")
+            return engine
+        }
+    }
+
+    private fun publishMpvFrame(loadToken: Long, frame: ManagedSkiaFrame) {
+        var evicted: ManagedSkiaFrame? = null
+        val accepted = synchronized(frameLock) {
+            val tokenMatches = loadToken == mpvLoadedToken
+            val allowNormal = mpvActiveGen == generation && (mpvPlayingActive || !scrubQueue.isCleared())
+            val allowTrim = !_playing.value && mpvTrimGen >= 0L && mpvTrimGen == trimPreviewGeneration
+            if (released || !tokenMatches || (!allowNormal && !allowTrim)) {
+                false
+            } else {
+                if (pendingClose.size >= PENDING_CLOSE_CAPACITY) {
+                    evicted = pendingClose.removeFirst()
+                }
+                pendingClose.addLast(frame)
+                _frame.value = frame
+                true
+            }
+        }
+        if (!accepted) {
+            frame.release()
+        } else {
+            evicted?.release()
+        }
+    }
+
+    private fun pauseMpvKeepWarm(markNonMpvOverlay: Boolean = false) {
+        val eng = mpvEngine ?: return
+        val needCancelLoad = synchronized(mpvLock) {
+            if (mpvLoadingInFlight) {
+                mpvLoadedPath = null
+                true
+            } else {
+                false
+            }
+        }
+        synchronized(frameLock) {
+            mpvPlayingActive = false
+            mpvActiveGen = -1
+            mpvTrimGen = -1L
+            if (markNonMpvOverlay) mpvNeedsRedrawAfterNonMpv = true
+        }
+        // 无论是否正在取消加载，均必须发 pause=true，彻底杜绝加载期暂停后台继续出声
+        eng.setPaused(true)
+        if (needCancelLoad) {
+            eng.cancelPendingLoad(mpvTokenSeq.incrementAndGet())
+        }
+    }
+
+    /** 仅当仍属于 [expectedGen] 代次时才停掉 mpv，防止旧协程 finally 踩死新起播代次。 */
+    private fun pauseMpvIfCurrentGen(expectedGen: Int, markNonMpvOverlay: Boolean = false) {
+        val shouldPause = synchronized(frameLock) {
+            if (expectedGen == generation) {
+                mpvPlayingActive = false
+                mpvActiveGen = -1
+                if (markNonMpvOverlay) mpvNeedsRedrawAfterNonMpv = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldPause) {
+            mpvEngine?.setPaused(true)
+        }
+    }
+
     // ------------------------------------------------------------ 时间线
 
     /** 纯音频属性热更新：仅音量/静音变更时直接更新音频增益与切片快照，免重启解码器与画面黑闪。 */
@@ -545,6 +659,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         val curSlice: ExportSlice?
         val engine: PreviewAudioEngine?
         val audioState: Int
+        val mpvPlayingNow: Boolean
         synchronized(frameLock) {
             if (released) return false
             timeline = nextSnapshot
@@ -552,11 +667,21 @@ class PreviewPlayer(private val ffmpegPath: String) {
             curSlice = if (playingNow) sliceAt(nextSnapshot, _positionMillis.value) else null
             engine = audioEngine
             audioState = activeSliceAudioState
+            mpvPlayingNow = mpvPlayingActive
         }
         if (playingNow && curSlice != null && !curSlice.isStill && !curSlice.reversed &&
             abs(_shuttleSpeed.value) < 0.05f
         ) {
             val wantsAudio = !curSlice.muted && curSlice.volume > SILENT_VOLUME_THRESHOLD
+            if (mpvPlayingNow) {
+                mpvEngine?.let { mpv ->
+                    mpv.setMuted(!wantsAudio)
+                    val localOut = (_positionMillis.value - curSlice.atMillis).coerceIn(0L, curSlice.durationMillis)
+                    val fadeMul = computeFadeGain(localOut, curSlice.durationMillis, curSlice.audioFadeInMillis, curSlice.audioFadeOutMillis)
+                    mpv.setGain(if (wantsAudio) curSlice.volume * fadeMul else 0f)
+                }
+                return true
+            }
             when (audioState) {
                 AUDIO_STATE_SILENT -> {
                     // 禁止在 UI 线程触发 ffprobe/stat：已知无音轨则免重启，有音轨或未知则回退 setSlices 重建音频流
@@ -588,6 +713,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
             if (!shouldRestart) {
                 _positionMillis.value = pos
                 if (snapshot.slices.isEmpty()) {
+                    mpvPlayingActive = false
+                    mpvActiveGen = -1
+                    mpvNeedsRedrawAfterNonMpv = true
                     _frame.value = null
                     return
                 }
@@ -758,43 +886,37 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 return
             }
             scrubJob = scope.launch {
-                scrubQueue.consume(coalesceMillis = SCRUB_COALESCE_MS) { target -> decodeFrameAt(target) }
+                val coalesce = if (mpvEngine != null) SCRUB_COALESCE_MS_MPV else SCRUB_COALESCE_MS
+                scrubQueue.consume(coalesceMillis = coalesce) { target -> decodeFrameAt(target) }
             }
         }
         staleSourceToAbort?.let { submitCleanup(listOf(it), emptyList(), shutdownExecutor = false) }
     }
 
-    /** 拖动裁剪手柄期间按源素材时刻抽帧预览对应边缘画面（不改播放头坐标）。 */
+    /**
+     * 拖动裁剪手柄期间按源素材时刻抽帧预览对应边缘画面（不改播放头坐标）。
+     * 优先走进程内 libmpv 零重启寻帧；FFmpeg 回退时经 45ms 合并防抖，杜绝每像素自杀风暴。
+     */
     fun previewSourceFrame(file: File, localMillis: Long) {
         val safeLocal = localMillis.coerceAtLeast(0L)
-        var staleSourceToAbort: FfmpegVideoSource? = null
         synchronized(frameLock) {
             if (released || _playing.value) return
             scrubQueue.clear()
             scrubJob?.cancel()
             scrubJob = null
-            synchronized(mediaLock) {
-                val activeScrub = scrubSource
-                if (activeScrub != null) {
-                    pendingStopSources.add(activeScrub)
-                    scrubSource = null
-                    staleSourceToAbort = activeScrub
-                }
-            }
             trimPreviewRequest = file to safeLocal
             trimPreviewGeneration++
             if (trimPreviewJob == null) {
                 trimPreviewJob = scope.launch { drainTrimPreviewLoop() }
             }
         }
-        staleSourceToAbort?.let { submitCleanup(listOf(it), emptyList(), shutdownExecutor = false) }
     }
 
     private suspend fun drainTrimPreviewLoop() {
         val myJob = coroutineContext[Job]
         try {
             while (scope.isActive) {
-                val req = synchronized(frameLock) {
+                var req = synchronized(frameLock) {
                     if (released || _playing.value) {
                         trimPreviewRequest = null
                         if (trimPreviewJob === myJob) trimPreviewJob = null
@@ -810,6 +932,27 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         }
                     }
                 } ?: break
+
+                // libmpv 可用时走 16ms 节流零重启寻帧；FFmpeg 回退时先合并 45ms 内的连续拖动手势再解最新帧
+                if (req.first.isFile && tryMpvTrimPreview(req.first, req.second, req.third)) {
+                    delay(16)
+                    continue
+                }
+                delay(TRIM_PREVIEW_COALESCE_MS)
+                req = synchronized(frameLock) {
+                    if (released || _playing.value) {
+                        trimPreviewRequest = null
+                        null
+                    } else {
+                        val newer = trimPreviewRequest
+                        if (newer != null) {
+                            trimPreviewRequest = null
+                            Triple(newer.first, newer.second, trimPreviewGeneration)
+                        } else {
+                            req
+                        }
+                    }
+                } ?: break
                 decodeTrimPreviewFrame(req.first, req.second, req.third)
             }
         } finally {
@@ -817,6 +960,66 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 if (trimPreviewJob === myJob) trimPreviewJob = null
             }
         }
+    }
+
+    private fun tryMpvTrimPreview(file: File, localMillis: Long, reqGen: Long): Boolean {
+        val mpv = ensureMpvEngine() ?: return false
+        val path = file.absolutePath
+        val alreadyLoaded = synchronized(mpvLock) { mpvLoadedPath == path && mpvLoadedToken > 0L }
+        if (alreadyLoaded) {
+            val active = synchronized(frameLock) {
+                if (released || _playing.value || trimPreviewGeneration != reqGen) false
+                else {
+                    mpvActiveGen = -1
+                    mpvTrimGen = reqGen
+                    true
+                }
+            }
+            if (!active) return true
+            mpv.setMuted(true)
+            mpv.setPaused(true)
+            mpv.seekLocal(localMillis, exact = false)
+            return true
+        }
+        val info = probeOf(file)
+        if (!info.hasVideo || info.width <= 0) return false
+        val token = mpvTokenSeq.incrementAndGet()
+        synchronized(mpvLock) {
+            mpvLoadedToken = token
+            mpvLoadedPath = null
+            mpvLoadingInFlight = true
+        }
+        synchronized(frameLock) {
+            if (released || _playing.value || trimPreviewGeneration != reqGen) {
+                mpvLoadingInFlight = false
+                return true
+            }
+            mpvActiveGen = -1
+            mpvTrimGen = reqGen
+        }
+        val outcome = try {
+            mpv.loadFile(
+                file = file,
+                startMillis = localMillis,
+                startPaused = true,
+                speed = 1f,
+                volume = 0f,
+                muted = true,
+                videoWidth = info.width,
+                videoHeight = info.height,
+                fps = info.fps,
+                loadToken = token,
+            )
+        } finally {
+            mpvLoadingInFlight = false
+        }
+        if (outcome == MpvLoadOutcome.LOADED) {
+            synchronized(mpvLock) {
+                if (mpvLoadedToken == token) mpvLoadedPath = path
+            }
+            return true
+        }
+        return outcome == MpvLoadOutcome.CANCELLED
     }
 
     /** 结束边缘裁剪帧预览并恢复显示当前播放头所在位置画面。 */
@@ -934,6 +1137,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
             released = true
             generation++
             activeSliceAudioState = AUDIO_STATE_IDLE
+            mpvPlayingActive = false
+            mpvActiveGen = -1
+            mpvTrimGen = -1L
             _playing.value = false
             _shuttleSpeed.value = 0f
             _frame.value = null
@@ -952,6 +1158,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
             job = null
             collectMediaToStopLocked()
         }
+        val mpvToClose = synchronized(mpvLock) {
+            mpvLoadedPath = null
+            mpvLoadedToken = -1L
+            mpvEngine.also { mpvEngine = null }
+        }
         leaseToClose?.close()
         bgmEngine.close()
         lastDecodedKey = null
@@ -961,7 +1172,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
         probeCache.clear()
         hasAudioByPath.clear()
         scope.cancel()
-        submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = true)
+        submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = true, mpvToClose = mpvToClose)
     }
 
     /**
@@ -1015,6 +1226,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             collectMediaToStopLocked()
         }
         leaseToClose?.close()
+        pauseMpvKeepWarm()
         bgmEngine.pause()
         submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
     }
@@ -1028,9 +1240,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
         sourcesToStop: List<FfmpegVideoSource>,
         audiosToRelease: List<PreviewAudioEngine>,
         shutdownExecutor: Boolean,
+        mpvToClose: LibMpvPlaybackEngine? = null,
     ) {
-        if (sourcesToStop.isNotEmpty() || audiosToRelease.isNotEmpty()) {
+        if (sourcesToStop.isNotEmpty() || audiosToRelease.isNotEmpty() || mpvToClose != null) {
             val task = Runnable {
+                mpvToClose?.let { eng -> runCatching { eng.close() } }
                 for (src in sourcesToStop) {
                     runCatching { src.stop() }
                     synchronized(mediaLock) {
@@ -1093,11 +1307,14 @@ class PreviewPlayer(private val ffmpegPath: String) {
     }
 
     private fun restart(fromMillis: Long) {
-        val (sourcesToStop, audiosToRelease) = synchronized(frameLock) {
+        val (sourcesToStop, audiosToRelease, gen) = synchronized(frameLock) {
             if (released) return
             generation++
-            val gen = generation
+            val nextGen = generation
             activeSliceAudioState = AUDIO_STATE_IDLE
+            mpvPlayingActive = false
+            mpvActiveGen = -1
+            mpvTrimGen = -1L
             scrubQueue.clear()
             val media = collectMediaToStopLocked()
             job?.cancel()
@@ -1109,10 +1326,87 @@ class PreviewPlayer(private val ffmpegPath: String) {
             trimPreviewJob = null
             _positionMillis.value = fromMillis
             bgmEngine.pause()
-            job = scope.launch { runFrom(fromMillis, gen) }
-            media
+            Triple(media.first, media.second, nextGen)
+        }
+        // 必须先暂停/取消旧 mpv 再启动新代次协程，绝不允许在 scope.launch 之后反向清掉新代次状态
+        pauseMpvKeepWarm()
+        synchronized(frameLock) {
+            if (!released && gen == generation) {
+                job = scope.launch { runFrom(fromMillis, gen) }
+            }
         }
         submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
+    }
+
+    private fun tryMpvScrub(file: File, localMillis: Long, exact: Boolean, gen: Int): Boolean {
+        if (!file.isFile) return false
+        val mpv = ensureMpvEngine() ?: return false
+        val path = file.absolutePath
+        val alreadyLoaded = synchronized(mpvLock) { mpvLoadedPath == path && mpvLoadedToken > 0L }
+        if (alreadyLoaded) {
+            var forceRedraw = false
+            val active = synchronized(frameLock) {
+                if (released || gen != generation || scrubQueue.isCleared()) false
+                else {
+                    mpvPlayingActive = false
+                    mpvTrimGen = -1L
+                    mpvActiveGen = gen
+                    forceRedraw = mpvNeedsRedrawAfterNonMpv
+                    mpvNeedsRedrawAfterNonMpv = false
+                    true
+                }
+            }
+            if (!active) return true
+            mpv.setMuted(true)
+            mpv.setPaused(true)
+            mpv.seekLocal(localMillis, exact = exact)
+            if (forceRedraw) mpv.requestRedraw()
+            return true
+        }
+        val info = probeOf(file)
+        if (!info.hasVideo || info.width <= 0) return false
+        val token = mpvTokenSeq.incrementAndGet()
+        synchronized(mpvLock) {
+            mpvLoadedToken = token
+            mpvLoadedPath = null
+            mpvLoadingInFlight = true
+        }
+        synchronized(frameLock) {
+            if (released || gen != generation || scrubQueue.isCleared()) {
+                mpvLoadingInFlight = false
+                return true
+            }
+            mpvPlayingActive = false
+            mpvTrimGen = -1L
+            mpvActiveGen = gen
+            mpvNeedsRedrawAfterNonMpv = false
+        }
+        val outcome = try {
+            mpv.loadFile(
+                file = file,
+                startMillis = localMillis,
+                startPaused = true,
+                speed = 1f,
+                volume = 0f,
+                muted = true,
+                videoWidth = info.width,
+                videoHeight = info.height,
+                fps = info.fps,
+                loadToken = token,
+            )
+        } finally {
+            mpvLoadingInFlight = false
+        }
+        if (outcome == MpvLoadOutcome.LOADED) {
+            synchronized(mpvLock) {
+                if (mpvLoadedToken == token) mpvLoadedPath = path
+            }
+            return true
+        }
+        if (outcome == MpvLoadOutcome.FAILED) {
+            pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
+        }
+        return outcome == MpvLoadOutcome.CANCELLED
     }
 
     /**
@@ -1129,18 +1423,26 @@ class PreviewPlayer(private val ffmpegPath: String) {
         if (released || gen != generation || scrubQueue.isCleared()) return
         val snap = timeline
         val slice = sliceAt(snap, millis) ?: run {
+            pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
             if (publishFrame(null, gen, requireActiveScrub = true)) {
                 lastDecodedKey = null
             }
             return
         }
         if (slice.isStill) {
+            pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
             val stillKey = "still:${slice.file.absolutePath}:${slice.file.lastModified()}"
             if (_frame.value != null && lastDecodedKey == stillKey) return
             val frame = acquireStillFrame(slice.file)
             if (publishFrame(frame, gen, requireActiveScrub = true)) {
                 lastDecodedKey = if (frame != null) stillKey else null
             }
+            return
+        }
+        val local = computeScrubLocalMillis(millis, slice)
+        // 优先走进程内 libmpv 毫秒级寻帧（零子进程启停）
+        if (tryMpvScrub(slice.file, local, exact = !scrubbing, gen = gen)) {
+            lastDecodedKey = null
             return
         }
         val info = probeOf(slice.file)
@@ -1152,7 +1454,6 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
         val useFast = scrubbing
         val maxW = if (useFast) SCRUB_MAX_WIDTH else PREVIEW_MAX_WIDTH
-        val local = computeScrubLocalMillis(millis, slice)
         val bucket = if (useFast) (local / SCRUB_BUCKET_MS) * SCRUB_BUCKET_MS else local
         val frameKey = "video:${slice.file.absolutePath}:${slice.file.lastModified()}:$bucket:$maxW"
         if (_frame.value != null && lastDecodedKey == frameKey) return
@@ -1368,6 +1669,38 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 }
                 if (released || gen != generation) break
                 slice = latestSlice
+
+                // 优先走进程内 libmpv 播放当前及同文件无缝后继切片（零冷启、不断声、原生支持 0.25x..4x 与 200% 增益）
+                if (slice.file.isFile) {
+                    val mpvRes = tryRunMpvPlaybackSlices(
+                        initialIndex = index,
+                        initialSlice = slice,
+                        initialCursorMillis = streamStartGlobal,
+                        initialLocalIn = streamLocalIn,
+                        info = info,
+                        shuttleMul = shuttleMul,
+                        activeShuttle = activeShuttle,
+                        currentSlices = currentSlices,
+                        currentTotal = currentTotal,
+                        gen = gen,
+                        sessionAudio = sessionAudio,
+                        bgmAlreadySynced = bgmSynced,
+                    )
+                    if (mpvRes != null) {
+                        bgmSynced = mpvRes.bgmSynced
+                        if (released || gen != generation) break
+                        cursorMillis = mpvRes.nextCursorMillis
+                        synchronized(frameLock) {
+                            activeSliceAudioState = AUDIO_STATE_IDLE
+                            if (!released && gen == generation) {
+                                _positionMillis.value = cursorMillis.coerceIn(0L, currentTotal)
+                            }
+                        }
+                        index = mpvRes.nextIndex
+                        continue
+                    }
+                }
+                pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
 
                 val sharedFlvPlan = FlvFastSeeker.locate(
                     file = slice.file,
@@ -1646,9 +1979,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     }
                     synchronized(mediaLock) {
                         if (source === src) source = null
+                        pendingStopSources.add(src)
                     }
-                    src.stop()
-                    markSourceClosed(src)
+                    // 异步回收旧 FFmpeg 进程，避免 500ms 同步强杀阻塞下一段起播
+                    submitCleanup(listOf(src), emptyList(), shutdownExecutor = false)
                 }
 
                 cursorMillis = sliceEnd
@@ -1685,6 +2019,209 @@ class PreviewPlayer(private val ffmpegPath: String) {
             sessionAudio.release()
             markAudioClosed(sessionAudio)
         }
+    }
+
+    private data class MpvSlicesOutcome(
+        val nextIndex: Int,
+        val nextCursorMillis: Long,
+        val bgmSynced: Boolean,
+    )
+
+    private suspend fun tryRunMpvPlaybackSlices(
+        initialIndex: Int,
+        initialSlice: ExportSlice,
+        initialCursorMillis: Long,
+        initialLocalIn: Long,
+        info: MediaInfo,
+        shuttleMul: Float,
+        activeShuttle: Float,
+        currentSlices: List<ExportSlice>,
+        currentTotal: Long,
+        gen: Int,
+        sessionAudio: PreviewAudioEngine,
+        bgmAlreadySynced: Boolean,
+    ): MpvSlicesOutcome? {
+        val mpv = ensureMpvEngine() ?: return null
+        sessionAudio.silenceSlice()
+
+        var index = initialIndex
+        var slice = initialSlice
+        var sliceEnd = slice.atMillis + slice.durationMillis
+        var clipSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+        var effectivePlaySpeed = (clipSpeed * shuttleMul).coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+        var bgmSynced = bgmAlreadySynced
+
+        val wantsAudio0 = info.hasAudio && !slice.muted && slice.volume > SILENT_VOLUME_THRESHOLD
+        val localOut0 = (initialCursorMillis - slice.atMillis).coerceIn(0L, slice.durationMillis)
+        val initGain = if (wantsAudio0) {
+            slice.volume * computeFadeGain(localOut0, slice.durationMillis, slice.audioFadeInMillis, slice.audioFadeOutMillis)
+        } else 0f
+
+        val path = slice.file.absolutePath
+        val reuseLoaded = synchronized(mpvLock) { mpvLoadedPath == path && mpvLoadedToken > 0L }
+        if (reuseLoaded) {
+            val active = synchronized(frameLock) {
+                if (released || gen != generation) false
+                else {
+                    mpvTrimGen = -1L
+                    mpvActiveGen = gen
+                    mpvPlayingActive = true
+                    mpvNeedsRedrawAfterNonMpv = false
+                    true
+                }
+            }
+            if (!active) return MpvSlicesOutcome(index, initialCursorMillis, bgmSynced)
+            if (abs(mpv.currentLocalMillis() - initialLocalIn) > 75L || mpv.isEofReachedForActiveToken()) {
+                mpv.seekLocal(initialLocalIn, exact = true)
+            }
+            mpv.setSpeed(effectivePlaySpeed)
+            mpv.setMuted(!wantsAudio0)
+            mpv.setGain(initGain)
+            mpv.setPaused(false)
+        } else {
+            val token = mpvTokenSeq.incrementAndGet()
+            synchronized(mpvLock) {
+                mpvLoadedToken = token
+                mpvLoadedPath = null
+                mpvLoadingInFlight = true
+            }
+            val active = synchronized(frameLock) {
+                if (released || gen != generation) {
+                    false
+                } else {
+                    mpvTrimGen = -1L
+                    mpvActiveGen = gen
+                    mpvPlayingActive = true
+                    mpvNeedsRedrawAfterNonMpv = false
+                    true
+                }
+            }
+            if (!active) {
+                mpvLoadingInFlight = false
+                return MpvSlicesOutcome(index, initialCursorMillis, bgmSynced)
+            }
+            val outcome = try {
+                mpv.loadFile(
+                    file = slice.file,
+                    startMillis = initialLocalIn,
+                    startPaused = false,
+                    speed = effectivePlaySpeed,
+                    volume = initGain.coerceIn(0f, 1f),
+                    muted = !wantsAudio0,
+                    videoWidth = info.width,
+                    videoHeight = info.height,
+                    fps = info.fps,
+                    loadToken = token,
+                )
+            } finally {
+                mpvLoadingInFlight = false
+            }
+            when (outcome) {
+                MpvLoadOutcome.LOADED -> {
+                    synchronized(mpvLock) {
+                        if (mpvLoadedToken == token) mpvLoadedPath = path
+                    }
+                    if (initGain > 1f) mpv.setGain(initGain)
+                }
+                MpvLoadOutcome.CANCELLED -> {
+                    pauseMpvIfCurrentGen(gen)
+                    return MpvSlicesOutcome(index, initialCursorMillis, bgmSynced)
+                }
+                MpvLoadOutcome.FAILED -> {
+                    pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
+                    return null
+                }
+            }
+        }
+
+        var lastGlobal = initialCursorMillis
+        var lastMuted = !wantsAudio0
+        var lastGain = initGain
+        var lastLocal = initialLocalIn
+        var lastProgressNanos = System.nanoTime()
+        if (!bgmSynced && activeShuttle == 0f) {
+            bgmEngine.sync(audioSlices, initialCursorMillis)
+            bgmSynced = true
+        }
+
+        try {
+            while (!released && gen == generation && scope.isActive) {
+                val localMs = mpv.currentLocalMillis()
+                val rawGlobal = slice.atMillis + ((localMs - slice.inMillis).coerceAtLeast(0L) / clipSpeed).toLong()
+                val maxSliceGlobal = minOf(sliceEnd, currentTotal)
+                val globalMs = advanceMonotonicPreviewClock(rawGlobal, lastGlobal).coerceIn(slice.atMillis, maxSliceGlobal)
+                if (localMs != lastLocal) {
+                    lastLocal = localMs
+                    lastProgressNanos = System.nanoTime()
+                }
+                lastGlobal = globalMs
+                _positionMillis.value = globalMs
+
+                // 实时更新音量/静音/淡入淡出增益
+                val liveSlice = synchronized(frameLock) { timeline.slices.getOrNull(index) ?: slice }
+                val liveWantsAudio = info.hasAudio && !liveSlice.muted && liveSlice.volume > SILENT_VOLUME_THRESHOLD
+                val liveLocalOut = (globalMs - slice.atMillis).coerceIn(0L, slice.durationMillis)
+                val liveGain = if (liveWantsAudio) {
+                    liveSlice.volume * computeFadeGain(
+                        liveLocalOut,
+                        slice.durationMillis,
+                        liveSlice.audioFadeInMillis,
+                        liveSlice.audioFadeOutMillis,
+                    )
+                } else 0f
+                val wantMuted = !liveWantsAudio
+                if (wantMuted != lastMuted) {
+                    mpv.setMuted(wantMuted)
+                    lastMuted = wantMuted
+                }
+                if (abs(liveGain - lastGain) > 0.015f) {
+                    mpv.setGain(liveGain)
+                    lastGain = liveGain
+                }
+
+                val eof = mpv.isEofReachedForActiveToken()
+                val reachedEnd = globalMs >= sliceEnd - 15L || eof
+                if (reachedEnd) {
+                    val nextSlice = synchronized(frameLock) { timeline.slices.getOrNull(index + 1) }
+                    val canSeamless = !eof &&
+                        nextSlice != null &&
+                        !nextSlice.isStill &&
+                        !nextSlice.disabled &&
+                        !nextSlice.reversed &&
+                        nextSlice.file.absolutePath == slice.file.absolutePath &&
+                        abs(nextSlice.inMillis - slice.outMillis) <= 50L &&
+                        nextSlice.speed * shuttleMul <= MAX_PREVIEW_SPEED
+                    if (canSeamless) {
+                        val next = nextSlice!!
+                        index++
+                        slice = next
+                        sliceEnd = slice.atMillis + slice.durationMillis
+                        val nextClipSpeed = slice.speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                        val nextEffSpeed = (nextClipSpeed * shuttleMul).coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                        if (abs(nextEffSpeed - effectivePlaySpeed) > 0.005f) {
+                            mpv.setSpeed(nextEffSpeed)
+                            effectivePlaySpeed = nextEffSpeed
+                        }
+                        clipSpeed = nextClipSpeed
+                        continue
+                    }
+                    pauseMpvIfCurrentGen(gen)
+                    return MpvSlicesOutcome(index + 1, sliceEnd, bgmSynced)
+                }
+
+                // 防止异常损坏流长时间停滞不前
+                val stalledMs = (System.nanoTime() - lastProgressNanos) / 1_000_000L
+                if (stalledMs > 2_500L && globalMs < sliceEnd - 50L) {
+                    AppLog.w(TAG, "libmpv 预览时钟停滞，本段切回 FFmpeg 回退：${slice.file.name}")
+                    pauseMpvIfCurrentGen(gen, markNonMpvOverlay = true)
+                    return null
+                }
+                delay(16)
+            }
+        } finally {
+            pauseMpvIfCurrentGen(gen)
+        }
+        return MpvSlicesOutcome(index, lastGlobal, bgmSynced)
     }
 
     private suspend fun runReverseStepping(
@@ -2940,9 +3477,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
         const val PREFETCH_CHANNEL_CAPACITY = 2
         const val PENDING_CLOSE_CAPACITY = 3
         const val SCRUB_COALESCE_MS = 60L
+        const val SCRUB_COALESCE_MS_MPV = 16L
+        const val TRIM_PREVIEW_COALESCE_MS = 45L
         const val SCRUB_BUCKET_MS = 40L
         const val MAX_STILL_CACHE_ENTRIES = 24
-        const val MAX_SCRUB_CACHE_ENTRIES = 36
+        const val MAX_SCRUB_CACHE_ENTRIES = 128
         const val MAX_STILL_FILE_BYTES = 32L shl 20
         const val FRAME_DROP_THRESHOLD_MS = 250L
         const val AUDIO_SYNC_BARRIER_TIMEOUT_MS = 4_000L

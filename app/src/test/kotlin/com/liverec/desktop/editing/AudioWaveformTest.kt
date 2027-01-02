@@ -74,4 +74,50 @@ class AudioWaveformTest {
         assertTrue(slots.first().sourceMillis >= 12_000L)
         assertEquals(4_000L, quantizeThumbMillis(5_999L, 2_000L))
     }
+
+    @Test
+    fun `WaveformPeaks 三级金字塔查询与逐字节扫描完全一致且 4 小时录播全览毫秒级完成`() {
+        // 4 小时录播（40ms/桶 = 360,000 桶）
+        val n = 360_000
+        val raw = ByteArray(n) { i ->
+            when {
+                i == 123_456 -> 99
+                i == 359_999 -> 97
+                i % 7919 == 0 -> 88
+                else -> ((i * 37) % 61).toByte()
+            }
+        }
+        val peaks = WaveformPeaks(40L, raw, n * 40L)
+
+        // 随机与边界区间严格对标朴素扫描
+        val intervals = listOf(
+            0 to 0,
+            0 to 7,
+            3 to 35,
+            5 to 520,
+            100 to 150_000,
+            123_400 to 123_500,
+            350_000 to 359_999,
+            0 to 359_999,
+        )
+        for ((lo, hi) in intervals) {
+            var naive = 0
+            for (k in lo..hi) {
+                val v = raw[k].toInt() and 0xFF
+                if (v > naive) naive = v
+            }
+            assertEquals("区间 [$lo, $hi] 峰值不匹配", naive, peaks.maxPeakInRange(lo, hi))
+        }
+
+        // 预热金字塔后连续采样 20 帧 240 根柱（模拟 4 小时录播全览滚动）应在 50ms 内完成
+        sampleWaveformWindow(peaks, 0L, n * 40L, 240)
+        val t0 = System.nanoTime()
+        repeat(20) { step ->
+            val shift = step * 400L
+            val bars = sampleWaveformWindow(peaks, shift, n * 40L - 10_000L + shift, 240)
+            assertEquals(240, bars.size)
+        }
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        assertTrue("20 帧 4 小时波形全览采样应 < 100ms，实际 ${elapsedMs}ms", elapsedMs < 100L)
+    }
 }

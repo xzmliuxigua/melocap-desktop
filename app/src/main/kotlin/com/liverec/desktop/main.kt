@@ -325,6 +325,27 @@ internal fun readConfiguredUiRenderApi(
 }
 
 fun main(args: Array<String>) {
+    // 剪辑无界面 CLI / MCP 与独立剪辑窗口入口：必须在单实例锁与 MonitorHost 初始化之前分流
+    if ("--editor-cli" in args) {
+        val forwarded = args.filterNot { it == "--editor-cli" }.toTypedArray()
+        kotlin.system.exitProcess(com.liverec.desktop.editing.EditorCli.run(forwarded))
+    }
+    if ("--editor-mcp" in args) {
+        val forwarded = arrayOf("mcp") + args.filterNot { it == "--editor-mcp" }.toTypedArray()
+        kotlin.system.exitProcess(com.liverec.desktop.editing.EditorCli.run(forwarded))
+    }
+    if ("--editor" in args) {
+        if (System.getProperty("skiko.renderApi").isNullOrBlank()) {
+            System.setProperty("skiko.renderApi", resolveStartupSkikoRenderApi(readConfiguredUiRenderApi()))
+        }
+        if (System.getProperty("sun.awt.noerasebackground").isNullOrBlank()) {
+            System.setProperty("sun.awt.noerasebackground", "true")
+        }
+        com.liverec.desktop.ui.screens.launchStandaloneEditor(
+            com.liverec.desktop.ui.screens.parseStandaloneEditorArgs(args),
+        )
+        return
+    }
     val compareUi = "--compare-ui" in args && !ShowcaseWorkspace.enabled
     val minimizedArg = com.liverec.desktop.core.WindowsAutoStart.hasMinimizedArg(args)
     val windowTitle = when {

@@ -4,7 +4,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import com.liverec.desktop.core.AtomicFiles
 import com.liverec.desktop.editing.ClipMaterial
-import com.liverec.desktop.editing.EditingStorage
+import com.liverec.desktop.editing.EditorHostRegistry
 import com.liverec.desktop.editing.UNKNOWN_MATERIAL_MILLIS
 import com.liverec.desktop.postprocess.FFmpegEngine
 import kotlinx.coroutines.CancellationException
@@ -152,11 +152,14 @@ class TimelineThumbnailCache internal constructor(
     private val extractThumb: suspend (File, File, Long) -> Boolean = defaultExtractor,
     private val semaphore: Semaphore = extractSemaphore,
 ) {
-    /** 仅查内存缓存（零磁盘 I/O），供 Canvas/Composable 帧渲染即时命中。 */
+    /** 仅查纯路径+时间桶内存缓存（零磁盘 I/O 与零 NTFS stat() 系统调用；同步触碰 LRU 保活）。 */
     fun peekBitmap(video: File, timeMs: Long, bucketMillis: Long = DEFAULT_THUMB_BUCKET_MILLIS): ImageBitmap? {
         val bucketMs = quantizeThumbMillis(timeMs, bucketMillis)
-        val memKey = memoryKeyOf(video, bucketMs)
-        return synchronized(memoryLru) { memoryLru[memKey] }
+        val pathKey = pathBucketKeyOf(video, bucketMs)
+        return synchronized(memoryLru) {
+            memKeyByPathKey[pathKey]?.let { mk -> memoryLru[mk] }
+            byPathBucket[pathKey]
+        }
     }
 
     /** 异步获取指定时间桶的低分辨率帧位图（内存 → 磁盘 → FFmpeg 抽帧）。 */
@@ -168,13 +171,16 @@ class TimelineThumbnailCache internal constructor(
         if (!video.isFile) return@withContext null
         val bucketMs = quantizeThumbMillis(timeMs, bucketMillis)
         val memKey = memoryKeyOf(video, bucketMs)
+        val pathKey = pathBucketKeyOf(video, bucketMs)
         synchronized(failedKeys) { if (memKey in failedKeys) return@withContext null }
-        synchronized(memoryLru) { memoryLru[memKey] }?.let { return@withContext it }
+        synchronized(memoryLru) {
+            memoryLru[memKey]?.also { byPathBucket[pathKey] = it }
+        }?.let { return@withContext it }
 
         val target = File(cacheDir, "th_${digest(keyOf(video, bucketMs))}.jpg")
         if (target.isFile && target.length() > 0L) {
             decodeTinyThumb(target)?.let { bmp ->
-                putMemory(memKey, bmp)
+                putMemory(memKey, pathKey, bmp)
                 return@withContext bmp
             }
         }
@@ -182,10 +188,12 @@ class TimelineThumbnailCache internal constructor(
         val stripe = keyStripes[(memKey.hashCode() and Int.MAX_VALUE) % keyStripes.size]
         stripe.withLock {
             synchronized(failedKeys) { if (memKey in failedKeys) return@withLock null }
-            synchronized(memoryLru) { memoryLru[memKey] }?.let { return@withLock it }
+            synchronized(memoryLru) {
+                memoryLru[memKey]?.also { byPathBucket[pathKey] = it }
+            }?.let { return@withLock it }
             if (target.isFile && target.length() > 0L) {
                 decodeTinyThumb(target)?.let { bmp ->
-                    putMemory(memKey, bmp)
+                    putMemory(memKey, pathKey, bmp)
                     return@withLock bmp
                 }
             }
@@ -195,7 +203,7 @@ class TimelineThumbnailCache internal constructor(
                 if (ok && target.isFile && target.length() > 0L) {
                     val bmp = decodeTinyThumb(target)
                     if (bmp != null) {
-                        putMemory(memKey, bmp)
+                        putMemory(memKey, pathKey, bmp)
                     } else {
                         markFailed(memKey)
                     }
@@ -221,10 +229,13 @@ class TimelineThumbnailCache internal constructor(
         }
     }.getOrNull()
 
-    private fun putMemory(key: String, bmp: ImageBitmap) {
+    private fun putMemory(key: String, pathKey: String, bmp: ImageBitmap) {
         synchronized(failedKeys) { failedKeys.remove(key) }
         synchronized(memoryLru) {
             memoryLru[key] = bmp
+            pathKeyByMemKey[key] = pathKey
+            memKeyByPathKey[pathKey] = key
+            byPathBucket[pathKey] = bmp
         }
     }
 
@@ -233,6 +244,9 @@ class TimelineThumbnailCache internal constructor(
             failedKeys[key] = Unit
         }
     }
+
+    private fun pathBucketKeyOf(video: File, bucketMs: Long): String =
+        "${cacheDir.absolutePath}|${video.absolutePath}|$bucketMs|$THUMB_HEIGHT_PX"
 
     private fun keyOf(video: File, bucketMs: Long): String =
         "${video.absolutePath}|${video.length()}|${video.lastModified()}|$bucketMs|$THUMB_HEIGHT_PX"
@@ -251,22 +265,33 @@ class TimelineThumbnailCache internal constructor(
 
         private val extractSemaphore = Semaphore(MAX_CONCURRENT_EXTRACTS)
         private val keyStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
+        private val pathKeyByMemKey = HashMap<String, String>(192)
+        private val memKeyByPathKey = HashMap<String, String>(192)
+        private val byPathBucket = HashMap<String, ImageBitmap>(192)
         private val memoryLru = object : LinkedHashMap<String, ImageBitmap>(192, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
-                size > MAX_MEMORY_ENTRIES
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean {
+                if (size > MAX_MEMORY_ENTRIES) {
+                    eldest?.let { e ->
+                        val pk = pathKeyByMemKey.remove(e.key)
+                        if (pk != null && byPathBucket[pk] === e.value) {
+                            byPathBucket.remove(pk)
+                            memKeyByPathKey.remove(pk)
+                        }
+                    }
+                    return true
+                }
+                return false
+            }
         }
         private val failedKeys = object : LinkedHashMap<String, Unit>(128, 0.75f, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Unit>?): Boolean =
                 size > 256
         }
 
-        fun sharedThumbCacheDir(): File = File(EditingStorage.root(), ".cache/thumbs")
+        fun sharedThumbCacheDir(): File = File(EditorHostRegistry.current().editingRoot(), ".cache/thumbs")
 
         private val defaultFfmpegBinProvider: () -> String = {
-            val configured = runCatching {
-                com.liverec.desktop.monitor.MonitorHost.store.config.value.ffmpegPath
-            }.getOrDefault("")
-            FFmpegEngine.resolveFfmpegPath(configured)
+            EditorHostRegistry.current().resolveFfmpegPath()
         }
 
         private val defaultExtractor: suspend (File, File, Long) -> Boolean = { video, target, offsetMs ->

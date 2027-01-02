@@ -526,6 +526,16 @@ internal class LibMpvPlaybackEngine(
         }
     }
 
+    /** 支持剪辑器 0%..200% 音量增益（配合 `volume-max=200`）。 */
+    fun setGain(gain02: Float) {
+        val safe = (gain02.coerceIn(0f, 2f) * 100.0)
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            setDoubleAsync(h, "volume", safe)
+            api.mpv_wakeup(h)
+        }
+    }
+
     fun setMuted(muted: Boolean) {
         handleRwLock.read {
             val h = mpvHandle ?: return
@@ -536,7 +546,22 @@ internal class LibMpvPlaybackEngine(
 
     fun currentLocalMillis(): Long = synchronized(stateLock) {
         val pending = pendingSeekTargetMillis
-        if (pending >= 0L && System.nanoTime() < seekGuardUntilNanos) pending else lastObservedLocalMillis
+        if (pending >= 0L && (ackedSeekSeq < seekSeq || System.nanoTime() < seekGuardUntilNanos)) pending else lastObservedLocalMillis
+    }
+
+    /** 主动唤醒渲染线程重绘当前帧（供暂停态由 Still/空轨切回同文件同关键帧时避免旧画面残留）。 */
+    fun requestRedraw() {
+        val shouldWake = synchronized(stateLock) {
+            if (!closed.get() && !stopRequested.get() && fileLoaded && !awaitingFileLoaded) {
+                forceRedrawForResize = true
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldWake && renderWake.availablePermits() == 0) {
+            renderWake.release()
+        }
     }
 
     /** 当前分段已观测到的最大本地时长（结合 `duration` 属性与最新 `time-pos`，用于段末修正偏短的 FLV 容器时长）。 */
@@ -610,6 +635,7 @@ internal class LibMpvPlaybackEngine(
         opt("audio-client-name", "MeloCap")
         opt("audio-display", "no")
         opt("audio-pitch-correction", "yes")
+        opt("volume-max", "200")
         opt("video-sync", "audio")
         opt("keep-open", "yes")
         // 禁止 keep-open 在段末自动改写 pause 属性，避免与 EOF 检测竞态吞掉切段事件
@@ -968,7 +994,7 @@ internal class LibMpvPlaybackEngine(
                                             if (secs != null && secs.isFinite() && secs >= 0.0) {
                                                 val ms = (secs * 1000.0).toLong()
                                                 val emitToken = synchronized(stateLock) {
-                                                    if (awaitingFileLoaded || !fileLoaded || System.nanoTime() < seekGuardUntilNanos) {
+                                                    if (awaitingFileLoaded || !fileLoaded || ackedSeekSeq < seekSeq || System.nanoTime() < seekGuardUntilNanos) {
                                                         null
                                                     } else {
                                                         lastObservedLocalMillis = ms

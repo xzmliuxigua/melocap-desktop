@@ -63,6 +63,8 @@ class ManagedSkiaFrame private constructor(
 
     /** 帧级不可变 NV12 组合着色器缓存：同一帧被多次重绘（高刷屏/暂停悬停/弹幕重绘）时零 JNI 重建。 */
     private val cachedNv12Shader = AtomicReference<Shader?>(null)
+    private val scaledNv12Lock = Any()
+    private val scaledNv12Shaders = ArrayList<Triple<Float, Float, Shader>>(4)
 
     val isNv12: Boolean get() = yPlaneImage != null && uvPlaneImage != null
 
@@ -91,6 +93,12 @@ class ManagedSkiaFrame private constructor(
             if (refCount.compareAndSet(current, next)) {
                 if (next == 0) {
                     runCatching { cachedNv12Shader.getAndSet(null)?.close() }
+                    val scaledToClose = synchronized(scaledNv12Lock) {
+                        val copy = scaledNv12Shaders.toList()
+                        scaledNv12Shaders.clear()
+                        copy
+                    }
+                    scaledToClose.forEach { runCatching { it.third.close() } }
                     runCatching { bgraImage?.close() }
                     runCatching { yPlaneImage?.close() }
                     runCatching { uvPlaneImage?.close() }
@@ -150,6 +158,8 @@ class ManagedSkiaFrame private constructor(
                     yImg = yImg,
                     uvImg = uvImg,
                     shaderCache = cachedNv12Shader,
+                    scaledLock = scaledNv12Lock,
+                    scaledShaders = scaledNv12Shaders,
                     srcW = width.toFloat(),
                     srcH = height.toFloat(),
                     dstLeft = dstLeft,
@@ -339,11 +349,52 @@ half4 main(vec2 coord) {
             return shaderCache.get()
         }
 
+        private const val MAX_SCALED_NV12_SHADERS_PER_FRAME = 4
+
+        /**
+         * 帧内多缩放 NV12 Shader 缓存（上限 4 项，仅在 `release()` 引用归零时统一关闭，
+         * 杜绝并发绘制/模糊+锐化同帧双缩放时的原生 Skia Shader use-after-free）。
+         * 超出上限时返回 `tempOwned = true`，由调用方在绘制完成后立即 `close()`。
+         */
+        private fun acquireScaledNv12Shader(
+            yImg: SkiaImage,
+            uvImg: SkiaImage,
+            colorSpace: VideoColorSpace,
+            sx: Float,
+            sy: Float,
+            scaledLock: Any,
+            scaledShaders: ArrayList<Triple<Float, Float, Shader>>,
+        ): Pair<Shader, Boolean>? {
+            synchronized(scaledLock) {
+                for (entry in scaledShaders) {
+                    if (kotlin.math.abs(entry.first - sx) < 1e-4f && kotlin.math.abs(entry.second - sy) < 1e-4f) {
+                        return entry.third to false
+                    }
+                }
+            }
+            val built = createNv12Shader(yImg, uvImg, colorSpace, Matrix33.makeScale(sx, sy)) ?: return null
+            synchronized(scaledLock) {
+                for (entry in scaledShaders) {
+                    if (kotlin.math.abs(entry.first - sx) < 1e-4f && kotlin.math.abs(entry.second - sy) < 1e-4f) {
+                        runCatching { built.close() }
+                        return entry.third to false
+                    }
+                }
+                if (scaledShaders.size < MAX_SCALED_NV12_SHADERS_PER_FRAME) {
+                    scaledShaders.add(Triple(sx, sy, built))
+                    return built to false
+                }
+            }
+            return built to true
+        }
+
         private fun drawNv12Planes(
             canvas: SkiaCanvas,
             yImg: SkiaImage,
             uvImg: SkiaImage,
             shaderCache: AtomicReference<Shader?>,
+            scaledLock: Any,
+            scaledShaders: ArrayList<Triple<Float, Float, Shader>>,
             srcW: Float,
             srcH: Float,
             dstLeft: Float,
@@ -356,14 +407,17 @@ half4 main(vec2 coord) {
             alpha: Float = 1f,
         ): Boolean {
             val hasPaintEffect = colorFilter != null || imageFilter != null || alpha < 0.999f
-            // 含 imageFilter（模糊/锐化）时将缩放下沉到 shader 本地矩阵，确保核半径/σ 按视口像素计算（与 BGRA 一致）。
             val scaleShaderToDst = imageFilter != null
-            val tempShader = if (scaleShaderToDst) {
-                createNv12Shader(yImg, uvImg, colorSpace, Matrix33.makeScale(dstWidth / srcW, dstHeight / srcH)) ?: return false
+            var tempShaderToClose: Shader? = null
+            val activeShader = if (scaleShaderToDst) {
+                val acquired = acquireScaledNv12Shader(
+                    yImg, uvImg, colorSpace, dstWidth / srcW, dstHeight / srcH, scaledLock, scaledShaders,
+                ) ?: return false
+                if (acquired.second) tempShaderToClose = acquired.first
+                acquired.first
             } else {
-                null
+                getOrCreateNv12Shader(yImg, uvImg, colorSpace, shaderCache) ?: return false
             }
-            val activeShader = tempShader ?: getOrCreateNv12Shader(yImg, uvImg, colorSpace, shaderCache) ?: return false
             val drawWithPaint: (Paint) -> Unit = { paint ->
                 paint.shader = activeShader
                 if (hasPaintEffect) {
@@ -397,7 +451,7 @@ half4 main(vec2 coord) {
                     Paint().use(drawWithPaint)
                 }
             } finally {
-                tempShader?.close()
+                tempShaderToClose?.let { runCatching { it.close() } }
             }
             return true
         }

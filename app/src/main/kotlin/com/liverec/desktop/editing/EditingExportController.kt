@@ -269,7 +269,7 @@ object EditingExportController {
         configSnapshot: MonitorConfig? = null,
     ): DanmakuStyleConfig {
         if (explicit != null) return explicit.sanitized()
-        val live = MonitorHost.currentConfigOrNull()?.danmakuStyle
+        val live = EditorHostRegistry.current().currentConfig()?.danmakuStyle
         val snapshot = configSnapshot?.danmakuStyle
         return when {
             live != null && (snapshot == null || snapshot == DanmakuStyleConfig()) -> live.sanitized()
@@ -287,7 +287,7 @@ object EditingExportController {
         configSnapshot: MonitorConfig? = null,
     ): DanmakuFilterConfig {
         if (explicit != null) return explicit.sanitized()
-        val live = MonitorHost.currentConfigOrNull()?.danmakuFilter
+        val live = EditorHostRegistry.current().currentConfig()?.danmakuFilter
         val snapshot = configSnapshot?.danmakuFilter
         return when {
             live != null && (snapshot == null || snapshot == DanmakuFilterConfig()) -> live.sanitized()
@@ -383,8 +383,8 @@ object EditingExportController {
             pipSlices = plan.pipSlices.toList(),
             textOverlays = plan.textOverlays.toList(),
         )
-        val configSnapshot = MonitorHost.currentConfigOrNull()
-        val config = configSnapshot ?: MonitorHost.currentConfigOrNull()
+        val configSnapshot = EditorHostRegistry.current().currentConfig()
+        val config = configSnapshot
         val resolvedDanmakuStyle = resolveDanmakuStyle(danmakuStyle, configSnapshot)
         val resolvedDanmakuFilter = resolveDanmakuFilter(danmakuFilter, configSnapshot)
         val effectiveBurnDanmaku = options?.burnDanmaku ?: burnDanmaku
@@ -456,7 +456,7 @@ object EditingExportController {
                         plan = snapshot,
                         output = output,
                         ffmpegBin = config?.let { FFmpegEngine.resolveFfmpegPath(it.ffmpegPath) }
-                            ?: FFmpegEngine.resolveFfmpegPath(),
+                            ?: EditorHostRegistry.current().resolveFfmpegPath(),
                         hardwareAcceleration = effectiveHw,
                         subtitleMode = effectiveSubtitleMode,
                         subtitleStyle = effectiveSubtitleStyle,
@@ -484,11 +484,9 @@ object EditingExportController {
                                 )
                             }
                             runCatching {
+                                EditorHostRegistry.current().onFilmExported(outcome.output)
                                 val outCanonical = outcome.output.canonicalFile
-                                if (outCanonical.parentFile == ExportLibrary.root().canonicalFile) {
-                                    ExportLibrary.notifyChanged()
-                                }
-                                if (outCanonical.toPath().startsWith(RecordingStorage.root().canonicalFile.toPath())) {
+                                if (outCanonical.toPath().startsWith(EditorHostRegistry.current().recordingsRoot().canonicalFile.toPath())) {
                                     RecordingStorage.notifyChanged()
                                 }
                             }

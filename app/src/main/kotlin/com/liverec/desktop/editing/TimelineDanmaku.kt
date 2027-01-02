@@ -139,7 +139,7 @@ fun projectGiftMarkers(
 /** 场次素材的目录。外部导入的素材没有弹幕，返回 null。 */
 private fun defaultSessionDirOf(source: ClipSource): File? =
     if (source.kind == ClipSourceKind.SESSION) {
-        RecordingStorage.resolveRelative(RecordingStorage.root(), source.ref)
+        RecordingStorage.resolveRelative(EditorHostRegistry.current().recordingsRoot(), source.ref)
     } else {
         null
     }
@@ -275,12 +275,8 @@ private fun <T> lowerBoundAt(list: List<T>, target: Long, keyOf: (T) -> Long): I
     return lo
 }
 
-private fun resolveConfiguredDanmakuFfmpegPath(): String {
-    val configured = runCatching {
-        com.liverec.desktop.monitor.MonitorHost.store.config.value.ffmpegPath
-    }.getOrDefault("")
-    return FFmpegEngine.resolveFfmpegPath(configured)
-}
+private fun resolveConfiguredDanmakuFfmpegPath(): String =
+    EditorHostRegistry.current().resolveFfmpegPath()
 
 internal fun defaultDanmakuSessionDirOf(file: File): File? {
     // 已经硬压制过弹幕的 session.danmaku.mp4 不再二次叠加，避免双层重影弹幕

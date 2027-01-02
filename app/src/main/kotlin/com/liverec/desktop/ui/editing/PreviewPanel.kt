@@ -299,6 +299,7 @@ fun PreviewPanel(
     onMovePipOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
     onSelectTextOverlay: ((String) -> Unit)? = null,
     onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
+    hasAnyTransitions: Boolean = true,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -374,6 +375,7 @@ fun PreviewPanel(
             onMovePipOverlayPosition = onMovePipOverlayPosition,
             onSelectTextOverlay = onSelectTextOverlay,
             onMoveTextOverlayPosition = onMoveTextOverlayPosition,
+            hasAnyTransitions = hasAnyTransitions,
         )
     }
 }
@@ -530,6 +532,7 @@ private fun PreviewVideoViewport(
     onMovePipOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
     onSelectTextOverlay: ((String) -> Unit)? = null,
     onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
+    hasAnyTransitions: Boolean = true,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
     val contentSize by remember(frameState, skiaFrameState, canvasWidth, canvasHeight, lockCanvasAspect) {
@@ -615,8 +618,15 @@ private fun PreviewVideoViewport(
     var latchedOutgoingSegId by remember { mutableStateOf<String?>(null) }
     val latestTransition by rememberUpdatedState(activeTransition)
     val latestActiveSegId by rememberUpdatedState(activeSegmentId)
-    LaunchedEffect(skiaFrameState) {
-        if (skiaFrameState == null) return@LaunchedEffect
+    LaunchedEffect(skiaFrameState, hasAnyTransitions) {
+        if (skiaFrameState == null || !hasAnyTransitions) {
+            if (latchedOutgoingRef != null) {
+                latchedOutgoingRef?.release()
+                latchedOutgoingRef = null
+                latchedOutgoingSegId = null
+            }
+            return@LaunchedEffect
+        }
         androidx.compose.runtime.snapshotFlow {
             Triple(latestTransition, latestActiveSegId, skiaFrameState.value)
         }.collect { (tr, segId, frameNow) ->

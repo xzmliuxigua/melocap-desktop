@@ -16,6 +16,8 @@ data class ClipMarker(
     val id: String = UUID.randomUUID().toString(),
     val atMillis: Long,
     val label: String = "",
+    val anchorSegmentId: String? = null,
+    val anchorOffsetMillis: Long = 0L,
 )
 
 /** 独立自由文字 / 标题 / 水印叠加层（与自动字幕完全分离）。 */
@@ -30,6 +32,8 @@ data class ClipTextOverlay(
     val colorHex: String = "#FFFFFF",
     val bgAlpha: Float = 0.35f,
     val disabled: Boolean = false,
+    val anchorSegmentId: String? = null,
+    val anchorOffsetMillis: Long = 0L,
 ) {
     val endAtMillis: Long get() = startAtMillis + durationMillis
 }
@@ -45,6 +49,8 @@ data class ClipPipOverlay(
     val scale: Float = 0.28f,
     val opacity: Float = 1f,
     val disabled: Boolean = false,
+    val anchorSegmentId: String? = null,
+    val anchorOffsetMillis: Long = 0L,
 ) {
     val endAtMillis: Long get() = startAtMillis + durationMillis
 }
@@ -64,6 +70,8 @@ fun sanitizeClipMarker(marker: ClipMarker): ClipMarker {
         id = id,
         atMillis = marker.atMillis.coerceAtLeast(0L),
         label = marker.label.replace('\n', ' ').replace('\r', ' ').trim().take(MAX_MARKER_LABEL_LEN),
+        anchorSegmentId = marker.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
+        anchorOffsetMillis = if (marker.anchorSegmentId.isNullOrBlank()) 0L else marker.anchorOffsetMillis.coerceAtLeast(0L),
     )
 }
 
@@ -82,6 +90,8 @@ fun sanitizeClipTextOverlay(overlay: ClipTextOverlay): ClipTextOverlay? {
         colorHex = sanitizeColorHex(overlay.colorHex),
         bgAlpha = if (overlay.bgAlpha.isFinite()) overlay.bgAlpha.coerceIn(0f, 1f) else 0.35f,
         disabled = overlay.disabled,
+        anchorSegmentId = overlay.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
+        anchorOffsetMillis = if (overlay.anchorSegmentId.isNullOrBlank()) 0L else overlay.anchorOffsetMillis.coerceAtLeast(0L),
     )
 }
 
@@ -99,6 +109,8 @@ fun sanitizeClipPipOverlay(overlay: ClipPipOverlay): ClipPipOverlay? {
         scale = if (overlay.scale.isFinite()) overlay.scale.coerceIn(0.05f, 1.5f) else 0.28f,
         opacity = if (overlay.opacity.isFinite()) overlay.opacity.coerceIn(0f, 1f) else 1f,
         disabled = overlay.disabled,
+        anchorSegmentId = overlay.anchorSegmentId?.trim()?.takeIf { it.isNotEmpty() },
+        anchorOffsetMillis = if (overlay.anchorSegmentId.isNullOrBlank()) 0L else overlay.anchorOffsetMillis.coerceAtLeast(0L),
     )
 }
 
