@@ -688,4 +688,73 @@ class PreviewPlayerTest {
         val firstSample = ((buf[1].toInt() shl 8) or (buf[0].toInt() and 0xFF)).toShort()
         assertTrue("500ms/1000ms 淡入中点增益应接近 0.5（~10000），实际=$firstSample", firstSample in 9_900..10_100)
     }
+
+    @Test
+    fun `PreviewPlayer 在 libmpv 可用时启用进程内零重启寻帧与连续播放`() = runBlocking {
+        val ffmpeg = listOf(
+            "C:\\ffmpeg\\ffmpeg-8.1.2-essentials_build\\bin\\ffmpeg.exe",
+            "ffmpeg",
+        ).firstOrNull { path ->
+            runCatching {
+                val p = ProcessBuilder(path, "-version")
+                    .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start()
+                p.waitFor(3, java.util.concurrent.TimeUnit.SECONDS) && p.exitValue() == 0
+            }.getOrDefault(false)
+        } ?: return@runBlocking
+
+        val tempDir = Files.createTempDirectory("preview-mpv-test").toFile()
+        val sample = File(tempDir, "clip.mp4")
+        try {
+            val gen = ProcessBuilder(
+                ffmpeg, "-y", "-v", "error",
+                "-f", "lavfi", "-i", "testsrc=duration=3:size=320x180:rate=30",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=3",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+                sample.absolutePath,
+            ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start()
+            assertTrue(gen.waitFor(20, java.util.concurrent.TimeUnit.SECONDS) && gen.exitValue() == 0)
+
+            val player = PreviewPlayer(ffmpeg)
+            try {
+                val slice = ExportSlice(sample, inMillis = 0L, outMillis = 3_000L, atMillis = 0L)
+                player.setSlices(listOf(slice), 3_000L)
+                val firstFrame = withTimeout(5_000L) {
+                    player.frame.first { it != null }
+                }
+                assertNotNull(firstFrame)
+
+                // 快速连续寻帧 + 裁边预览突刺（模拟 60Hz 拖动）
+                player.beginScrub()
+                for (ms in 100L..2_000L step 100L) {
+                    player.seekTo(ms)
+                }
+                player.endScrub()
+                for (ms in 200L..1_500L step 100L) {
+                    player.previewSourceFrame(sample, ms)
+                }
+                delay(120)
+                player.endTrimPreview()
+
+                // 验证真实播放推进
+                player.seekTo(0L)
+                player.play()
+                val advanced = withTimeout(4_000L) {
+                    player.positionMillis.first { it >= 250L }
+                }
+                assertTrue("播放时钟应正常推进，实际=${advanced}ms", advanced >= 250L)
+                player.pause()
+                if (com.liverec.desktop.player.LibMpvRuntime.isAvailable) {
+                    assertTrue("本机存在 libmpv 时应启用进程内加速引擎", player.isLibMpvActive)
+                }
+            } finally {
+                player.release()
+            }
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

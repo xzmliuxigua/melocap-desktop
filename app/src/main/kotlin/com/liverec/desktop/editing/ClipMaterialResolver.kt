@@ -47,10 +47,7 @@ class ClipMaterialResolver(
     /** 项目自己的目录。导入的素材住在它下面的 `media/` 里。 */
     private val projectDir: File,
     private val ffmpegPathProvider: () -> String = {
-        val configured = runCatching {
-            com.liverec.desktop.monitor.MonitorHost.store.config.value.ffmpegPath
-        }.getOrDefault("")
-        FFmpegEngine.resolveFfmpegPath(configured)
+        EditorHostRegistry.current().resolveFfmpegPath()
     },
 ) {
 

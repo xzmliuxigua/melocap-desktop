@@ -191,6 +191,7 @@ internal fun TextOverlayTrackContent(
     val scrollPx = scrollPxState.value
     val effectiveVp = viewportWidthPx.coerceAtLeast(1280f)
     val latestMove by rememberUpdatedState(onMove)
+    val latestPx by rememberUpdatedState(pxPerSecond)
     val language = LocalAppLanguage.current
     Box(
         modifier = Modifier
@@ -237,12 +238,12 @@ internal fun TextOverlayTrackContent(
                             .alpha(if (item.disabled) 0.55f else 1f)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(item.id) }
-                            .pointerInput(item.id, pxPerSecond) {
+                            .pointerInput(item.id) {
                                 detectHorizontalDragGestures(
                                     onDragStart = { dragDeltaPx = 0f },
                                     onDragCancel = { dragDeltaPx = 0f },
                                     onDragEnd = {
-                                        val deltaMs = (dragDeltaPx / pxPerSecond.coerceAtLeast(1f) * 1000f).roundToLong()
+                                        val deltaMs = (dragDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
                                         dragDeltaPx = 0f
                                         if (deltaMs != 0L) latestMove(item.id, (originStart + deltaMs).coerceAtLeast(0L))
                                     },
@@ -289,6 +290,7 @@ internal fun PipOverlayTrackContent(
     val scrollPx = scrollPxState.value
     val effectiveVp = viewportWidthPx.coerceAtLeast(1280f)
     val latestMove by rememberUpdatedState(onMove)
+    val latestPx by rememberUpdatedState(pxPerSecond)
     val language = LocalAppLanguage.current
     Box(
         modifier = Modifier
@@ -335,12 +337,12 @@ internal fun PipOverlayTrackContent(
                             .alpha(if (item.disabled) 0.55f else 1f)
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable { onSelect(item.id) }
-                            .pointerInput(item.id, pxPerSecond) {
+                            .pointerInput(item.id) {
                                 detectHorizontalDragGestures(
                                     onDragStart = { dragDeltaPx = 0f },
                                     onDragCancel = { dragDeltaPx = 0f },
                                     onDragEnd = {
-                                        val deltaMs = (dragDeltaPx / pxPerSecond.coerceAtLeast(1f) * 1000f).roundToLong()
+                                        val deltaMs = (dragDeltaPx / latestPx.coerceAtLeast(TimelineMetrics.ABSOLUTE_MIN_PX_PER_SECOND) * 1000f).roundToLong()
                                         dragDeltaPx = 0f
                                         if (deltaMs != 0L) latestMove(item.id, (originStart + deltaMs).coerceAtLeast(0L))
                                     },
@@ -383,6 +385,12 @@ internal fun PreviewPipOverlayLayer(
     modifier: Modifier = Modifier,
 ) {
     if (overlays.isEmpty()) return
+    val pipBitmapCache = remember {
+        object : LinkedHashMap<String, ImageBitmap>(24, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>?): Boolean =
+                size > 24
+        }
+    }
     val activePips by remember(overlays, playheadMsProvider) {
         derivedStateOf {
             val ms = playheadMsProvider()
@@ -404,13 +412,21 @@ internal fun PreviewPipOverlayLayer(
                 val isStill = remember(file) {
                     file?.extension?.lowercase() in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
                 }
-                val imgBitmap by produceState<ImageBitmap?>(null, file, isStill) {
+                val cacheKey = file?.absolutePath
+                val initialCached = cacheKey?.let { pipBitmapCache[it] }
+                val imgBitmap by produceState<ImageBitmap?>(initialCached, cacheKey, isStill) {
+                    if (initialCached != null) {
+                        value = initialCached
+                        return@produceState
+                    }
                     value = if (file != null && isStill && file.isFile) {
                         withContext(Dispatchers.IO) {
                             runCatching {
                                 // 使用 Skia 解码以原生支持 WebP / PNG / JPG / GIF / BMP（JDK ImageIO 不支持 WebP）。
                                 SkiaImage.makeFromEncoded(file.readBytes()).use { img -> img.toComposeImageBitmap() }
                             }.getOrNull() ?: runCatching { ImageIO.read(file)?.toComposeImageBitmap() }.getOrNull()
+                        }?.also { bmp ->
+                            if (cacheKey != null) pipBitmapCache[cacheKey] = bmp
                         }
                     } else null
                 }

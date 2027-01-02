@@ -311,6 +311,7 @@ fun MaterialLibraryPanel(
     onOpenFolder: ((MaterialItem) -> Unit)? = null,
     onDeleteExternal: ((MaterialItem) -> Unit)? = null,
     onAddAsPip: ((MaterialItem) -> Unit)? = null,
+    onOpenSourceRange: ((MaterialItem) -> Unit)? = null,
     onTextEditingChange: (Boolean) -> Unit = {},
     selectedTab: MaterialTab? = null,
     onTabChange: ((MaterialTab) -> Unit)? = null,
@@ -590,6 +591,11 @@ fun MaterialLibraryPanel(
                                 } else {
                                     null
                                 },
+                                onOpenSourceRange = if (item.tab != MaterialTab.IMAGE && onOpenSourceRange != null) {
+                                    { if (!isBusy) onOpenSourceRange(item) }
+                                } else {
+                                    null
+                                },
                                 onOpenFolder = onOpenFolder?.let { cb -> { cb(item) } },
                                 onDeleteExternal = if (item.source.kind == ClipSourceKind.FILE && !isAdded && onDeleteExternal != null) {
                                     { onDeleteExternal(item) }
@@ -808,6 +814,7 @@ private fun MaterialCard(
     onAdd: () -> Unit,
     onInsertAtPlayhead: (() -> Unit)?,
     onAddAsPip: (() -> Unit)? = null,
+    onOpenSourceRange: (() -> Unit)? = null,
     onOpenFolder: (() -> Unit)?,
     onDeleteExternal: (() -> Unit)?,
     onDrag: (MaterialItem, Offset) -> Unit,
@@ -854,6 +861,9 @@ private fun MaterialCard(
                 }
                 if (onAddAsPip != null) {
                     add(ContextMenuItem(I18nCatalog.tr(language, "作为画中画 / 贴纸添加")) { onAddAsPip() })
+                }
+                if (onOpenSourceRange != null) {
+                    add(ContextMenuItem(I18nCatalog.tr(language, "打点选段 (I/O)…")) { onOpenSourceRange() })
                 }
                 if (onOpenFolder != null) {
                     add(ContextMenuItem(I18nCatalog.tr(language, "在文件夹中显示")) { onOpenFolder() })
