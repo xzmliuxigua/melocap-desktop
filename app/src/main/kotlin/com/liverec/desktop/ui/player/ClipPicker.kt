@@ -362,7 +362,7 @@ fun TimelineBar(
                     .width(with(density) { w.toDp() })
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(4.dp))
-                    .background(AppleColors.SystemGreen.copy(alpha = 0.85f))
+                    .background(AppleColors.Accent.copy(alpha = 0.85f))
                     .then(
                         if (current) Modifier.border(1.5.dp, Color.White, RoundedCornerShape(4.dp))
                         else Modifier,
@@ -397,8 +397,8 @@ fun TimelineBar(
                         .width(with(density) { w.toDp() })
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(4.dp))
-                        .background(AppleColors.SystemGreen.copy(alpha = 0.35f))
-                        .border(1.dp, AppleColors.SystemGreen, RoundedCornerShape(4.dp)),
+                        .background(AppleColors.Accent.copy(alpha = 0.35f))
+                        .border(1.dp, AppleColors.Accent, RoundedCornerShape(4.dp)),
                 )
             }
         }

@@ -51,6 +51,35 @@ class TimelineJianyingFeaturesTest {
     }
 
     @Test
+    fun `assignAudioLanes 将重叠音频自动错层排布且高度对齐`() {
+        val a1 = com.liverec.desktop.editing.ClipAudioSegment(
+            id = "a1",
+            source = com.liverec.desktop.editing.ClipSource.file("media/bgm.mp3"),
+            range = com.liverec.desktop.editing.ClipRange(0L, 10_000L),
+            startAtMillis = 0L,
+        )
+        val a2 = com.liverec.desktop.editing.ClipAudioSegment(
+            id = "a2",
+            source = com.liverec.desktop.editing.ClipSource.file("media/sfx.wav"),
+            range = com.liverec.desktop.editing.ClipRange(0L, 3_000L),
+            startAtMillis = 4_000L,
+        )
+        val a3 = com.liverec.desktop.editing.ClipAudioSegment(
+            id = "a3",
+            source = com.liverec.desktop.editing.ClipSource.file("media/sfx2.wav"),
+            range = com.liverec.desktop.editing.ClipRange(0L, 2_000L),
+            startAtMillis = 8_000L,
+        )
+        val (assignments, laneCount) = assignAudioLanes(listOf(a1, a2, a3))
+        assertEquals(2, laneCount)
+        assertEquals(0, assignments.first { it.segment.id == "a1" }.lane)
+        assertEquals(1, assignments.first { it.segment.id == "a2" }.lane)
+        assertEquals(1, assignments.first { it.segment.id == "a3" }.lane)
+        assertEquals(32, audioTrackHeightDp(1))
+        assertEquals(62, audioTrackHeightDp(2))
+    }
+
+    @Test
     fun `所有 UI 类字节码可被 JVM 正常加载且无 NON_LOCAL_RETURN 残留`() {
         val classLoader = EditorToolMode::class.java.classLoader
         val codeSourceRoot = File(EditorToolMode::class.java.protectionDomain.codeSource.location.toURI())

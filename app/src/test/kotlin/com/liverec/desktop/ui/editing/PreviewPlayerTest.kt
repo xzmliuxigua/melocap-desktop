@@ -650,4 +650,42 @@ class PreviewPlayerTest {
             player.release()
         }
     }
+
+    @Test
+    fun `淡入淡出增益与画面黑幕透明度以及逐采样斜坡准确`() {
+        assertEquals(0f, computeFadeGain(0L, 10_000L, 1_000L, 2_000L), 0.001f)
+        assertEquals(0.5f, computeFadeGain(500L, 10_000L, 1_000L, 2_000L), 0.001f)
+        assertEquals(1f, computeFadeGain(5_000L, 10_000L, 1_000L, 2_000L), 0.001f)
+        assertEquals(0.5f, computeFadeGain(9_000L, 10_000L, 1_000L, 2_000L), 0.001f)
+        assertEquals(0f, computeFadeGain(10_000L, 10_000L, 1_000L, 2_000L), 0.001f)
+
+        val slice = ExportSlice(File("a.mp4"), 0L, 10_000L, atMillis = 1_000L, fadeInMillis = 1_000L, fadeOutMillis = 2_000L)
+        assertEquals(1f, computeVideoFadeAlpha(slice, 1_000L), 0.001f)
+        assertEquals(0.5f, computeVideoFadeAlpha(slice, 1_500L), 0.001f)
+        assertEquals(0f, computeVideoFadeAlpha(slice, 4_000L), 0.001f)
+        assertEquals(0f, computeVideoFadeAlpha(slice.copy(isStill = true), 1_000L), 0.001f)
+
+        // 构造 48000Hz 单声道等幅 20000 的 4 帧 PCM16LE（跳过双声道 16 字节测试斜坡递增）
+        val buf = ByteArray(16)
+        for (f in 0 until 4) {
+            val s = 20_000
+            val off = f * 4
+            buf[off] = (s and 0xFF).toByte(); buf[off + 1] = ((s shr 8) and 0xFF).toByte()
+            buf[off + 2] = (s and 0xFF).toByte(); buf[off + 3] = ((s shr 8) and 0xFF).toByte()
+        }
+        applyPcm16GainWithFade(
+            buffer = buf,
+            length = buf.size,
+            baseVolume = 1f,
+            frameStartElapsedMs = 500L,
+            sampleRate = 48_000,
+            channels = 2,
+            speed = 1f,
+            totalDurationMs = 10_000L,
+            fadeInMs = 1_000L,
+            fadeOutMs = 0L,
+        )
+        val firstSample = ((buf[1].toInt() shl 8) or (buf[0].toInt() and 0xFF)).toShort()
+        assertTrue("500ms/1000ms 淡入中点增益应接近 0.5（~10000），实际=$firstSample", firstSample in 9_900..10_100)
+    }
 }

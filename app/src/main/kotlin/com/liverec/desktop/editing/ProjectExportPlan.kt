@@ -44,6 +44,8 @@ data class ClipMaterial(
      * 默认 `true`：已知的录制产物都带画面，不让旧调用点都去补参数。
      */
     val hasVideo: Boolean = true,
+    /** 这份素材里有没有音轨。独立音频轨据此拒绝无音轨/损坏文件。 */
+    val hasAudio: Boolean = true,
 )
 
 /**
@@ -79,6 +81,14 @@ data class ExportSlice(
     val speed: Float = ClipProject.DEFAULT_SPEED,
     val reversed: Boolean = false,
     val disabled: Boolean = false,
+    val fadeInMillis: Long = 0L,
+    val fadeOutMillis: Long = 0L,
+    val audioFadeInMillis: Long = 0L,
+    val audioFadeOutMillis: Long = 0L,
+    val transform: ClipTransformSettings = ClipTransformSettings(),
+    val colorAdjust: ClipColorAdjust = ClipColorAdjust(),
+    /** 仅挂在所属片段最后一张切片上的段尾转场（指向下一可用片段）。 */
+    val transitionOut: ClipTransition? = null,
 ) {
     val sourceDurationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
     val durationMillis: Long
@@ -97,6 +107,36 @@ data class ExportSlice(
  *
  * [Ready.slices] 保证非空 —— 一个切片都算不出来时返回的是 [Blocked]。
  */
+/**
+ * 独立音频 / BGM 轨上的一段导出切片：从 [file] 的 [inMillis]..[outMillis]
+ * 混音摆在成片时间轴的 [atMillis] 处（已在规划阶段裁齐至 `filmMillis` 内）。
+ */
+data class ExportAudioSlice(
+    val file: File,
+    val inMillis: Long,
+    val outMillis: Long,
+    val atMillis: Long,
+    val volume: Float = ClipProject.DEFAULT_VOLUME,
+    val muted: Boolean = false,
+    val fadeInMillis: Long = 0L,
+    val fadeOutMillis: Long = 0L,
+    val disabled: Boolean = false,
+) {
+    val durationMillis: Long get() = (outMillis - inMillis).coerceAtLeast(0L)
+}
+
+/** 独立画中画 / 图片 / 贴纸叠加层的导出切片。 */
+data class ExportPipSlice(
+    val file: File,
+    val startAtMillis: Long,
+    val durationMillis: Long,
+    val posX: Float = 0.82f,
+    val posY: Float = 0.2f,
+    val scale: Float = 0.28f,
+    val opacity: Float = 1f,
+    val isStill: Boolean = false,
+)
+
 sealed interface ExportPlan {
     data class Ready(
         /** 画面那条轨，按顺序摆好。成片的长度由它定。 */
@@ -115,6 +155,12 @@ sealed interface ExportPlan {
          * **长度未知的素材整份算进去** —— 宁可高估。
          */
         val estimatedBytes: Long,
+        /** 独立音频 / BGM 轨导出切片（按时间轴混音叠加在主轨声音上）。 */
+        val audioSlices: List<ExportAudioSlice> = emptyList(),
+        /** 独立画中画 / 贴纸 / 水印叠加层切片（位于主轨与弹幕字幕之间）。 */
+        val pipSlices: List<ExportPipSlice> = emptyList(),
+        /** 独立自由文字 / 标题 / 水印叠加层（导出期经 ASS 烧录）。 */
+        val textOverlays: List<ClipTextOverlay> = emptyList(),
     ) : ExportPlan
 
     data class Blocked(val problems: List<String>) : ExportPlan
@@ -151,6 +197,10 @@ fun planExport(
 
     for ((index, segment) in project.segments.withIndex()) {
         if (!includeDisabled && segment.disabled) {
+            // 与 UI/预览一致：跳过隐藏段时清除前段挂起的转场，避免静默把转场接到下下段。
+            if (slices.isNotEmpty() && slices.last().transitionOut != null) {
+                slices[slices.lastIndex] = slices.last().copy(transitionOut = null)
+            }
             skippedDisabled++
             continue
         }
@@ -174,6 +224,9 @@ fun planExport(
                 atMillis = at,
                 isStill = true,
                 disabled = segment.disabled,
+                transform = sanitizeClipTransform(segment.transform),
+                colorAdjust = sanitizeClipColorAdjust(segment.colorAdjust),
+                transitionOut = sanitizeClipTransition(segment.transitionOut),
             )
             at += segment.durationMillis
             continue
@@ -205,6 +258,13 @@ fun planExport(
             speed = sanitizeSpeed(video.speed),
             reversed = video.reversed,
             disabled = video.disabled,
+            fadeInMillis = video.fadeInMillis,
+            fadeOutMillis = video.fadeOutMillis,
+            audioFadeInMillis = video.audioFadeInMillis,
+            audioFadeOutMillis = video.audioFadeOutMillis,
+            transform = sanitizeClipTransform(video.transform),
+            colorAdjust = sanitizeClipColorAdjust(video.colorAdjust),
+            transitionOut = sanitizeClipTransition(video.transitionOut),
         )
         // 一片都没切出来：用户标的那一段整个落在素材外面了。
         // 给它硬凑一片出来就是凭空造画面
@@ -247,7 +307,114 @@ fun planExport(
     if (slow) {
         notes += "有几段素材是还没转过 MP4 的分段，导出会慢很多"
     }
-    return ExportPlan.Ready(slices, notes, at, estimated)
+
+    val audioSlices = ArrayList<ExportAudioSlice>(project.audioSegments.size)
+    var audioTrimmedCount = 0
+    var audioSkippedCount = 0
+    for ((audioIdx, rawAudio) in project.audioSegments.withIndex()) {
+        val audio = sanitizeClipAudioSegment(rawAudio) ?: continue
+        if (!includeDisabled && audio.disabled) continue
+        if (!includeDisabled && (audio.muted || audio.volume <= 0.001f)) continue
+        if (audio.startAtMillis >= at) {
+            audioSkippedCount++
+            continue
+        }
+        val audioMaterial = materialOf(audio.source)
+        val audioParts = audioMaterial.usableParts()
+        if (audioParts.isEmpty() || audioMaterial?.hasAudio == false) {
+            notes += "第 ${audioIdx + 1} 段音频不可用或无音轨，导出时已跳过"
+            continue
+        }
+        // 遍历全部重叠分片，确保从多段 FLV 录播中「分离音频」时不丢后续分片。
+        val maxByFilm = audio.inMillis + (at - audio.startAtMillis)
+        val effectiveEndWanted = minOf(audio.outMillis, maxByFilm)
+        if (effectiveEndWanted <= audio.inMillis) {
+            audioSkippedCount++
+            continue
+        }
+        val partSlices = ArrayList<ExportAudioSlice>(audioParts.size)
+        var cursorAt = audio.startAtMillis
+        var producedDur = 0L
+        for (part in audioParts) {
+            val partEnd = if (part.endMillis == UNKNOWN_MATERIAL_MILLIS) effectiveEndWanted else minOf(effectiveEndWanted, part.endMillis)
+            val start = maxOf(audio.inMillis, part.startMillis)
+            val end = partEnd
+            if (end <= start) continue
+            val segDur = end - start
+            estimated += part.estimatedBytesFor(segDur)
+            partSlices += ExportAudioSlice(
+                file = part.file,
+                inMillis = part.mediaOffsetMillis + (start - part.startMillis).coerceAtLeast(0L),
+                outMillis = part.mediaOffsetMillis + (end - part.startMillis).coerceAtLeast(0L),
+                atMillis = cursorAt,
+                volume = audio.volume,
+                muted = audio.muted,
+                fadeInMillis = 0L,
+                fadeOutMillis = 0L,
+                disabled = audio.disabled,
+            )
+            cursorAt += segDur
+            producedDur += segDur
+        }
+        if (partSlices.isEmpty()) {
+            audioSkippedCount++
+            continue
+        }
+        if (producedDur < audio.outMillis - audio.inMillis) {
+            audioTrimmedCount++
+        }
+        if (partSlices.size == 1) {
+            val only = partSlices[0]
+            val (fadeIn, fadeOut) = sanitizeFadePair(audio.fadeInMillis, audio.fadeOutMillis, only.durationMillis)
+            partSlices[0] = only.copy(fadeInMillis = fadeIn, fadeOutMillis = fadeOut)
+        } else {
+            val first = partSlices[0]
+            val last = partSlices[partSlices.lastIndex]
+            partSlices[0] = first.copy(fadeInMillis = audio.fadeInMillis.coerceIn(0L, first.durationMillis))
+            partSlices[partSlices.lastIndex] = last.copy(fadeOutMillis = audio.fadeOutMillis.coerceIn(0L, last.durationMillis))
+        }
+        audioSlices += partSlices
+    }
+    if (audioTrimmedCount > 0) {
+        notes += "独立音频超出主轨末尾，已自动裁齐至成片时长"
+    }
+    if (audioSkippedCount > 0) {
+        notes += "有 $audioSkippedCount 段音频位于主轨结束之后，已跳过"
+    }
+
+    val pipSlices = ArrayList<ExportPipSlice>(project.pipOverlays.size)
+    for ((pipIdx, rawPip) in project.pipOverlays.withIndex()) {
+        val pip = sanitizeClipPipOverlay(rawPip) ?: continue
+        if (!includeDisabled && pip.disabled) continue
+        if (pip.startAtMillis >= at) continue
+        val mat = materialOf(pip.source)
+        val part = mat.usableParts().firstOrNull()
+        if (part == null || mat?.hasVideo == false) {
+            notes += "第 ${pipIdx + 1} 个画中画/贴纸不可用，导出时已跳过"
+            continue
+        }
+        val effectiveDur = minOf(pip.durationMillis, at - pip.startAtMillis).coerceAtLeast(0L)
+        if (effectiveDur <= 0L) continue
+        val ext = part.file.extension.lowercase()
+        val isStill = ext in setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+        estimated += part.estimatedBytesFor(if (isStill) part.endMillis - part.startMillis else effectiveDur)
+        pipSlices += ExportPipSlice(
+            file = part.file,
+            startAtMillis = pip.startAtMillis,
+            durationMillis = effectiveDur,
+            posX = pip.posX,
+            posY = pip.posY,
+            scale = pip.scale,
+            opacity = pip.opacity,
+            isStill = isStill,
+        )
+    }
+
+    val textOverlays = project.textOverlays
+        .mapNotNull(::sanitizeClipTextOverlay)
+        .filter { (includeDisabled || !it.disabled) && it.startAtMillis < at }
+
+    return ExportPlan.Ready(slices, notes, at, estimated, audioSlices, pipSlices, textOverlays)
 }
 
 /** 素材里**能用的**那几段。时长为零的分段在时间轴上不占位置。 */
@@ -275,6 +442,13 @@ private fun cutMaterial(
     speed: Float,
     reversed: Boolean,
     disabled: Boolean,
+    fadeInMillis: Long = 0L,
+    fadeOutMillis: Long = 0L,
+    audioFadeInMillis: Long = 0L,
+    audioFadeOutMillis: Long = 0L,
+    transform: ClipTransformSettings = ClipTransformSettings(),
+    colorAdjust: ClipColorAdjust = ClipColorAdjust(),
+    transitionOut: ClipTransition? = null,
 ): Cut {
     val slices = ArrayList<ExportSlice>(parts.size)
     var at = atMillis
@@ -300,12 +474,37 @@ private fun cutMaterial(
             speed = speed,
             reversed = reversed,
             disabled = disabled,
+            transform = transform,
+            colorAdjust = colorAdjust,
         )
         slices += slice
         val outDur = slice.durationMillis
         at += outDur
         producedSource += sliceSourceMillis
         producedOutput += outDur
+    }
+    if (slices.isNotEmpty() && (fadeInMillis > 0L || fadeOutMillis > 0L || audioFadeInMillis > 0L || audioFadeOutMillis > 0L)) {
+        if (slices.size == 1) {
+            val only = slices[0]
+            val (vIn, vOut) = sanitizeFadePair(fadeInMillis, fadeOutMillis, only.durationMillis)
+            val (aIn, aOut) = sanitizeFadePair(audioFadeInMillis, audioFadeOutMillis, only.durationMillis)
+            slices[0] = only.copy(fadeInMillis = vIn, fadeOutMillis = vOut, audioFadeInMillis = aIn, audioFadeOutMillis = aOut)
+        } else {
+            val first = slices[0]
+            val last = slices[slices.lastIndex]
+            slices[0] = first.copy(
+                fadeInMillis = fadeInMillis.coerceIn(0L, first.durationMillis),
+                audioFadeInMillis = audioFadeInMillis.coerceIn(0L, first.durationMillis),
+            )
+            slices[slices.lastIndex] = last.copy(
+                fadeOutMillis = fadeOutMillis.coerceIn(0L, last.durationMillis),
+                audioFadeOutMillis = audioFadeOutMillis.coerceIn(0L, last.durationMillis),
+            )
+        }
+    }
+    if (slices.isNotEmpty() && transitionOut != null) {
+        val last = slices[slices.lastIndex]
+        slices[slices.lastIndex] = last.copy(transitionOut = transitionOut)
     }
     return Cut(slices, producedSource, producedOutput, bytes)
 }

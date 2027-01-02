@@ -1,5 +1,7 @@
 package com.liverec.desktop.ui.editing
 
+import com.liverec.desktop.editing.ClipAudioSegment
+import com.liverec.desktop.editing.ClipPipOverlay
 import com.liverec.desktop.editing.ClipSegment
 import com.liverec.desktop.editing.ClipSource
 import com.liverec.desktop.editing.ClipSourceKind
@@ -20,6 +22,7 @@ enum class MaterialTab(val label: String, val shortLabel: String) {
     RECORDING("录制视频", "录制"),
     EXTERNAL("外部视频", "视频"),
     IMAGE("图片", "图片"),
+    AUDIO("音频", "音频"),
 }
 
 /** 素材库里的一张卡片。 */
@@ -45,6 +48,7 @@ data class MaterialImportProgress(
 
 val SUPPORTED_VIDEO_EXTENSIONS = setOf("mp4", "mov", "mkv", "webm", "avi", "flv", "m4v", "ts")
 val SUPPORTED_IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif")
+val SUPPORTED_AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "wav", "flac", "ogg", "opus", "wma")
 
 /** 按扩展名判断一个文件属于哪个标签。认不出返回 null（不猜）。 */
 fun catalogTabOf(fileName: String): MaterialTab? {
@@ -52,6 +56,7 @@ fun catalogTabOf(fileName: String): MaterialTab? {
     return when (ext) {
         in SUPPORTED_VIDEO_EXTENSIONS -> MaterialTab.EXTERNAL
         in SUPPORTED_IMAGE_EXTENSIONS -> MaterialTab.IMAGE
+        in SUPPORTED_AUDIO_EXTENSIONS -> MaterialTab.AUDIO
         else -> null
     }
 }
@@ -59,8 +64,15 @@ fun catalogTabOf(fileName: String): MaterialTab? {
 /** 同一份素材在时间线里出现几次都算一个 —— 判据是来源，不是片段。 */
 fun materialIdOf(source: ClipSource): String = "${source.kind.key}:${source.ref}"
 
-fun addedMaterialIds(segments: List<ClipSegment>): Set<String> =
-    segments.mapTo(mutableSetOf()) { materialIdOf(it.source) }
+fun addedMaterialIds(
+    segments: List<ClipSegment>,
+    audioSegments: List<ClipAudioSegment> = emptyList(),
+    pipOverlays: List<ClipPipOverlay> = emptyList(),
+): Set<String> = buildSet {
+    segments.forEach { add(materialIdOf(it.source)) }
+    audioSegments.forEach { add(materialIdOf(it.source)) }
+    pipOverlays.forEach { add(materialIdOf(it.source)) }
+}
 
 /** 按标签与搜索关键字过滤素材列表。 */
 fun filterMaterials(

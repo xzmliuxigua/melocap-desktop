@@ -877,13 +877,13 @@ data class ClipEditorLayoutPrefs(
         const val DEFAULT_STAGE_FRACTION = 0.60f
         const val MIN_MATERIAL_WEIGHT = 0.14f
         const val MAX_MATERIAL_WEIGHT = 0.58f
-        const val DEFAULT_MATERIAL_WEIGHT = 0.22f
+        const val DEFAULT_MATERIAL_WEIGHT = 0.36f
         const val MIN_PREVIEW_WEIGHT = 0.24f
         const val MAX_PREVIEW_WEIGHT = 0.76f
-        const val DEFAULT_PREVIEW_WEIGHT = 0.54f
+        const val DEFAULT_PREVIEW_WEIGHT = 0.42f
         const val MIN_INSPECTOR_WEIGHT = 0.16f
         const val MAX_INSPECTOR_WEIGHT = 0.52f
-        const val DEFAULT_INSPECTOR_WEIGHT = 0.24f
+        const val DEFAULT_INSPECTOR_WEIGHT = 0.22f
     }
 }
 

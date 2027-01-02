@@ -116,11 +116,11 @@ class ClipMaterialResolver(
             if (timeline != null && timeline.hasGaps) {
                 val parts = timeline.coalescedMaterialParts(video)
                 if (parts.isNotEmpty()) {
-                    return ClipMaterial(parts, hasVideo = hasVideo)
+                    return ClipMaterial(parts, hasVideo = hasVideo, hasAudio = info.hasAudio)
                 }
             }
             val endMillis = info.durationMillis.takeIf { it > 0L } ?: UNKNOWN_MATERIAL_MILLIS
-            return ClipMaterial(listOf(MaterialPart(video, 0L, endMillis)), hasVideo = hasVideo)
+            return ClipMaterial(listOf(MaterialPart(video, 0L, endMillis)), hasVideo = hasVideo, hasAudio = info.hasAudio)
         }
 
         val files = inputs.segments
@@ -130,12 +130,9 @@ class ClipMaterialResolver(
         val spans = meta?.segments.orEmpty().associateBy { it.name }
         if (files.all { (spans[it.name]?.durationMillis ?: 0L) > 0L }) {
             val isAudioOnlyPlatform = meta?.platform == com.liverec.desktop.platform.PlatformId.MISSEVAN
-            val hasVideo = if (isAudioOnlyPlatform) {
-                false
-            } else {
-                val firstInfo = MediaProbe.probeStreamsOnly(files.first(), ffmpegPathProvider())
-                firstInfo.hasVideo || !firstInfo.hasAudio
-            }
+            val firstInfo = MediaProbe.probeStreamsOnly(files.first(), ffmpegPathProvider())
+            val hasVideo = if (isAudioOnlyPlatform) false else (firstInfo.hasVideo || !firstInfo.hasAudio)
+            val hasAudio = if (isAudioOnlyPlatform) true else firstInfo.hasAudio
             return ClipMaterial(
                 parts = files.map { file ->
                     val span = spans.getValue(file.name)
@@ -143,6 +140,7 @@ class ClipMaterialResolver(
                 },
                 seekable = false,
                 hasVideo = hasVideo,
+                hasAudio = hasAudio,
             )
         }
 
@@ -172,7 +170,7 @@ class ClipMaterialResolver(
             anyVideo || !anyAudio
         }
         // 分段 FLV 不带索引，FFmpeg 切它要从头读到入点。它只影响快慢，不影响对错。
-        return ClipMaterial(parts, seekable = false, hasVideo = hasVideo)
+        return ClipMaterial(parts, seekable = false, hasVideo = hasVideo, hasAudio = anyAudio)
     }
 
     /**
@@ -194,6 +192,7 @@ class ClipMaterialResolver(
         return ClipMaterial(
             listOf(MaterialPart(file, 0L, endMillis)),
             hasVideo = hasVideo,
+            hasAudio = info.hasAudio,
         )
     }
 

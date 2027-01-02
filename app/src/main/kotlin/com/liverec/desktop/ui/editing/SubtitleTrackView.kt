@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -198,7 +199,8 @@ internal fun SubtitleTrackContent(
     val minHitPx = with(density) { TimelineMetrics.MIN_HIT_WIDTH_DP.dp.toPx() }
     val trackHeight = subtitleTrackHeightDp(laneCount)
     val laneStridePx = with(density) { (SUBTITLE_LANE_HEIGHT_DP + SUBTITLE_LANE_GAP_DP).toPx() }
-    val trackBg = EditorColors.Track.copy(alpha = if (hidden) 0.35f else 0.72f)
+    val trackBg = EditorColors.Track.copy(alpha = if (hidden) 0.42f else 1f)
+    val dividerColor = EditorColors.Divider
 
     // 双击判定记录
     var lastClickId by remember { mutableStateOf<String?>(null) }
@@ -221,9 +223,15 @@ internal fun SubtitleTrackContent(
             modifier = modifier
                 .fillMaxWidth()
                 .height(trackHeight)
-                .clip(RoundedCornerShape(6.dp))
                 .background(trackBg)
-                .border(0.7.dp, EditorColors.Divider.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                .drawBehind {
+                    val stroke = 1.dp.toPx()
+                    drawRect(
+                        color = dividerColor,
+                        topLeft = Offset(0f, size.height - stroke),
+                        size = Size(size.width, stroke),
+                    )
+                }
                 .clipToBounds()
                 .testTag("timeline_subtitle_track")
                 .onGloballyPositioned { trackCoords = it }
@@ -270,7 +278,7 @@ internal fun SubtitleTrackContent(
                 ) {
                     Text(
                         text = tr("暂无字幕 —— 右键此处或点击左侧「+」新建，也可从「剪口播」自动识别"),
-                        color = EditorColors.TextSecondary.copy(alpha = 0.65f),
+                        color = EditorColors.TextTertiary,
                         fontSize = 10.5.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -306,12 +314,12 @@ internal fun SubtitleTrackContent(
                     val blockCoords = remember(item.id) { arrayOfNulls<LayoutCoordinates>(1) }
 
                     val bgColor = when {
-                        isSelected -> EditorColors.SubtitleClipBase
-                        else -> EditorColors.SubtitleClipBase.copy(alpha = if (hidden) 0.35f else 0.78f)
+                        isSelected -> EditorColors.SubtitleClipBase.copy(alpha = if (hidden) 0.38f else 0.82f)
+                        else -> EditorColors.SubtitleClipBase.copy(alpha = if (hidden) 0.28f else 0.65f)
                     }
                     val borderColor = when {
                         isSelected -> EditorColors.SubtitleClipSelected
-                        else -> EditorColors.SubtitleClipStroke.copy(alpha = if (hidden) 0.45f else 0.85f)
+                        else -> EditorColors.SubtitleClipStroke.copy(alpha = if (hidden) 0.38f else 0.68f)
                     }
 
                     val interactionSource = remember { MutableInteractionSource() }
@@ -371,9 +379,9 @@ internal fun SubtitleTrackContent(
                                 .height(SUBTITLE_LANE_HEIGHT_DP)
                                 .zIndex(if (isInlineEditing) 18f else if (isSelected) 6f else 2f)
                                 .graphicsLayer { alpha = if (hidden) 0.45f else 1f }
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(bgColor, RoundedCornerShape(5.dp))
-                                .border(if (isSelected) 1.6.dp else 1.dp, borderColor, RoundedCornerShape(5.dp))
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(bgColor, RoundedCornerShape(4.dp))
+                                .border(if (isSelected) 1.5.dp else 1.dp, borderColor, RoundedCornerShape(4.dp))
                                 .hoverable(interactionSource)
                                 .onGloballyPositioned { blockCoords[0] = it }
                                 .pointerHoverIcon(
@@ -727,8 +735,8 @@ internal fun AudioWaveformOverlay(
     modifier: Modifier = Modifier,
 ) {
     if (material == null || outMillis <= inMillis || peaksByPath.isEmpty()) return
-    val activeColor = EditorColors.WaveformFill.copy(alpha = 0.72f)
-    val mutedColor = EditorColors.WaveformMuted.copy(alpha = 0.40f)
+    val activeColor = EditorColors.WaveformFill.copy(alpha = 0.78f)
+    val mutedColor = EditorColors.WaveformMuted.copy(alpha = 0.38f)
     val barColor = if (muted) mutedColor else activeColor
     val effectiveVolume = if (muted) 0.35f else volume.coerceIn(0f, 2f)
     val safeStartRatio = visibleLeftRatio.coerceIn(0f, 1f)

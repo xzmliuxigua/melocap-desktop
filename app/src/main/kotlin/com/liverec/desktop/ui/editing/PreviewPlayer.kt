@@ -2,7 +2,9 @@ package com.liverec.desktop.ui.editing
 
 import com.liverec.desktop.core.AppLog
 import com.liverec.desktop.core.WindowsTimerPrecision
+import com.liverec.desktop.editing.ExportAudioSlice
 import com.liverec.desktop.editing.ExportSlice
+import com.liverec.desktop.editing.sanitizeFadePair
 import com.liverec.desktop.player.AudioOutput
 import com.liverec.desktop.player.FfmpegVideoSource
 import com.liverec.desktop.player.FlvFastSeeker
@@ -24,6 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.locks.LockSupport
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import javax.sound.sampled.AudioFormat
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.DataLine
@@ -135,6 +139,142 @@ internal fun applyPcm16Gain(buffer: ByteArray, length: Int, volume: Float) {
 }
 
 /**
+ * 计算切片在输出时间偏移 [elapsedMs] 处的线性淡入/淡出增益（`0f..1f`）。
+ * 淡入 + 淡出超过 [totalDurationMs] 时通过 [sanitizeFadePair] 按比例缩放，与导出滤镜保持一致。
+ */
+internal fun computeFadeGain(
+    elapsedMs: Long,
+    totalDurationMs: Long,
+    fadeInMs: Long,
+    fadeOutMs: Long,
+): Float {
+    if (totalDurationMs <= 0L) return 1f
+    val (safeIn, safeOut) = sanitizeFadePair(fadeInMs, fadeOutMs, totalDurationMs)
+    if (safeIn <= 0L && safeOut <= 0L) return 1f
+    val t = elapsedMs.coerceIn(0L, totalDurationMs)
+    val inGain = if (safeIn > 0L && t < safeIn) {
+        (t.toDouble() / safeIn.toDouble()).toFloat()
+    } else {
+        1f
+    }
+    val outStart = totalDurationMs - safeOut
+    val outGain = if (safeOut > 0L && t > outStart) {
+        ((totalDurationMs - t).toDouble() / safeOut.toDouble()).toFloat()
+    } else {
+        1f
+    }
+    return minOf(inGain, outGain).coerceIn(0f, 1f)
+}
+
+/**
+ * 16bit 小端 PCM 增益与逐采样线性淡入/淡出缩放，消除块级音量跳变导致的爆音与拉链噪声。
+ * 当 [fadeInMs] 与 [fadeOutMs] 均为 0 时直接复用 [applyPcm16Gain] 快速路径。
+ */
+internal fun applyPcm16GainWithFade(
+    buffer: ByteArray,
+    length: Int,
+    baseVolume: Float,
+    frameStartElapsedMs: Long,
+    sampleRate: Int,
+    channels: Int,
+    speed: Float,
+    totalDurationMs: Long,
+    fadeInMs: Long,
+    fadeOutMs: Long,
+) {
+    applyPcm16GainWithFadeDouble(
+        buffer = buffer,
+        length = length,
+        baseVolume = baseVolume,
+        frameStartElapsedMs = frameStartElapsedMs.toDouble(),
+        sampleRate = sampleRate,
+        channels = channels,
+        speed = speed,
+        totalDurationMs = totalDurationMs,
+        fadeInMs = fadeInMs,
+        fadeOutMs = fadeOutMs,
+    )
+}
+
+private fun applyPcm16GainWithFadeDouble(
+    buffer: ByteArray,
+    length: Int,
+    baseVolume: Float,
+    frameStartElapsedMs: Double,
+    sampleRate: Int,
+    channels: Int,
+    speed: Float,
+    totalDurationMs: Long,
+    fadeInMs: Long,
+    fadeOutMs: Long,
+) {
+    if (fadeInMs <= 0L && fadeOutMs <= 0L) {
+        applyPcm16Gain(buffer, length, baseVolume)
+        return
+    }
+    val usable = length.coerceAtMost(buffer.size)
+    if (usable <= 0) return
+    if (totalDurationMs <= 0L || sampleRate <= 0 || channels <= 0) {
+        applyPcm16Gain(buffer, usable, baseVolume)
+        return
+    }
+    val (safeIn, safeOut) = sanitizeFadePair(fadeInMs, fadeOutMs, totalDurationMs)
+    if (safeIn <= 0L && safeOut <= 0L) {
+        applyPcm16Gain(buffer, usable, baseVolume)
+        return
+    }
+    val safeBase = baseVolume.coerceIn(0f, MAX_PREVIEW_VOLUME)
+    if (safeBase <= SILENT_VOLUME_THRESHOLD) {
+        buffer.fill(0, 0, usable)
+        return
+    }
+    val frameSize = channels * 2
+    val frameCount = usable / frameSize
+    if (frameCount <= 0) return
+    val safeSpeed = if (speed.isFinite() && speed > 0f) {
+        speed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+    } else {
+        1f
+    }
+    val msPerFrame = (1000.0 * safeSpeed) / sampleRate.toDouble()
+    val durD = totalDurationMs.toDouble()
+    val inD = safeIn.toDouble()
+    val outD = safeOut.toDouble()
+    val outStart = durD - outD
+    for (f in 0 until frameCount) {
+        val elapsed = (frameStartElapsedMs + f * msPerFrame).coerceIn(0.0, durD)
+        val inGain = if (safeIn > 0L && elapsed < inD) (elapsed / inD).toFloat() else 1f
+        val outGain = if (safeOut > 0L && elapsed > outStart) ((durD - elapsed) / outD).toFloat() else 1f
+        val gain = (safeBase * minOf(inGain, outGain).coerceIn(0f, 1f)).coerceIn(0f, MAX_PREVIEW_VOLUME)
+        val frameByteOffset = f * frameSize
+        if (gain <= SILENT_VOLUME_THRESHOLD) {
+            buffer.fill(0, frameByteOffset, frameByteOffset + frameSize)
+        } else if (gain !in 0.999f..1.001f) {
+            var ch = 0
+            while (ch < channels) {
+                val i = frameByteOffset + ch * 2
+                val sample = ((buffer[i + 1].toInt() shl 8) or (buffer[i].toInt() and 0xFF)).toShort()
+                val scaled = (sample * gain).toInt().coerceIn(-32768, 32767)
+                buffer[i] = (scaled and 0xFF).toByte()
+                buffer[i + 1] = ((scaled shr 8) and 0xFF).toByte()
+                ch++
+            }
+        }
+    }
+}
+
+/** 计算当前播放时刻画面淡入/淡出应叠加的纯黑遮罩透明度（`0f` 无遮罩，`1f` 全黑）。 */
+fun computeVideoFadeAlpha(slice: ExportSlice?, positionMillis: Long): Float {
+    if (slice == null || slice.isStill || slice.disabled) return 0f
+    return (1f - computeFadeGain(
+        elapsedMs = positionMillis - slice.atMillis,
+        totalDurationMs = slice.durationMillis,
+        fadeInMs = slice.fadeInMillis,
+        fadeOutMs = slice.fadeOutMillis,
+    )).coerceIn(0f, 1f)
+}
+
+/**
  * 把管道读入的 [totalBytes] 按 [frameSize] 字节帧边界对齐消费，并将未满一帧的尾字节搬回缓冲区开头，
  * 避免 16bit 立体声 PCM 因丢弃 1~3 字节产生高低字节错位爆音或左右声道互换。
  *
@@ -171,6 +311,11 @@ internal fun canContinueSeamlessSlice(prev: ExportSlice, next: ExportSlice): Boo
     val prevSilent = prev.muted || prev.volume <= SILENT_VOLUME_THRESHOLD
     val nextSilent = next.muted || next.volume <= SILENT_VOLUME_THRESHOLD
     if (prevSilent != nextSilent) return false
+    if (prev.audioFadeInMillis > 0L || prev.audioFadeOutMillis > 0L ||
+        next.audioFadeInMillis > 0L || next.audioFadeOutMillis > 0L
+    ) {
+        return false
+    }
     return abs(next.inMillis - prev.outMillis) <= SEAMLESS_GAP_TOLERANCE_MS
 }
 
@@ -305,6 +450,12 @@ class PreviewPlayer(private val ffmpegPath: String) {
     @Volatile
     private var timeline = TimelineSnapshot()
 
+    /** 独立音频 / BGM 轨切片快照；不参与视频主时钟，支持播放期间零黑闪热更新。 */
+    @Volatile
+    private var audioSlices: List<ExportAudioSlice> = emptyList()
+
+    private val bgmEngine = BgmPreviewEngine(ffmpegPath)
+
     private var job: Job? = null
 
     /** 拖动播放头时的追帧协程，与 [job] 分开，避免互相 cancel 导致画面停在半路。 */
@@ -414,6 +565,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 AUDIO_STATE_RUNNING -> {
                     val gain = if (wantsAudio) curSlice.volume else 0f
                     engine?.setVolume(gain)
+                    engine?.setFades(curSlice.audioFadeInMillis, curSlice.audioFadeOutMillis)
                 }
                 // AUDIO_STATE_IDLE：处于起播或切段窗口，runFrom 启动音频前会在 frameLock 下重读最新 timeline
             }
@@ -445,6 +597,25 @@ class PreviewPlayer(private val ffmpegPath: String) {
             restart(pos)
         } else {
             scrubTo(pos, immediate = true)
+        }
+    }
+
+    /** 更新独立音频 / BGM 轨切片；正常倍速播放时热同步至 [bgmEngine]，不重启视频解码器。 */
+    fun setAudioSlices(slices: List<ExportAudioSlice>) {
+        if (released) return
+        val copy = slices.toList()
+        val syncPos: Long?
+        synchronized(frameLock) {
+            if (released) return
+            audioSlices = copy
+            syncPos = if (_playing.value && abs(_shuttleSpeed.value) < 0.05f) {
+                _positionMillis.value
+            } else {
+                null
+            }
+        }
+        if (syncPos != null) {
+            bgmEngine.updateSlices(copy, syncPos)
         }
     }
 
@@ -782,6 +953,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             collectMediaToStopLocked()
         }
         leaseToClose?.close()
+        bgmEngine.close()
         lastDecodedKey = null
         stillCache.clear()
         scrubFrameCache.clear()
@@ -843,6 +1015,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             collectMediaToStopLocked()
         }
         leaseToClose?.close()
+        bgmEngine.pause()
         submitCleanup(sourcesToStop, audiosToRelease, shutdownExecutor = false)
     }
 
@@ -935,6 +1108,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
             trimPreviewJob?.cancel()
             trimPreviewJob = null
             _positionMillis.value = fromMillis
+            bgmEngine.pause()
             job = scope.launch { runFrom(fromMillis, gen) }
             media
         }
@@ -1078,11 +1252,16 @@ class PreviewPlayer(private val ffmpegPath: String) {
             }
             timerLease = acquireTimerLeaseForGeneration(gen)
             val shuttleMul = if (activeShuttle > 0f) activeShuttle else 1f
+            var bgmSynced = false
             while (index < currentSlices.size && scope.isActive && !released && gen == generation) {
                 var slice = timeline.slices.getOrNull(index) ?: break
                 var sliceEnd = slice.atMillis + slice.durationMillis
 
                 if (slice.disabled) {
+                    if (!bgmSynced && activeShuttle == 0f) {
+                        bgmEngine.sync(audioSlices, cursorMillis)
+                        bgmSynced = true
+                    }
                     synchronized(frameLock) { activeSliceAudioState = AUDIO_STATE_IDLE }
                     sessionAudio.silenceSlice()
                     cursorMillis = sliceEnd
@@ -1096,6 +1275,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 }
 
                 if (slice.isStill) {
+                    if (!bgmSynced && activeShuttle == 0f) {
+                        bgmEngine.sync(audioSlices, maxOf(cursorMillis, slice.atMillis).coerceAtMost(sliceEnd))
+                        bgmSynced = true
+                    }
                     synchronized(frameLock) { activeSliceAudioState = AUDIO_STATE_IDLE }
                     sessionAudio.silenceSlice()
                     val sliceStartAt = maxOf(cursorMillis, slice.atMillis).coerceAtMost(sliceEnd)
@@ -1124,6 +1307,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 }
 
                 if (slice.reversed || slice.speed * shuttleMul > MAX_PREVIEW_SPEED) {
+                    if (!bgmSynced && activeShuttle == 0f) {
+                        bgmEngine.sync(audioSlices, maxOf(cursorMillis, slice.atMillis))
+                        bgmSynced = true
+                    }
                     synchronized(frameLock) { activeSliceAudioState = AUDIO_STATE_IDLE }
                     sessionAudio.silenceSlice()
                     val finished = runForwardSteppingSlice(
@@ -1236,6 +1423,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
                             sliceVolume = slice.volume,
                             flvSeekPlan = sharedFlvPlan,
                             awaitGate = true,
+                            sliceOutOffsetMs = (streamStartGlobal - slice.atMillis).coerceAtLeast(0L),
+                            sliceOutDurationMs = slice.durationMillis,
+                            sliceFadeInMs = slice.audioFadeInMillis,
+                            sliceFadeOutMs = slice.audioFadeOutMillis,
+                            timelineScale = if (clipSpeed > 0f) effectivePlaySpeed / clipSpeed else 1f,
                         )
                     } else {
                         sessionAudio.silenceSlice()
@@ -1252,12 +1444,18 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         }
                         _positionMillis.value = streamStartGlobal.coerceIn(0L, currentTotal)
 
-                        val liveGain = synchronized(frameLock) {
+                        val (liveGain, liveFadeIn, liveFadeOut) = synchronized(frameLock) {
                             val cur = timeline.slices.getOrNull(index) ?: slice
-                            if (cur.muted || cur.volume <= SILENT_VOLUME_THRESHOLD) 0f else cur.volume
+                            val g = if (cur.muted || cur.volume <= SILENT_VOLUME_THRESHOLD) 0f else cur.volume
+                            Triple(g, cur.audioFadeInMillis, cur.audioFadeOutMillis)
                         }
-                        if (sliceWantsAudio && liveGain != slice.volume) {
-                            sessionAudio.setVolume(liveGain)
+                        if (sliceWantsAudio) {
+                            if (liveGain != slice.volume) {
+                                sessionAudio.setVolume(liveGain)
+                            }
+                            if (liveFadeIn != slice.audioFadeInMillis || liveFadeOut != slice.audioFadeOutMillis) {
+                                sessionAudio.setFades(liveFadeIn, liveFadeOut)
+                            }
                         }
 
                         var audioClockUsable = false
@@ -1293,6 +1491,10 @@ class PreviewPlayer(private val ffmpegPath: String) {
                         var wallBaseNanos = System.nanoTime()
                         var wallBaseGlobal = streamStartGlobal
                         var lastClockGlobal = streamStartGlobal
+                        if (!bgmSynced && activeShuttle == 0f) {
+                            bgmEngine.sync(audioSlices, streamStartGlobal)
+                            bgmSynced = true
+                        }
 
                         fun currentClockGlobalMillis(): Long {
                             val wallGlobal = positionAt(wallBaseNanos, wallBaseGlobal, shuttleMul)
@@ -1471,6 +1673,9 @@ class PreviewPlayer(private val ffmpegPath: String) {
         } finally {
             // 优先立即归还 1ms 定时器精度，不被后续声卡 join 拖延
             releaseTimerLease(timerLease)
+            if (gen == generation) {
+                bgmEngine.pause()
+            }
             synchronized(frameLock) {
                 activeSliceAudioState = AUDIO_STATE_IDLE
             }
@@ -1827,6 +2032,24 @@ class PreviewPlayer(private val ffmpegPath: String) {
         private var volume: Float = 1f
 
         @Volatile
+        private var outOffsetMs: Long = 0L
+
+        @Volatile
+        private var outDurationMs: Long = 0L
+
+        @Volatile
+        private var fadeInMs: Long = 0L
+
+        @Volatile
+        private var fadeOutMs: Long = 0L
+
+        @Volatile
+        private var outTimelineScale: Float = 1f
+
+        @Volatile
+        private var writtenFrames: Long = 0L
+
+        @Volatile
         private var deliveredBytes: Long = 0L
 
         val hasDeliveredAudio: Boolean get() = deliveredBytes > 0L
@@ -1844,6 +2067,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
             volume = v.coerceIn(0f, MAX_PREVIEW_VOLUME)
         }
 
+        fun setFades(fadeIn: Long, fadeOut: Long) {
+            fadeInMs = fadeIn.coerceAtLeast(0L)
+            fadeOutMs = fadeOut.coerceAtLeast(0L)
+        }
+
         fun prepareSlice(
             file: File,
             startMillis: Long,
@@ -1851,6 +2079,11 @@ class PreviewPlayer(private val ffmpegPath: String) {
             sliceVolume: Float,
             flvSeekPlan: FlvSeekPlan? = null,
             awaitGate: Boolean = true,
+            sliceOutOffsetMs: Long = 0L,
+            sliceOutDurationMs: Long = 0L,
+            sliceFadeInMs: Long = 0L,
+            sliceFadeOutMs: Long = 0L,
+            timelineScale: Float = 1f,
         ) {
             synchronized(stateLock) {
                 if (closed) return
@@ -1864,6 +2097,16 @@ class PreviewPlayer(private val ffmpegPath: String) {
                 baseMillis = startMillis.coerceAtLeast(0L)
                 speed = playbackSpeed.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
                 volume = sliceVolume.coerceIn(0f, MAX_PREVIEW_VOLUME)
+                outOffsetMs = sliceOutOffsetMs.coerceAtLeast(0L)
+                outDurationMs = sliceOutDurationMs.coerceAtLeast(0L)
+                fadeInMs = sliceFadeInMs.coerceAtLeast(0L)
+                fadeOutMs = sliceFadeOutMs.coerceAtLeast(0L)
+                outTimelineScale = if (timelineScale.isFinite() && timelineScale > 0f) {
+                    timelineScale.coerceIn(MIN_PREVIEW_SPEED, MAX_PREVIEW_SPEED)
+                } else {
+                    1f
+                }
+                writtenFrames = 0L
                 deliveredBytes = 0L
 
                 val l = ensureLine() ?: run {
@@ -1972,6 +2215,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     line?.flush()
                 }
                 stopProcessLocked()
+                writtenFrames = 0L
                 deliveredBytes = 0L
             }
         }
@@ -1985,6 +2229,7 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     line?.flush()
                 }
                 stopProcessLocked()
+                writtenFrames = 0L
                 runCatching { line?.close() }
                 line = null
                 available = false
@@ -2110,12 +2355,26 @@ class PreviewPlayer(private val ffmpegPath: String) {
 
                 // 写出预缓冲的首块对齐 PCM 并保留未满一帧的尾字节
                 var aborted = false
-                applyPcm16Gain(chunk, firstUsable, volume)
+                val firstElapsedMs = outOffsetMs.toDouble() +
+                    (writtenFrames.toDouble() * 1000.0 * outTimelineScale) / sampleRate.toDouble()
+                applyPcm16GainWithFadeDouble(
+                    buffer = chunk,
+                    length = firstUsable,
+                    baseVolume = volume,
+                    frameStartElapsedMs = firstElapsedMs,
+                    sampleRate = sampleRate,
+                    channels = channels,
+                    speed = outTimelineScale,
+                    totalDurationMs = outDurationMs,
+                    fadeInMs = fadeInMs,
+                    fadeOutMs = fadeOutMs,
+                )
                 if (!running || closed || activeRun !== run) {
                     aborted = true
                 } else {
                     l.write(chunk, 0, firstUsable)
                     deliveredBytes += firstUsable
+                    writtenFrames += firstUsable / frameSize
                 }
                 remainder = firstTotal - firstUsable
                 if (remainder > 0) {
@@ -2127,12 +2386,26 @@ class PreviewPlayer(private val ffmpegPath: String) {
                     if (read <= 0) break
                     val total = remainder + read
                     remainder = drainAlignedPcmFrames(chunk, total, frameSize) { usable ->
-                        applyPcm16Gain(chunk, usable, volume)
+                        val chunkElapsedMs = outOffsetMs.toDouble() +
+                            (writtenFrames.toDouble() * 1000.0 * outTimelineScale) / sampleRate.toDouble()
+                        applyPcm16GainWithFadeDouble(
+                            buffer = chunk,
+                            length = usable,
+                            baseVolume = volume,
+                            frameStartElapsedMs = chunkElapsedMs,
+                            sampleRate = sampleRate,
+                            channels = channels,
+                            speed = outTimelineScale,
+                            totalDurationMs = outDurationMs,
+                            fadeInMs = fadeInMs,
+                            fadeOutMs = fadeOutMs,
+                        )
                         if (!running || closed || activeRun !== run) {
                             aborted = true
                         } else {
                             l.write(chunk, 0, usable)
                             deliveredBytes += usable
+                            writtenFrames += usable / frameSize
                         }
                     }
                 }
@@ -2192,6 +2465,473 @@ class PreviewPlayer(private val ffmpegPath: String) {
         }
     }
 
+    /**
+     * 独立音频 / BGM 轨预览引擎：使用独立 [SourceDataLine]（48kHz/2ch/16bit LE），
+     * 仅跟随主播放器时间轴位置进行混音输出，不参与视频主时钟；无声卡或出错时静默降级。
+     */
+    private class BgmSyncState(
+        val gen: Long,
+        val slices: List<ExportAudioSlice>,
+    )
+
+    private inner class BgmPreviewEngine(
+        private val ffmpegPath: String,
+        private val sampleRate: Int = 48_000,
+        private val channels: Int = 2,
+    ) {
+        private val frameSize = channels * 2
+        private val lock = ReentrantLock()
+        private val signal = lock.newCondition()
+
+        @Volatile
+        private var closed = false
+
+        @Volatile
+        private var active = false
+
+        @Volatile
+        private var sessionGen = 0L
+
+        @Volatile
+        private var sliceSwitchGen = 0L
+
+        @Volatile
+        private var slices: List<ExportAudioSlice> = emptyList()
+
+        @Volatile
+        private var worker: Thread? = null
+
+        @Volatile
+        private var line: SourceDataLine? = null
+
+        @Volatile
+        private var lineUnavailable = false
+
+        @Volatile
+        private var activeProcess: Process? = null
+
+        @Volatile
+        private var playingSlice: ExportAudioSlice? = null
+
+        @Volatile
+        private var liveVolume: Float = 1f
+
+        @Volatile
+        private var liveFadeInMs: Long = 0L
+
+        @Volatile
+        private var liveFadeOutMs: Long = 0L
+
+        @Volatile
+        private var failedSliceKey: String? = null
+
+        @Volatile
+        private var completedSliceKey: String? = null
+
+        @Volatile
+        private var completedSliceGen: Long = -1L
+
+        private var workerRunning: Boolean = false
+
+        fun sync(newSlices: List<ExportAudioSlice>, posMs: Long) {
+            val procToKill: Process?
+            val lineToStop: SourceDataLine?
+            lock.withLock {
+                if (closed) return
+                slices = newSlices
+                failedSliceKey = null
+                completedSliceKey = null
+                completedSliceGen = -1L
+                active = true
+                sessionGen++
+                sliceSwitchGen++
+                procToKill = activeProcess
+                lineToStop = line
+                val hasPlayable = newSlices.any(::isPlayableBgmSlice)
+                if (hasPlayable && !workerRunning && !lineUnavailable) {
+                    workerRunning = true
+                    val t = Thread(::workerLoop, "liverec-preview-bgm").apply { isDaemon = true }
+                    worker = t
+                    runCatching { t.start() }.onFailure { e ->
+                        workerRunning = false
+                        worker = null
+                        AppLog.w(TAG, "BGM 预览线程启动失败：${e.message}")
+                    }
+                }
+                signal.signalAll()
+            }
+            runCatching {
+                lineToStop?.stop()
+                lineToStop?.flush()
+            }
+            runCatching { procToKill?.destroyForcibly() }
+        }
+
+        fun updateSlices(newSlices: List<ExportAudioSlice>, posMs: Long) {
+            var procToKill: Process? = null
+            var lineToStop: SourceDataLine? = null
+            lock.withLock {
+                if (closed) return
+                slices = newSlices
+                failedSliceKey = null
+                completedSliceKey = null
+                completedSliceGen = -1L
+                if (!active) return
+
+                val current = playingSlice
+                val replacement = findActiveBgmSlice(newSlices, posMs.coerceAtLeast(0L))
+                if (current != null && replacement != null && isSameBgmSource(current, replacement)) {
+                    // 同段仅音量或淡入淡出变更时直接热更新，免重启 FFmpeg 进程
+                    playingSlice = replacement
+                    liveVolume = replacement.volume
+                    liveFadeInMs = replacement.fadeInMillis
+                    liveFadeOutMs = replacement.fadeOutMillis
+                    return
+                }
+                sliceSwitchGen++
+                procToKill = activeProcess
+                lineToStop = line
+                val hasPlayable = newSlices.any(::isPlayableBgmSlice)
+                if (hasPlayable && !workerRunning && !lineUnavailable) {
+                    workerRunning = true
+                    val t = Thread(::workerLoop, "liverec-preview-bgm").apply { isDaemon = true }
+                    worker = t
+                    runCatching { t.start() }.onFailure { e ->
+                        workerRunning = false
+                        worker = null
+                        AppLog.w(TAG, "BGM 预览线程启动失败：${e.message}")
+                    }
+                }
+                signal.signalAll()
+            }
+            runCatching {
+                lineToStop?.stop()
+                lineToStop?.flush()
+            }
+            runCatching { procToKill?.destroyForcibly() }
+        }
+
+        fun pause() {
+            val procToKill: Process?
+            val lineToStop: SourceDataLine?
+            lock.withLock {
+                active = false
+                sessionGen++
+                sliceSwitchGen++
+                playingSlice = null
+                completedSliceKey = null
+                completedSliceGen = -1L
+                procToKill = activeProcess
+                lineToStop = line
+                signal.signalAll()
+            }
+            runCatching {
+                lineToStop?.stop()
+                lineToStop?.flush()
+            }
+            runCatching { procToKill?.destroyForcibly() }
+        }
+
+        fun close() {
+            val procToKill: Process?
+            val lineToClose: SourceDataLine?
+            val closeLineHere: Boolean
+            lock.withLock {
+                if (closed) return
+                closed = true
+                active = false
+                sessionGen++
+                sliceSwitchGen++
+                playingSlice = null
+                procToKill = activeProcess
+                closeLineHere = !workerRunning
+                lineToClose = if (closeLineHere) line.also { line = null } else line
+                signal.signalAll()
+            }
+            runCatching {
+                lineToClose?.stop()
+                lineToClose?.flush()
+            }
+            runCatching { procToKill?.destroyForcibly() }
+            if (closeLineHere) {
+                runCatching { lineToClose?.close() }
+            }
+        }
+
+        private fun workerLoop() {
+            try {
+                while (true) {
+                    val state = lock.withLock {
+                        if (closed || !active || lineUnavailable) {
+                            workerRunning = false
+                            worker = null
+                            return
+                        }
+                        BgmSyncState(gen = sessionGen, slices = slices)
+                    }
+                    val targetPosMs = _positionMillis.value.coerceAtLeast(0L)
+                    val match = findActiveBgmSlice(state.slices, targetPosMs)
+                    if (match == null) {
+                        waitBriefly(state.gen, findNextBgmStart(state.slices, targetPosMs), targetPosMs)
+                        continue
+                    }
+                    val key = bgmSliceKey(match)
+                    if (key == failedSliceKey || (key == completedSliceKey && completedSliceGen == state.gen)) {
+                        waitBriefly(state.gen, null, targetPosMs)
+                        continue
+                    }
+                    playBgmSlice(match, key, targetPosMs, state.gen)
+                }
+            } finally {
+                val lineToClose = lock.withLock {
+                    workerRunning = false
+                    worker = null
+                    playingSlice = null
+                    if (closed) line.also { line = null } else null
+                }
+                if (lineToClose != null) {
+                    runCatching {
+                        lineToClose.stop()
+                        lineToClose.flush()
+                        lineToClose.close()
+                    }
+                }
+            }
+        }
+
+        private fun waitBriefly(expectedGen: Long, nextStartMs: Long?, nowPosMs: Long) {
+            lock.withLock {
+                if (closed || !active || sessionGen != expectedGen) return
+                val waitMs = if (nextStartMs != null) {
+                    (nextStartMs - nowPosMs).coerceIn(10L, BGM_IDLE_POLL_MS)
+                } else {
+                    BGM_IDLE_POLL_MS
+                }
+                runCatching { signal.await(waitMs, TimeUnit.MILLISECONDS) }
+            }
+        }
+
+        private fun playBgmSlice(
+            slice: ExportAudioSlice,
+            sliceKey: String,
+            startPosMs: Long,
+            runGen: Long,
+        ) {
+            val offsetInSliceMs = (startPosMs - slice.atMillis).coerceAtLeast(0L)
+            val remainSliceMs = (slice.durationMillis - offsetInSliceMs).coerceAtLeast(0L)
+            if (remainSliceMs <= 0L) return
+
+            val l = ensureLine() ?: return
+            val mySwitchGen = lock.withLock {
+                if (closed || !active || sessionGen != runGen) return
+                playingSlice = slice
+                liveVolume = slice.volume
+                liveFadeInMs = slice.fadeInMillis
+                liveFadeOutMs = slice.fadeOutMillis
+                sliceSwitchGen
+            }
+
+            val sourceStartMs = slice.inMillis + offsetInSliceMs
+            val args = AudioOutput.buildFfmpegArgs(
+                ffmpegPath = ffmpegPath,
+                file = slice.file,
+                startMillis = sourceStartMs,
+                speed = 1f,
+                sampleRate = sampleRate,
+                channels = channels,
+            )
+            val proc = runCatching {
+                ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+            }.getOrElse { e ->
+                AppLog.w(TAG, "BGM 预览进程启动失败：${e.message}")
+                failedSliceKey = sliceKey
+                clearPlayingSliceIfCurrent()
+                return
+            }
+
+            val registered = lock.withLock {
+                if (closed || !active || sessionGen != runGen || sliceSwitchGen != mySwitchGen) {
+                    false
+                } else {
+                    activeProcess = proc
+                    true
+                }
+            }
+            if (!registered) {
+                runCatching { proc.terminatePlayerProcess() }
+                clearPlayingSliceIfCurrent()
+                return
+            }
+
+            val chunk = ByteArray(frameSize * 1024)
+            var stream: BufferedInputStream? = null
+            var writtenFrames = 0L
+            var aborted = false
+            var lineStarted = false
+            var baselineFrames = 0L
+            val totalTargetFrames = (remainSliceMs * sampleRate.toLong()) / 1000L
+            try {
+                stream = BufferedInputStream(proc.inputStream, 32 * 1024)
+                var remainder = 0
+                while (!aborted && writtenFrames < totalTargetFrames) {
+                    if (isBgmAborted(runGen, mySwitchGen)) {
+                        aborted = true
+                        break
+                    }
+                    val read = stream.read(chunk, remainder, chunk.size - remainder)
+                    if (read <= 0) break
+                    val total = remainder + read
+                    remainder = drainAlignedPcmFrames(chunk, total, frameSize) { usable ->
+                        if (isBgmAborted(runGen, mySwitchGen)) {
+                            aborted = true
+                            return@drainAlignedPcmFrames
+                        }
+                        if (!lineStarted) {
+                            // 冷启动（Windows 杀软/M4A/FLAC 解析）允许更大容差，避免 250ms 误打断无限重启
+                            if (abs(_positionMillis.value - startPosMs) > 2_500L) {
+                                aborted = true
+                                return@drainAlignedPcmFrames
+                            }
+                            runCatching {
+                                l.stop()
+                                l.flush()
+                                baselineFrames = l.longFramePosition
+                                l.start()
+                                lineStarted = true
+                            }.onFailure { e ->
+                                AppLog.w(TAG, "BGM 预览声卡启动失败，静默降级：${e.message}")
+                                lineUnavailable = true
+                                aborted = true
+                            }
+                            if (aborted) return@drainAlignedPcmFrames
+                        } else {
+                            val playedMs = startPosMs +
+                                ((l.longFramePosition - baselineFrames).coerceAtLeast(0L) * 1000L) / sampleRate.toLong()
+                            if (abs(_positionMillis.value - playedMs) > BGM_DRIFT_RESYNC_MS) {
+                                aborted = true
+                                return@drainAlignedPcmFrames
+                            }
+                        }
+                        val remainingBytes = ((totalTargetFrames - writtenFrames) * frameSize.toLong())
+                            .coerceAtLeast(0L)
+                        val bytesToWrite = minOf(usable.toLong(), remainingBytes).toInt()
+                        if (bytesToWrite <= 0) return@drainAlignedPcmFrames
+                        val chunkElapsedMs = offsetInSliceMs.toDouble() +
+                            (writtenFrames.toDouble() * 1000.0) / sampleRate.toDouble()
+                        applyPcm16GainWithFadeDouble(
+                            buffer = chunk,
+                            length = bytesToWrite,
+                            baseVolume = liveVolume,
+                            frameStartElapsedMs = chunkElapsedMs,
+                            sampleRate = sampleRate,
+                            channels = channels,
+                            speed = 1f,
+                            totalDurationMs = slice.durationMillis,
+                            fadeInMs = liveFadeInMs,
+                            fadeOutMs = liveFadeOutMs,
+                        )
+                        if (isBgmAborted(runGen, mySwitchGen)) {
+                            aborted = true
+                            return@drainAlignedPcmFrames
+                        }
+                        l.write(chunk, 0, bytesToWrite)
+                        writtenFrames += bytesToWrite / frameSize
+                    }
+                }
+                if (!aborted && writtenFrames > 0L && lineStarted) {
+                    // 等缓冲区尾音播完，避免截断 BGM 淡出尾部
+                    val drainDeadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(450L)
+                    while (!isBgmAborted(runGen, mySwitchGen) && System.nanoTime() < drainDeadline) {
+                        val played = (l.longFramePosition - baselineFrames).coerceAtLeast(0L)
+                        if (played >= writtenFrames) break
+                        lock.withLock {
+                            if (closed || !active || sessionGen != runGen || sliceSwitchGen != mySwitchGen) return@withLock
+                            runCatching { signal.await(15L, TimeUnit.MILLISECONDS) }
+                        }
+                    }
+                    completedSliceKey = sliceKey
+                    completedSliceGen = runGen
+                } else if (!aborted && writtenFrames == 0L) {
+                    failedSliceKey = sliceKey
+                }
+            } catch (_: Exception) {
+                if (!aborted && !isBgmAborted(runGen, mySwitchGen) && writtenFrames == 0L) {
+                    failedSliceKey = sliceKey
+                }
+            } finally {
+                runCatching { stream?.close() }
+                runCatching { proc.terminatePlayerProcess() }
+                lock.withLock {
+                    if (activeProcess === proc) activeProcess = null
+                    playingSlice = null
+                }
+            }
+        }
+
+        private fun isBgmAborted(runGen: Long, switchGen: Long): Boolean =
+            closed || !active || sessionGen != runGen || sliceSwitchGen != switchGen
+
+        private fun clearPlayingSliceIfCurrent() {
+            lock.withLock { playingSlice = null }
+        }
+
+        private fun ensureLine(): SourceDataLine? {
+            if (lineUnavailable) return null
+            line?.let { if (it.isOpen) return it }
+            val format = AudioFormat(sampleRate.toFloat(), 16, channels, true, false)
+            val info = DataLine.Info(SourceDataLine::class.java, format)
+            val opened = runCatching {
+                if (!AudioSystem.isLineSupported(info)) {
+                    AppLog.w(TAG, "BGM 预览声卡不支持 ${sampleRate}Hz/${channels}ch/16bit")
+                    lineUnavailable = true
+                    return null
+                }
+                (AudioSystem.getLine(info) as SourceDataLine).also {
+                    it.open(format, sampleRate * frameSize * 2 / 10)
+                }
+            }.getOrElse { e ->
+                AppLog.w(TAG, "BGM 预览打开声卡失败，静默降级：${e.message}")
+                lineUnavailable = true
+                return null
+            }
+            val keep = lock.withLock {
+                if (closed) {
+                    false
+                } else {
+                    line = opened
+                    true
+                }
+            }
+            if (!keep) {
+                runCatching { opened.close() }
+                return null
+            }
+            return opened
+        }
+
+        private fun isPlayableBgmSlice(slice: ExportAudioSlice): Boolean =
+            !slice.disabled && !slice.muted && slice.volume > SILENT_VOLUME_THRESHOLD && slice.durationMillis > 0L
+
+        private fun findActiveBgmSlice(list: List<ExportAudioSlice>, tMs: Long): ExportAudioSlice? =
+            list.firstOrNull { isPlayableBgmSlice(it) && tMs in it.atMillis until (it.atMillis + it.durationMillis) }
+
+        private fun findNextBgmStart(list: List<ExportAudioSlice>, tMs: Long): Long? =
+            list.asSequence()
+                .filter { isPlayableBgmSlice(it) && it.atMillis > tMs }
+                .minOfOrNull { it.atMillis }
+
+        private fun isSameBgmSource(a: ExportAudioSlice, b: ExportAudioSlice): Boolean =
+            isPlayableBgmSlice(a) &&
+                isPlayableBgmSlice(b) &&
+                a.file.absolutePath == b.file.absolutePath &&
+                a.inMillis == b.inMillis &&
+                a.outMillis == b.outMillis &&
+                a.atMillis == b.atMillis
+
+        private fun bgmSliceKey(slice: ExportAudioSlice): String =
+            "${slice.file.absolutePath}|${slice.inMillis}|${slice.outMillis}|${slice.atMillis}"
+    }
+
     private companion object {
         const val TAG = "PreviewPlayer"
         const val PREVIEW_MAX_WIDTH = 960
@@ -2209,6 +2949,8 @@ class PreviewPlayer(private val ffmpegPath: String) {
         const val AUDIO_PROBE_WINDOW_MILLIS = 3_000L
         const val AUDIO_PROBE_STRIKES_TO_FAIL = 3
         const val AUDIO_STALL_GUARD_MS = 500L
+        const val BGM_DRIFT_RESYNC_MS = 250L
+        const val BGM_IDLE_POLL_MS = 50L
         const val AUDIO_STATE_IDLE = 0
         const val AUDIO_STATE_RUNNING = 1
         const val AUDIO_STATE_SILENT = 2

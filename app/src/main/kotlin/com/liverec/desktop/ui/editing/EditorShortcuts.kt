@@ -80,6 +80,15 @@ enum class EditorShortcut {
     /** 复制选中片段（Ctrl+D） */
     DUPLICATE,
 
+    /** 复制选中片段到剪贴板（Ctrl+C） */
+    COPY,
+
+    /** 在当前位置粘贴剪贴板片段（Ctrl+V） */
+    PASTE,
+
+    /** 在播放头处添加时间线标记（Shift+M，避开 M 静音键） */
+    ADD_MARKER,
+
     /** 禁用/隐藏或启用选中片段（V） */
     TOGGLE_DISABLE,
 
@@ -221,6 +230,9 @@ enum class EditorShortcut {
                 ctrl && !shift && isS -> SAVE
                 ctrl && !shift && isB -> SPLIT
                 ctrl && !shift && isD -> DUPLICATE
+                ctrl && !shift && normalized.equals("c", ignoreCase = true) -> COPY
+                ctrl && !shift && normalized.equals("v", ignoreCase = true) -> PASTE
+                !ctrl && shift && isM -> ADD_MARKER
                 ctrl && isZoomReset -> ZOOM_RESET
                 ctrl && isZoomIn -> ZOOM_IN
                 ctrl && isZoomOut -> ZOOM_OUT
@@ -276,6 +288,9 @@ enum class EditorShortcut {
                 ctrl && !shift && key == Key.S -> SAVE
                 ctrl && !shift && key == Key.B -> SPLIT
                 ctrl && !shift && key == Key.D -> DUPLICATE
+                ctrl && !shift && key == Key.C -> COPY
+                ctrl && !shift && key == Key.V -> PASTE
+                !ctrl && shift && key == Key.M -> ADD_MARKER
                 ctrl && (key == Key.Zero || key == Key.NumPad0) -> ZOOM_RESET
                 ctrl && (key == Key.Plus || key == Key.Equals || key == Key.NumPadAdd) -> ZOOM_IN
                 ctrl && (key == Key.Minus || key == Key.NumPadSubtract) -> ZOOM_OUT

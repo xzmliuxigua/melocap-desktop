@@ -29,26 +29,29 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -97,9 +100,9 @@ import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
-import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 /** 左栏素材库跨模式/跨折叠保留视图状态：滚动位置、检索词与当前高亮卡片。 */
@@ -119,7 +122,7 @@ enum class EditorLeftPanelMode(val label: String) {
     SPEECH_CUT("剪口播"),
 }
 
-/** 左栏顶部「素材库 | 剪口播」紧凑模式切换条。 */
+/** 左栏顶部剪映 12.0 风格「素材 | 剪口播」图标在上文字在下底线标签栏。 */
 @Composable
 fun EditorLeftPanelModeSwitch(
     mode: EditorLeftPanelMode,
@@ -129,30 +132,29 @@ fun EditorLeftPanelModeSwitch(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(EditorColors.Track)
-            .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.height(44.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.Bottom,
     ) {
         EditorLeftPanelMode.entries.forEach { entry ->
             val selected = entry == mode
             val interaction = remember(entry) { MutableInteractionSource() }
             val hovered by interaction.collectIsHoveredAsState()
             val bg = when {
-                selected -> EditorColors.Accent
-                hovered -> EditorColors.Hover
+                hovered && !selected -> EditorColors.Hover.copy(alpha = 0.5f)
                 else -> Color.Transparent
             }
             val ink = when {
-                selected -> EditorColors.OnAccent
+                selected -> EditorColors.Accent
                 hovered -> EditorColors.TextPrimary
                 else -> EditorColors.TextSecondary
             }
+            val icon = when (entry) {
+                EditorLeftPanelMode.MATERIALS -> Icons.Default.Folder
+                EditorLeftPanelMode.SPEECH_CUT -> Icons.Default.GraphicEq
+            }
             val label = when {
+                entry == EditorLeftPanelMode.MATERIALS -> tr("素材")
                 entry == EditorLeftPanelMode.SPEECH_CUT && recognizing -> tr("剪口播…")
                 entry == EditorLeftPanelMode.SPEECH_CUT && subtitleCount > 0 -> tr("剪口播 ({0})", subtitleCount)
                 else -> tr(entry.label)
@@ -161,33 +163,52 @@ fun EditorLeftPanelModeSwitch(
                 EditorLeftPanelMode.MATERIALS -> tr("浏览录播场次、本地视频与图片素材")
                 EditorLeftPanelMode.SPEECH_CUT -> tr("剪映同款智能剪口播：识别字幕、一键去气口与水词")
             }
-            Box(modifier = Modifier.weight(1f)) {
-                AppTooltip(tooltip) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .desktopPressScale(interaction, targetScale = 0.97f)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(bg)
-                            .hoverable(interaction)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                role = Role.Tab,
-                                onClick = { onModeChange(entry) },
-                            )
-                            .padding(horizontal = 6.dp, vertical = 5.dp),
-                        contentAlignment = Alignment.Center,
+            AppTooltip(tooltip) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .widthIn(min = 58.dp)
+                        .clip(EditorDimens.RadiusControl)
+                        .background(bg)
+                        .hoverable(interaction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            role = Role.Tab,
+                            onClick = { onModeChange(entry) },
+                        )
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(bottom = 2.dp),
                     ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = ink,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
                             text = label,
                             color = ink,
-                            fontSize = 12.sp,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                             style = TabularNumberStyle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .width(22.dp)
+                                .height(2.dp)
+                                .background(EditorColors.Accent),
                         )
                     }
                 }
@@ -224,6 +245,7 @@ fun MaterialLibraryPanel(
     onInsertAtPlayhead: ((MaterialItem) -> Unit)? = null,
     onOpenFolder: ((MaterialItem) -> Unit)? = null,
     onDeleteExternal: ((MaterialItem) -> Unit)? = null,
+    onAddAsPip: ((MaterialItem) -> Unit)? = null,
     onTextEditingChange: (Boolean) -> Unit = {},
     selectedTab: MaterialTab? = null,
     onTabChange: ((MaterialTab) -> Unit)? = null,
@@ -251,18 +273,13 @@ fun MaterialLibraryPanel(
 
     val panelContent: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.fillMaxSize().padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // 三等分短标签槽位：980px 最窄状态下也全部完整可见，无需隐藏横滚
+            // 轻量扁平分类文字标签：无外框胶囊堆叠，靠选中柔和青底区分
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(EditorColors.Track)
-                    .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(10.dp))
-                    .padding(3.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MaterialTab.entries.forEach { entry ->
@@ -291,8 +308,8 @@ fun MaterialLibraryPanel(
             ) {
                 Text(
                     text = tr("{0} 项", visible.size),
-                    color = EditorColors.TextSecondary,
-                    fontSize = 12.sp,
+                    color = EditorColors.TextTertiary,
+                    fontSize = 11.sp,
                     style = TabularNumberStyle,
                 )
                 Spacer(modifier = Modifier.weight(1f))
@@ -302,9 +319,9 @@ fun MaterialLibraryPanel(
                     AppTooltip(tr("刷新录播场次列表（正在或刚结束的直播场次将立即显现）")) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(24.dp)
+                                .clip(EditorDimens.RadiusControl)
                                 .background(if (refreshHovered) EditorColors.Hover else EditorColors.Raised)
-                                .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
                                 .hoverable(refreshInteraction)
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(
@@ -313,9 +330,9 @@ fun MaterialLibraryPanel(
                                     role = Role.Button,
                                     onClick = onRefresh,
                                 )
-                                .padding(horizontal = 7.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Refresh,
@@ -339,18 +356,14 @@ fun MaterialLibraryPanel(
                     AppTooltip(tr("选择本地{0}导入当前草稿（支持多选或直接拖入窗口）", localizedTabLabel)) {
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(24.dp)
+                                .clip(EditorDimens.RadiusControl)
                                 .background(
                                     when {
                                         !importEnabled -> EditorColors.Raised.copy(alpha = 0.6f)
                                         importHovered -> EditorColors.AccentSoft
                                         else -> EditorColors.Raised
                                     },
-                                )
-                                .border(
-                                    0.7.dp,
-                                    if (importEnabled) EditorColors.Accent.copy(alpha = 0.45f) else EditorColors.Divider,
-                                    RoundedCornerShape(8.dp),
                                 )
                                 .hoverable(importInteraction)
                                 .pointerHoverIcon(if (importEnabled) PointerIcon.Hand else PointerIcon.Default)
@@ -361,19 +374,19 @@ fun MaterialLibraryPanel(
                                     role = Role.Button,
                                     onClick = { onImport(tab) },
                                 )
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Icon(
                                 Icons.Default.Add,
                                 contentDescription = null,
-                                tint = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                tint = if (importEnabled) EditorColors.Accent else EditorColors.TextTertiary,
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
                                 text = if (importEnabled) tr("导入文件") else tr("导入中…"),
-                                color = if (importEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                color = if (importEnabled) EditorColors.Accent else EditorColors.TextTertiary,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium,
                                 maxLines = 1,
@@ -387,9 +400,8 @@ fun MaterialLibraryPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(EditorDimens.RadiusControl)
                         .background(EditorColors.AccentSoft)
-                        .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -428,7 +440,7 @@ fun MaterialLibraryPanel(
                     }
                     LinearProgressIndicator(
                         progress = { importProgress.fraction.coerceAtLeast(0.08f) },
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
                         color = EditorColors.Accent,
                         trackColor = EditorColors.Raised,
                     )
@@ -437,18 +449,34 @@ fun MaterialLibraryPanel(
 
             when {
                 loading -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = EditorColors.Accent, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    CircularProgressIndicator(color = EditorColors.Accent, modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                 }
                 visible.isEmpty() -> Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 16.dp),
                     ) {
+                        Icon(
+                            imageVector = when {
+                                searchQuery.isNotBlank() -> Icons.Default.Search
+                                tab == MaterialTab.IMAGE -> Icons.Default.Image
+                                tab == MaterialTab.AUDIO -> Icons.Default.MusicNote
+                                else -> Icons.Default.Movie
+                            },
+                            contentDescription = null,
+                            tint = if (tab == MaterialTab.AUDIO && searchQuery.isBlank()) {
+                                EditorColors.Accent.copy(alpha = 0.8f)
+                            } else {
+                                EditorColors.TextTertiary
+                            },
+                            modifier = Modifier.size(26.dp),
+                        )
                         Text(
                             text = when {
                                 searchQuery.isNotBlank() -> tr("未找到匹配「{0}」的素材", searchQuery.trim())
                                 tab == MaterialTab.RECORDING -> tr("录制根目录里没有可用的场次")
+                                tab == MaterialTab.AUDIO -> tr("拖入或导入 MP3 / WAV / M4A / FLAC 背景音乐")
                                 else -> tr("还没有导入过{0}，可点击右上角或直接拖入窗口", localizedTabLabel)
                             },
                             color = EditorColors.TextSecondary,
@@ -461,10 +489,10 @@ fun MaterialLibraryPanel(
                 else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Adaptive(132.dp),
+                        columns = GridCells.Adaptive(108.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        contentPadding = PaddingValues(end = 10.dp, bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(end = 8.dp, bottom = 6.dp),
                         modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
                     ) {
                         items(visible, key = { it.id }) { item ->
@@ -488,6 +516,11 @@ fun MaterialLibraryPanel(
                                     }
                                 },
                                 onInsertAtPlayhead = onInsertAtPlayhead?.let { cb -> { if (!isBusy) cb(item) } },
+                                onAddAsPip = if (item.tab != MaterialTab.AUDIO && onAddAsPip != null) {
+                                    { if (!isBusy) onAddAsPip(item) }
+                                } else {
+                                    null
+                                },
                                 onOpenFolder = onOpenFolder?.let { cb -> { cb(item) } },
                                 onDeleteExternal = if (item.source.kind == ClipSourceKind.FILE && !isAdded && onDeleteExternal != null) {
                                     { onDeleteExternal(item) }
@@ -516,12 +549,10 @@ fun MaterialLibraryPanel(
             panelContent()
         }
     } else {
-        Surface(
-            color = EditorColors.Panel,
-            shape = AppDimens.RadiusCard,
+        Box(
             modifier = modifier
                 .fillMaxSize()
-                .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+                .background(EditorColors.Panel),
         ) {
             panelContent()
         }
@@ -540,19 +571,19 @@ private fun MaterialSearchField(
     DisposableEffect(Unit) {
         onDispose { currentOnFocusChanged(false) }
     }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = EditorDimens.RadiusControl
     val borderColor by animateColorAsState(
-        targetValue = if (focused) EditorColors.Accent else EditorColors.Divider,
+        targetValue = if (focused) EditorColors.Accent else Color.Transparent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "mat_search_border",
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(30.dp)
+            .height(28.dp)
             .clip(shape)
             .background(EditorColors.InputBackground)
-            .border(if (focused) 1.1.dp else 0.7.dp, borderColor, shape)
+            .then(if (focused) Modifier.border(1.dp, borderColor, shape) else Modifier)
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -560,7 +591,7 @@ private fun MaterialSearchField(
         Icon(
             imageVector = Icons.Default.Search,
             contentDescription = null,
-            tint = if (focused) EditorColors.Accent else EditorColors.TextSecondary,
+            tint = if (focused) EditorColors.Accent else EditorColors.TextTertiary,
             modifier = Modifier.size(13.dp),
         )
         BasicTextField(
@@ -592,7 +623,7 @@ private fun MaterialSearchField(
                     if (value.isEmpty()) {
                         Text(
                             text = placeholder,
-                            color = EditorColors.TextSecondary,
+                            color = EditorColors.TextTertiary,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -636,12 +667,12 @@ private fun TabChip(
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val bg = when {
-        selected -> EditorColors.Accent
+        selected -> EditorColors.AccentSoft
         hovered -> EditorColors.Hover
         else -> Color.Transparent
     }
     val textColor = when {
-        selected -> EditorColors.OnAccent
+        selected -> EditorColors.Accent
         hovered -> EditorColors.TextPrimary
         else -> EditorColors.TextSecondary
     }
@@ -650,8 +681,9 @@ private fun TabChip(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .desktopPressScale(interaction, targetScale = 0.97f)
-                    .clip(RoundedCornerShape(7.dp))
+                    .height(26.dp)
+                    .desktopPressScale(interaction, targetScale = 0.98f)
+                    .clip(EditorDimens.RadiusControl)
                     .background(bg)
                     .hoverable(interaction)
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -661,14 +693,14 @@ private fun TabChip(
                         role = Role.Tab,
                         onClick = onClick,
                     )
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = shortLabel,
                     color = textColor,
                     fontSize = 12.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -687,6 +719,7 @@ private fun MaterialCard(
     onHighlight: () -> Unit,
     onAdd: () -> Unit,
     onInsertAtPlayhead: (() -> Unit)?,
+    onAddAsPip: (() -> Unit)? = null,
     onOpenFolder: (() -> Unit)?,
     onDeleteExternal: (() -> Unit)?,
     onDrag: (MaterialItem, Offset) -> Unit,
@@ -699,21 +732,20 @@ private fun MaterialCard(
     var lastDrag by remember { mutableStateOf(Offset.Zero) }
     val cardInteraction = remember { MutableInteractionSource() }
     val hovered by cardInteraction.collectIsHoveredAsState()
-    val cardBorder by animateColorAsState(
+    val cardHoverBg by animateColorAsState(
         targetValue = when {
-            highlighted -> EditorColors.Accent
-            hovered && !busy -> EditorColors.Accent.copy(alpha = 0.65f)
-            else -> EditorColors.Divider
+            highlighted -> EditorColors.AccentSoft.copy(alpha = 0.45f)
+            hovered && !busy -> EditorColors.Hover.copy(alpha = 0.48f)
+            else -> Color.Transparent
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
-        label = "mat_card_border",
+        label = "mat_card_bg",
     )
-    val borderWidth = if (highlighted) 1.4.dp else 0.8.dp
     // 优先直读已有封面图（含录播 cover.jpg 与静态图片），仅在缺失且允许抽帧时才回退 FFmpeg 抽帧
     val bitmap = if (allowCoverExtraction) {
         rememberCoverBitmap(
             cache = coverCache,
-            video = item.file.takeIf { item.tab != MaterialTab.IMAGE && item.coverFile == null },
+            video = item.file.takeIf { item.tab != MaterialTab.IMAGE && item.tab != MaterialTab.AUDIO && item.coverFile == null },
             still = item.coverFile,
         )
     } else {
@@ -727,7 +759,7 @@ private fun MaterialCard(
     val currentOnDragCancel by rememberUpdatedState(onDragCancel)
 
     val language = LocalAppLanguage.current
-    val cardShape = RoundedCornerShape(10.dp)
+    val cardShape = EditorDimens.RadiusControl
     val addToTailLabel = tr("添加到时间线末尾")
     ContextMenuArea(
         items = {
@@ -735,6 +767,9 @@ private fun MaterialCard(
                 add(ContextMenuItem(I18nCatalog.tr(language, "追加到时间线末尾")) { currentOnAdd() })
                 if (onInsertAtPlayhead != null) {
                     add(ContextMenuItem(I18nCatalog.tr(language, "在播放头处插入")) { onInsertAtPlayhead() })
+                }
+                if (onAddAsPip != null) {
+                    add(ContextMenuItem(I18nCatalog.tr(language, "作为画中画 / 贴纸添加")) { onAddAsPip() })
                 }
                 if (onOpenFolder != null) {
                     add(ContextMenuItem(I18nCatalog.tr(language, "在文件夹中显示")) { onOpenFolder() })
@@ -757,8 +792,7 @@ private fun MaterialCard(
                     .fillMaxWidth()
                     .onGloballyPositioned { originInRoot = it.positionInRoot() }
                     .clip(cardShape)
-                    .background(if (highlighted) EditorColors.AccentSoft.copy(alpha = 0.25f) else EditorColors.Raised)
-                    .border(borderWidth, cardBorder, cardShape)
+                    .background(cardHoverBg)
                     .hoverable(cardInteraction)
                     .pointerHoverIcon(if (busy) PointerIcon.Default else PointerIcon.Hand)
                     .pointerInput(item.id, busy) {
@@ -813,7 +847,15 @@ private fun MaterialCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .aspectRatio(16f / 9f)
-                        .background(EditorColors.Track),
+                        .clip(EditorDimens.RadiusControl)
+                        .background(EditorColors.Track)
+                        .then(
+                            if (highlighted) {
+                                Modifier.border(1.2.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                            } else {
+                                Modifier
+                            },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (bitmap != null) {
@@ -823,27 +865,48 @@ private fun MaterialCard(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
+                    } else if (item.tab == MaterialTab.AUDIO) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(EditorColors.Raised),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(EditorColors.AccentSoft),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MusicNote,
+                                    contentDescription = null,
+                                    tint = EditorColors.Accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     } else {
                         Icon(
                             imageVector = if (item.tab == MaterialTab.IMAGE) Icons.Default.Image else Icons.Default.Movie,
                             contentDescription = null,
-                            tint = EditorColors.TextSecondary.copy(alpha = 0.50f),
-                            modifier = Modifier.size(20.dp),
+                            tint = EditorColors.TextTertiary,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
                     if (added) {
                         Text(
                             text = tr("已在轨"),
-                            color = EditorColors.Accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.94f),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(5.dp)
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(EditorColors.OverlaySurface.copy(alpha = 0.90f))
-                                .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(5.dp))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                .padding(4.dp)
+                                .clip(EditorDimens.RadiusControl)
+                                .background(Color.Black.copy(alpha = 0.62f))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
                         )
                     }
                     if ((hovered || highlighted) && !busy) {
@@ -852,20 +915,15 @@ private fun MaterialCard(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(5.dp),
+                                .padding(4.dp),
                         ) {
                             AppTooltip(addToTailLabel) {
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .size(22.dp)
                                         .clip(CircleShape)
                                         .background(
                                             if (addHovered) EditorColors.Accent else EditorColors.OverlaySurface,
-                                        )
-                                        .border(
-                                            0.8.dp,
-                                            if (addHovered) EditorColors.Accent else EditorColors.Divider,
-                                            CircleShape,
                                         )
                                         .hoverable(addInteraction)
                                         .pointerHoverIcon(PointerIcon.Hand)
@@ -917,8 +975,8 @@ private fun MaterialCard(
                     }
                 }
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     Text(
                         text = item.title,
@@ -931,8 +989,8 @@ private fun MaterialCard(
                     )
                     Text(
                         text = item.subtitle,
-                        color = EditorColors.TextSecondary,
-                        fontSize = 12.sp,
+                        color = EditorColors.TextTertiary,
+                        fontSize = 11.sp,
                         style = TabularNumberStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
