@@ -55,6 +55,12 @@ object WebPageSnifferService {
     private val profileMutex = Mutex()
     private val thumbDecodeSemaphore = Semaphore(2)
     private val pendingThumbDecodes = AtomicInteger(0)
+    private val sizeProbeCoordinator = SnifferSizeProbeCoordinator(
+        scope = scope,
+        currentGeneration = { clearGen.get() },
+        isShuttingDown = { shuttingDown },
+        onSizeResolved = { key, size -> updateResourceSize(key, size, overwriteExisting = false) },
+    )
 
     private val jobLock = Any()
 
@@ -113,6 +119,7 @@ object WebPageSnifferService {
 
             if (clearPrevious) {
                 clearGen.incrementAndGet()
+                sizeProbeCoordinator.reset()
                 _thumbnails.value = emptyMap()
             }
 
@@ -241,8 +248,18 @@ object WebPageSnifferService {
 
     fun clearCaptured() {
         clearGen.incrementAndGet()
+        sizeProbeCoordinator.reset()
         _state.update { it.copy(resources = emptyList()) }
         _thumbnails.value = emptyMap()
+    }
+
+    /** 将缩略图解码、下载完成或后台探测确认的文件大小原地回写到已捕获列表。 */
+    fun updateResourceSize(dedupKey: String, sizeBytes: Long, overwriteExisting: Boolean = false) {
+        if (shuttingDown || sizeBytes <= 0L) return
+        _state.update { current ->
+            val updated = SnifferClassifier.backfillSize(current.resources, dedupKey, sizeBytes, overwriteExisting)
+            if (updated === current.resources) current else current.copy(resources = updated)
+        }
     }
 
     fun clearBrowserProfile() {
@@ -319,6 +336,7 @@ object WebPageSnifferService {
             activeJob = null
         }
         runCatching { engine.forceStopActiveProcess() }
+        sizeProbeCoordinator.reset()
         _thumbnails.value = emptyMap()
         _state.update { it.copy(running = false, clearingProfile = false) }
         runCatching { scope.cancel() }
@@ -327,15 +345,20 @@ object WebPageSnifferService {
     private fun recordCapturedResource(resource: CapturedResource, previewBytes: ByteArray?) {
         val captureClearGen = clearGen.get()
         AppLog.i(TAG, "单页捕获 [${resource.kind.label}/${resource.formatBadge}] ${resource.host} (${resource.suggestedFilename})")
+        var retainedResource: CapturedResource? = null
         _state.update { current ->
-            val existingIdx = current.resources.indexOfFirst { it.dedupKey == resource.dedupKey }
-            val updated = if (existingIdx >= 0) {
-                val merged = current.resources[existingIdx].mergeWebCapture(resource)
-                current.resources.toMutableList().apply { set(existingIdx, merged) }
-            } else {
-                (listOf(resource) + current.resources).take(MAX_CAPTURED_RESOURCES)
-            }
+            val updated = SnifferClassifier.insertWithCap(
+                existing = current.resources,
+                incoming = resource,
+                maxCount = MAX_CAPTURED_RESOURCES,
+                merge = { existing, incoming -> existing.mergeWebCapture(incoming) },
+            )
+            retainedResource = updated.firstOrNull { it.dedupKey == resource.dedupKey }
             current.copy(resources = updated)
+        }
+        val toProbe = retainedResource
+        if (toProbe != null && toProbe.kind != SnifferResourceKind.LIVE && toProbe.contentLength <= 0L && !shuttingDown) {
+            sizeProbeCoordinator.enqueueIfNeeded(toProbe, captureClearGen)
         }
         if (previewBytes != null && previewBytes.isNotEmpty() && !shuttingDown) {
             if (pendingThumbDecodes.incrementAndGet() > MAX_PREVIEW_THUMBNAILS) {

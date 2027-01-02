@@ -48,8 +48,8 @@ class SnifferMediaGateway(private val allowLoopbackUpstream: Boolean = false) : 
                 maxRequests = MAX_CLIENTS
                 maxRequestsPerHost = MAX_CLIENTS
             })
-            // 不保留闲置连接，关闭时即使有 HTTP/2 流刚结束也不会留下池内套接字。
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.MINUTES))
+            // 保留少量短生命周期连接池复用 HLS 分片握手；关闭时 evictAll() 立即释放全部套接字。
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .build(),
     ).let { if (allowLoopbackUpstream) it else SnifferHttpTransport.publicOnly(it) }
     private val workers = ThreadPoolExecutor(
@@ -176,9 +176,13 @@ class SnifferMediaGateway(private val allowLoopbackUpstream: Boolean = false) : 
         } catch (_: IOException) {
             return // 客户端已断开，无可用连接回复错误。
         } finally {
-            synchronized(lock) {
+            val closedNow = synchronized(lock) {
                 currentCall?.let { calls.remove(it) }
                 sockets.remove(socket)
+                closed
+            }
+            if (closedNow) {
+                upstreamClient.connectionPool.evictAll()
             }
         }
     }

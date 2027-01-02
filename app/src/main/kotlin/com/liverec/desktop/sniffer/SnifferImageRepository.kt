@@ -113,6 +113,8 @@ class SnifferImageRepository(
     private val failedAt = LinkedHashMap<Key, Long>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val loadSlots = Semaphore(maxConcurrentLoads)
+    // 将慢速网络抓取与本地磁盘读取/解码解耦，防止个别超时图堵死已缓存缩略图渲染
+    private val networkSlots = Semaphore(maxOf(maxConcurrentLoads, 4))
     private var diskChecked = false // 由 diskLock 保护
 
     private val client = httpClient.newBuilder()
@@ -135,7 +137,13 @@ class SnifferImageRepository(
         resource: CapturedResource,
         preCaptured: ImageBitmap? = null,
         maxEdgePx: Int = 160,
-    ): ImageBitmap? = preCaptured ?: loadRemote(resource, maxEdgePx, retry = false).getOrNull()?.bitmap
+        onSizeResolved: ((Long) -> Unit)? = null,
+    ): ImageBitmap? {
+        if (preCaptured != null) return preCaptured
+        val loaded = loadRemote(resource, maxEdgePx, retry = false).getOrNull() ?: return null
+        if (loaded.byteSize > 0L) onSizeResolved?.invoke(loaded.byteSize)
+        return loaded.bitmap
+    }
 
     suspend fun loadFullImage(resource: CapturedResource, maxEdgePx: Int = 2400): Result<LoadedSnifferImage> =
         loadRemote(resource, maxEdgePx, retry = true)
@@ -172,7 +180,7 @@ class SnifferImageRepository(
             scope.async(start = CoroutineStart.LAZY) {
                 val owner = currentCoroutineContext().job
                 val result = imageResult("网络图片读取失败，请检查网络后重试") {
-                    loadSlots.withPermit { loadMiss(key, owner, resource, maxEdgePx) }
+                    loadMiss(key, owner, resource, maxEdgePx)
                 }
                 synchronized(stateLock) {
                     if (inFlight[key] === owner) {
@@ -202,39 +210,48 @@ class SnifferImageRepository(
     }
 
     private suspend fun loadMiss(key: Key, owner: Job, resource: CapturedResource, maxEdgePx: Int): Load {
-        val bytes = withDisk<ByteArray?>(key, owner, null) { file ->
-            if (!diskChecked) {
-                trimDisk()
-                diskChecked = true
-            }
-            if (!hasCacheDirectory(file.parentFile) || !Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) null
-            else if (file.length() !in 1L..maxDownloadBytes.toLong()) {
-                Files.deleteIfExists(file.toPath())
-                null
-            } else {
-                file.inputStream().use(::readBounded)
-            }
-        }
-        if (bytes != null) {
-            val decoded = imageResult("磁盘缓存图片损坏") {
-                runInterruptible(Dispatchers.IO) { decode(bytes, maxEdgePx) }
-            }.getOrNull()
-            if (decoded != null) {
-                withDisk(key, owner, Unit) { file ->
-                    if (!file.setLastModified(System.currentTimeMillis())) throw IOException("无法更新图片缓存时间")
+        val diskHit = loadSlots.withPermit {
+            val bytes = withDisk<ByteArray?>(key, owner, null) { file ->
+                if (!diskChecked) {
+                    trimDisk()
+                    diskChecked = true
                 }
-                return Load(decoded)
+                if (!hasCacheDirectory(file.parentFile) || !Files.isRegularFile(file.toPath(), NOFOLLOW_LINKS)) null
+                else if (file.length() !in 1L..maxDownloadBytes.toLong()) {
+                    Files.deleteIfExists(file.toPath())
+                    null
+                } else {
+                    file.inputStream().use(::readBounded)
+                }
             }
-            withDisk(key, owner, Unit) { Files.deleteIfExists(it.toPath()) }
+            if (bytes != null) {
+                val decoded = imageResult("磁盘缓存图片损坏") {
+                    runInterruptible(Dispatchers.IO) { decode(bytes, maxEdgePx) }
+                }.getOrNull()
+                if (decoded != null) {
+                    withDisk(key, owner, Unit) { file ->
+                        if (!file.setLastModified(System.currentTimeMillis())) throw IOException("无法更新图片缓存时间")
+                    }
+                    return@withPermit Load(decoded)
+                }
+                withDisk(key, owner, Unit) { Files.deleteIfExists(it.toPath()) }
+            }
+            null
         }
+        if (diskHit != null) return diskHit
 
-        val fetched = withTimeoutOrNull(25_000L) { fetch(resource) }
-            ?: throw ImageLoadException("图片下载超时，请重试")
-        val decoded = runInterruptible(Dispatchers.IO) { decode(fetched.bytes, maxEdgePx, fetched.svgHint) }
-        if (!fetched.noStore && fetched.bytes.size.toLong() <= maxDiskBytes) {
-            withDisk(key, owner, Unit) { writeDisk(it, fetched.bytes) }
+        // 持有 networkSlots 直至解码完成，既不阻塞本地磁盘命中，也防止慢解码时在堆中堆积过多未解码大图字节数组
+        return networkSlots.withPermit {
+            val fetched = withTimeoutOrNull(25_000L) { fetch(resource) }
+                ?: throw ImageLoadException("图片下载超时，请重试")
+            val decoded = loadSlots.withPermit {
+                runInterruptible(Dispatchers.IO) { decode(fetched.bytes, maxEdgePx, fetched.svgHint) }
+            }
+            if (!fetched.noStore && fetched.bytes.size.toLong() <= maxDiskBytes) {
+                withDisk(key, owner, Unit) { writeDisk(it, fetched.bytes) }
+            }
+            Load(decoded, cacheable = !fetched.noStore)
         }
-        return Load(decoded, cacheable = !fetched.noStore)
     }
 
     // 仅在 stateLock 下调用。Compose 仍可能持有淘汰的位图，不主动关闭其原生句柄。
@@ -698,7 +715,17 @@ class SnifferImageRepository(
     }
 
     companion object {
-        val shared: SnifferImageRepository by lazy { SnifferImageRepository() }
+        private val sharedInitialized = AtomicBoolean(false)
+        val shared: SnifferImageRepository by lazy {
+            sharedInitialized.set(true)
+            SnifferImageRepository()
+        }
+
+        fun clearPrivateCacheIfInitialized() {
+            if (sharedInitialized.get()) {
+                shared.clearPrivateCache()
+            }
+        }
 
         private const val TAG = "SnifferImageRepository"
         private const val MAX_REDIRECTS = 8
