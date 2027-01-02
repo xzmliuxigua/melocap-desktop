@@ -274,12 +274,20 @@ data class SubtitleStyleConfig(
     val bgOpacityPercent: Int = 65,
     val hasShadow: Boolean = true,
     val posXPercent: Float? = null,
+    val fancyPresetId: String = "classic",
+    val karaokeMode: String = "off",
+    val highlightColorArgb: Long = 0xFFFFD600L,
 ) {
     fun sanitized(): SubtitleStyleConfig = copy(
         posXPercent = posXPercent?.takeIf { it.isFinite() }?.coerceIn(0f, 100f),
         posYPercent = posYPercent.coerceIn(0, 100),
         fontSizeSp = fontSizeSp.coerceIn(12, 28),
         bgOpacityPercent = bgOpacityPercent.coerceIn(0, 100),
+        fancyPresetId = fancyPresetId.trim().lowercase().ifEmpty { "classic" },
+        karaokeMode = when (karaokeMode.trim().lowercase()) {
+            "sweep", "word_pop" -> karaokeMode.trim().lowercase()
+            else -> "off"
+        },
     )
 }
 
@@ -811,6 +819,11 @@ data class ClipEditorLayoutPrefs(
     val materialWeight: Float = DEFAULT_MATERIAL_WEIGHT,
     val previewWeight: Float = DEFAULT_PREVIEW_WEIGHT,
     val inspectorWeight: Float = DEFAULT_INSPECTOR_WEIGHT,
+    val popoutAlwaysOnTop: Boolean = false,
+    val popoutWidthDp: Int = DEFAULT_POPOUT_WIDTH_DP,
+    val popoutHeightDp: Int = DEFAULT_POPOUT_HEIGHT_DP,
+    val popoutX: Int? = null,
+    val popoutY: Int? = null,
 ) {
     fun sanitized(): ClipEditorLayoutPrefs {
         val safeFraction = if (stageFraction.isFinite()) {
@@ -868,6 +881,8 @@ data class ClipEditorLayoutPrefs(
             materialWeight = vals[0].toFloat(),
             previewWeight = vals[1].toFloat(),
             inspectorWeight = vals[2].toFloat(),
+            popoutWidthDp = popoutWidthDp.coerceIn(MIN_POPOUT_WIDTH_DP, MAX_POPOUT_WIDTH_DP),
+            popoutHeightDp = popoutHeightDp.coerceIn(MIN_POPOUT_HEIGHT_DP, MAX_POPOUT_HEIGHT_DP),
         )
     }
 
@@ -884,6 +899,12 @@ data class ClipEditorLayoutPrefs(
         const val MIN_INSPECTOR_WEIGHT = 0.16f
         const val MAX_INSPECTOR_WEIGHT = 0.52f
         const val DEFAULT_INSPECTOR_WEIGHT = 0.22f
+        const val MIN_POPOUT_WIDTH_DP = 980
+        const val MAX_POPOUT_WIDTH_DP = 3840
+        const val DEFAULT_POPOUT_WIDTH_DP = 1320
+        const val MIN_POPOUT_HEIGHT_DP = 640
+        const val MAX_POPOUT_HEIGHT_DP = 2160
+        const val DEFAULT_POPOUT_HEIGHT_DP = 820
     }
 }
 

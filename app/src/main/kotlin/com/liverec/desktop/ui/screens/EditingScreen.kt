@@ -50,6 +50,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.CheckCircle
@@ -169,6 +171,9 @@ fun EditingScreen(
     onNavigateToExports: () -> Unit = { onNavRequested?.invoke(NavItem.EXPORT) },
     onNavigateToQueue: () -> Unit = { onNavRequested?.invoke(NavItem.CONVERSION) },
     onStartEditorDemoGuide: (() -> Unit)? = null,
+    poppedOutProjectId: String? = null,
+    onFocusPoppedOutEditor: (() -> Unit)? = null,
+    onDockPoppedOutEditor: (() -> Unit)? = null,
 ) {
     val strings = LocalAppStrings.current
     val es = strings.editing
@@ -261,19 +266,41 @@ fun EditingScreen(
     val showSearchBar = projects.size >= 6 || searchQuery.isNotEmpty()
     val isWindowResizing = LocalIsWindowResizing.current
     val latestOnOpenEditor by rememberUpdatedState(onOpenEditor)
+    val latestPoppedOutProjectId by rememberUpdatedState(poppedOutProjectId)
+    val latestOnFocusPoppedOut by rememberUpdatedState(onFocusPoppedOutEditor)
+    val poppedOutLockedMsg = tr("该草稿正在独立窗口中编辑，请先召回或关闭独立窗口后再操作")
+    val latestPoppedOutLockedMsg by rememberUpdatedState(poppedOutLockedMsg)
     val onOpenProject = remember {
         { id: String ->
-            if (!deletingBusy && !renamingBusy) latestOnOpenEditor(id)
+            if (!deletingBusy && !renamingBusy) {
+                if (id == latestPoppedOutProjectId && latestOnFocusPoppedOut != null) {
+                    latestOnFocusPoppedOut?.invoke()
+                } else {
+                    latestOnOpenEditor(id)
+                }
+            }
         }
     }
     val onRenameProject = remember {
         { entry: ClipProjectEntry ->
-            if (!deletingBusy && !renamingBusy) renaming = entry
+            if (!deletingBusy && !renamingBusy) {
+                if (entry.id == latestPoppedOutProjectId) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, latestPoppedOutLockedMsg)
+                } else {
+                    renaming = entry
+                }
+            }
         }
     }
     val onDeleteProject = remember {
         { entry: ClipProjectEntry ->
-            if (!deletingBusy && !renamingBusy) deletingProject = entry
+            if (!deletingBusy && !renamingBusy) {
+                if (entry.id == latestPoppedOutProjectId) {
+                    feedback = FeedbackMessage(DesktopFeedbackTone.Warning, latestPoppedOutLockedMsg)
+                } else {
+                    deletingProject = entry
+                }
+            }
         }
     }
 
@@ -319,6 +346,76 @@ fun EditingScreen(
                     .padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
+                if (poppedOutProjectId != null) {
+                    val activePoppedEntry = remember(projects, poppedOutProjectId) {
+                        projects.firstOrNull { it.id == poppedOutProjectId }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .appleCardSurface(AppDimens.RadiusCard)
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AppleColors.AccentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = null,
+                                tint = AppleColors.Accent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = activePoppedEntry?.project?.name?.let {
+                                    tr("正在独立窗口中编辑：{0}").replace("{0}", it)
+                                } ?: tr("剪辑工作台已在独立窗口中运行"),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = AppleColors.LabelPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = tr("可边浏览主窗口监控或录播库，边在副屏继续剪辑；关闭外窗将自动召回。"),
+                                fontSize = 11.5.sp,
+                                color = AppleColors.LabelSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (onFocusPoppedOutEditor != null) {
+                            DesktopSecondaryButton(
+                                onClick = onFocusPoppedOutEditor,
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Text(tr("切到独立窗口"), fontSize = 12.sp, maxLines = 1)
+                            }
+                        }
+                        if (onDockPoppedOutEditor != null) {
+                            DesktopPrimaryButton(
+                                onClick = onDockPoppedOutEditor,
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                modifier = Modifier.height(30.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.CallReceived, null, Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(tr("召回到主窗口"), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
                 AnimatedVisibility(
                     visible = showSearchBar,
                     enter = fadeIn(AppMotion.quickTween(140)) + expandVertically(AppMotion.quickTween(160)),

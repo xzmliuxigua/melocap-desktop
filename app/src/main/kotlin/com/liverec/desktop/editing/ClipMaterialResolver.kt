@@ -193,6 +193,16 @@ class ClipMaterialResolver(
         )
     }
 
+    /** 解析导入项目目录下的 `.cube` 3D LUT 文件（强校验位于 `media/` 目录内防越权遍历）。 */
+    fun resolveLutFile(lutRef: String?): File? {
+        val clean = lutRef?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val file = RecordingStorage.resolveRelative(projectDir, clean) ?: return null
+        if (!file.isFile || file.length() <= 0L) return null
+        if (!file.extension.equals("cube", ignoreCase = true)) return null
+        if (RecordingStorage.relativePathOf(mediaDirOf(projectDir), file) == null) return null
+        return file
+    }
+
     private companion object {
         private const val TAG = "ClipMaterialResolver"
     }

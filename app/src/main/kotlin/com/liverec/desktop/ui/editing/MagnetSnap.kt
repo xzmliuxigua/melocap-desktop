@@ -13,10 +13,22 @@ import kotlin.math.roundToLong
  * 「把边缘放到这个绝对时间点」。两种语义不能混用，
  * 否则吸附后下一帧又会把它推开。所以单独抽一层。
  */
+/** 磁吸命中的语义目标类别（供导引线显示精确语义胶囊）。 */
+enum class SnapTargetKind(val labelZh: String) {
+    SEAM("接缝"),
+    PLAYHEAD("播放头"),
+    MARKER("标记"),
+    MARK_IO("入出点"),
+    DANMAKU_PEAK("波峰"),
+    SUBTITLE("字幕"),
+    ORIGIN("原位"),
+}
+
 /** 磁吸计算结果：吸附后时间点 + 是否触发了磁吸（供绘制参考竖线）。 */
 data class SnapResult(
     val millis: Long,
     val snapped: Boolean,
+    val kind: SnapTargetKind? = null,
 )
 
 /** 换位磁吸计算结果：吸附后左缘像素 + 是否触发了磁吸。 */
@@ -25,10 +37,11 @@ data class DropSnapResult(
     val snapped: Boolean,
 )
 
-/** 带优先级的磁吸目标：接缝/播放头（priority=2）> 归位原点（priority=1）> 弹幕波峰（priority=0）。 */
+/** 带优先级的磁吸目标：接缝/播放头（priority=2）> 归位原点/标记/入出点（priority=1）> 弹幕波峰（priority=0）。 */
 data class MagnetTarget(
     val millis: Long,
     val priority: Int = 0,
+    val kind: SnapTargetKind? = null,
 )
 
 /** 片段拖动换位时的边缘吸附方向。 */
@@ -40,6 +53,7 @@ data class SegmentDragSnapResult(
     val snapped: Boolean,
     val guideTimeMillis: Long? = null,
     val matchedSide: SnapEdgeSide? = null,
+    val kind: SnapTargetKind? = null,
 )
 
 /** 裁剪手势单步增量解析结果（含慢放防抖量化）。 */
@@ -124,7 +138,7 @@ object MagnetSnap {
         }
         return if (best != null) {
             val snappedMs = if (clampNonNegative) best.millis.coerceAtLeast(0L) else best.millis
-            SnapResult(snappedMs, snapped = true)
+            SnapResult(snappedMs, snapped = true, kind = best.kind)
         } else {
             SnapResult(fallbackEdge, snapped = false)
         }
@@ -404,19 +418,52 @@ object MagnetSnap {
         )
         val targets = ArrayList<MagnetTarget>(primary.size + danmakuPeaksMs.size + extraTargetsMs.size + 1)
         for (ms in primary) {
-            targets += MagnetTarget(ms, priority = 2)
+            val kind = if (ms == playheadMs) SnapTargetKind.PLAYHEAD else SnapTargetKind.SEAM
+            targets += MagnetTarget(ms, priority = 2, kind = kind)
         }
         if (hasLeftOrigin) {
             val originPriority = if (playheadMs == edgeStartMillis) 2 else 1
-            targets += MagnetTarget(edgeStartMillis, priority = originPriority)
+            val originKind = if (playheadMs == edgeStartMillis) SnapTargetKind.PLAYHEAD else SnapTargetKind.ORIGIN
+            targets += MagnetTarget(edgeStartMillis, priority = originPriority, kind = originKind)
         }
         for (extra in extraTargetsMs) {
             if (!hasLeftOrigin && abs(extra - edgeStartMillis) <= 1L) continue
-            targets += MagnetTarget(extra, priority = 1)
+            targets += MagnetTarget(extra, priority = 1, kind = SnapTargetKind.MARKER)
         }
         for (peak in danmakuPeaksMs) {
             if (!hasLeftOrigin && abs(peak - edgeStartMillis) <= 1L) continue
-            targets += MagnetTarget(peak, priority = 0)
+            targets += MagnetTarget(peak, priority = 0, kind = SnapTargetKind.DANMAKU_PEAK)
+        }
+        return targets
+    }
+
+    /** 构造独立音频轨 / 文字轨 / 画中画轨的通用跨轨磁吸目标。 */
+    fun overlaySnapTargets(
+        seamsMillis: List<Long>,
+        playheadMs: Long,
+        markerTimesMs: List<Long> = emptyList(),
+        markInMs: Long? = null,
+        markOutMs: Long? = null,
+        peerEdgesMs: List<Long> = emptyList(),
+        danmakuPeaksMs: List<Long> = emptyList(),
+    ): List<MagnetTarget> {
+        val targets = ArrayList<MagnetTarget>(
+            seamsMillis.size + markerTimesMs.size + peerEdgesMs.size + danmakuPeaksMs.size + 4,
+        )
+        targets += MagnetTarget(playheadMs.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.PLAYHEAD)
+        for (seam in seamsMillis) {
+            targets += MagnetTarget(seam.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.SEAM)
+        }
+        markInMs?.let { targets += MagnetTarget(it.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.MARK_IO) }
+        markOutMs?.let { targets += MagnetTarget(it.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.MARK_IO) }
+        for (m in markerTimesMs) {
+            targets += MagnetTarget(m.coerceAtLeast(0L), priority = 1, kind = SnapTargetKind.MARKER)
+        }
+        for (edge in peerEdgesMs) {
+            targets += MagnetTarget(edge.coerceAtLeast(0L), priority = 1, kind = SnapTargetKind.SEAM)
+        }
+        for (peak in danmakuPeaksMs) {
+            targets += MagnetTarget(peak.coerceAtLeast(0L), priority = 0, kind = SnapTargetKind.DANMAKU_PEAK)
         }
         return targets
     }
@@ -424,7 +471,7 @@ object MagnetSnap {
     /**
      * 构造字幕块移动/边缘缩放时的跨轨磁吸目标：
      * - 播放头与主轨片段接缝为 `priority = 2`；
-     * - 其它字幕块的起止边界为 `priority = 1`；
+     * - 其它字幕块与标记为 `priority = 1`；
      * - 弹幕波峰为 `priority = 0`。
      */
     fun subtitleSnapTargets(
@@ -432,17 +479,23 @@ object MagnetSnap {
         playheadMs: Long,
         otherSubtitleEdgesMs: List<Long>,
         danmakuPeaksMs: List<Long> = emptyList(),
+        extraTargetsMs: List<Long> = emptyList(),
     ): List<MagnetTarget> {
-        val targets = ArrayList<MagnetTarget>(seamsMillis.size + otherSubtitleEdgesMs.size + danmakuPeaksMs.size + 1)
-        targets += MagnetTarget(playheadMs.coerceAtLeast(0L), priority = 2)
+        val targets = ArrayList<MagnetTarget>(
+            seamsMillis.size + otherSubtitleEdgesMs.size + danmakuPeaksMs.size + extraTargetsMs.size + 1,
+        )
+        targets += MagnetTarget(playheadMs.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.PLAYHEAD)
         for (seam in seamsMillis) {
-            targets += MagnetTarget(seam.coerceAtLeast(0L), priority = 2)
+            targets += MagnetTarget(seam.coerceAtLeast(0L), priority = 2, kind = SnapTargetKind.SEAM)
         }
         for (edge in otherSubtitleEdgesMs) {
-            targets += MagnetTarget(edge.coerceAtLeast(0L), priority = 1)
+            targets += MagnetTarget(edge.coerceAtLeast(0L), priority = 1, kind = SnapTargetKind.SUBTITLE)
+        }
+        for (extra in extraTargetsMs) {
+            targets += MagnetTarget(extra.coerceAtLeast(0L), priority = 1, kind = SnapTargetKind.MARKER)
         }
         for (peak in danmakuPeaksMs) {
-            targets += MagnetTarget(peak.coerceAtLeast(0L), priority = 0)
+            targets += MagnetTarget(peak.coerceAtLeast(0L), priority = 0, kind = SnapTargetKind.DANMAKU_PEAK)
         }
         return targets
     }
@@ -451,7 +504,7 @@ object MagnetSnap {
      * 拖动片段换位时的双向边缘（左缘 `rawLeftPx` 与右缘 `rawLeftPx + segmentWidthPx`）磁吸：
      * - 起拖未超过 [ORIGIN_HYSTERESIS_PX]（12px）时屏蔽自身起止位置，避免起点粘死；
      * - 脱离原位后允许 `priority = 1` 回吸原位；
-     * - 非相邻静止接缝与当前播放头为 `priority = 2`，使用 [snapThresholdMillis] 限制低缩放黑洞。
+     * - 非相邻静止接缝与当前播放头为 `priority = 2`，标记/入出点 `priority = 1`，弹幕波峰 `priority = 0`。
      */
     fun snapSegmentDrag(
         rawLeftPx: Float,
@@ -463,6 +516,8 @@ object MagnetSnap {
         hasLeftOrigin: Boolean,
         thresholdPx: Float = 10f,
         maxThresholdMillis: Long = 650L,
+        extraTargetsMs: List<Long> = emptyList(),
+        danmakuPeaksMs: List<Long> = emptyList(),
     ): SegmentDragSnapResult {
         if (!pxPerSecond.isFinite() || pxPerSecond <= 0f || draggingIndex !in 0 until (seamsMillis.size - 1)) {
             return SegmentDragSnapResult(rawLeftPx, snapped = false)
@@ -491,32 +546,51 @@ object MagnetSnap {
             val xPx: Float,
             val priority: Int,
             val distancePx: Float,
+            val kind: SnapTargetKind,
         )
 
-        val candidates = ArrayList<EdgeCandidate>(seamsMillis.size * 2 + 4)
-        fun tryAdd(side: SnapEdgeSide, millis: Long, xPx: Float, priority: Int) {
+        val candidates = ArrayList<EdgeCandidate>(seamsMillis.size * 2 + extraTargetsMs.size * 2 + danmakuPeaksMs.size * 2 + 4)
+        fun tryAdd(side: SnapEdgeSide, millis: Long, xPx: Float, priority: Int, kind: SnapTargetKind) {
             val edgePx = if (side == SnapEdgeSide.LEFT) rawLeftPx else rawRightPx
             val dist = abs(xPx - edgePx)
             if (dist <= thresholdPxClamped) {
-                candidates += EdgeCandidate(side, millis, xPx, priority, dist)
+                candidates += EdgeCandidate(side, millis, xPx, priority, dist, kind)
             }
         }
 
         for (seamMs in seamsMillis) {
             if (seamMs == originStartMs || seamMs == originEndMs) continue
             val seamX = TimelineMetrics.xForTime(seamMs, pxPerSecond)
-            tryAdd(SnapEdgeSide.LEFT, seamMs, seamX, priority = 2)
-            tryAdd(SnapEdgeSide.RIGHT, seamMs, seamX, priority = 2)
+            tryAdd(SnapEdgeSide.LEFT, seamMs, seamX, priority = 2, kind = SnapTargetKind.SEAM)
+            tryAdd(SnapEdgeSide.RIGHT, seamMs, seamX, priority = 2, kind = SnapTargetKind.SEAM)
         }
         if (hasLeftOrigin) {
-            tryAdd(SnapEdgeSide.LEFT, originStartMs, originLeftPx, priority = 1)
-            tryAdd(SnapEdgeSide.RIGHT, originEndMs, originRightPx, priority = 1)
+            tryAdd(SnapEdgeSide.LEFT, originStartMs, originLeftPx, priority = 1, kind = SnapTargetKind.ORIGIN)
+            tryAdd(SnapEdgeSide.RIGHT, originEndMs, originRightPx, priority = 1, kind = SnapTargetKind.ORIGIN)
         }
         if (hasLeftOrigin || abs(playheadX - originLeftPx) > 1f) {
-            tryAdd(SnapEdgeSide.LEFT, safePlayheadMs, playheadX, priority = 2)
+            tryAdd(SnapEdgeSide.LEFT, safePlayheadMs, playheadX, priority = 2, kind = SnapTargetKind.PLAYHEAD)
         }
         if (hasLeftOrigin || abs(playheadX - originRightPx) > 1f) {
-            tryAdd(SnapEdgeSide.RIGHT, safePlayheadMs, playheadX, priority = 2)
+            tryAdd(SnapEdgeSide.RIGHT, safePlayheadMs, playheadX, priority = 2, kind = SnapTargetKind.PLAYHEAD)
+        }
+        for (extraMs in extraTargetsMs) {
+            val extraX = TimelineMetrics.xForTime(extraMs.coerceAtLeast(0L), pxPerSecond)
+            if (hasLeftOrigin || abs(extraX - originLeftPx) > 1f) {
+                tryAdd(SnapEdgeSide.LEFT, extraMs.coerceAtLeast(0L), extraX, priority = 1, kind = SnapTargetKind.MARKER)
+            }
+            if (hasLeftOrigin || abs(extraX - originRightPx) > 1f) {
+                tryAdd(SnapEdgeSide.RIGHT, extraMs.coerceAtLeast(0L), extraX, priority = 1, kind = SnapTargetKind.MARKER)
+            }
+        }
+        for (peakMs in danmakuPeaksMs) {
+            val peakX = TimelineMetrics.xForTime(peakMs.coerceAtLeast(0L), pxPerSecond)
+            if (hasLeftOrigin || abs(peakX - originLeftPx) > 1f) {
+                tryAdd(SnapEdgeSide.LEFT, peakMs.coerceAtLeast(0L), peakX, priority = 0, kind = SnapTargetKind.DANMAKU_PEAK)
+            }
+            if (hasLeftOrigin || abs(peakX - originRightPx) > 1f) {
+                tryAdd(SnapEdgeSide.RIGHT, peakMs.coerceAtLeast(0L), peakX, priority = 0, kind = SnapTargetKind.DANMAKU_PEAK)
+            }
         }
 
         if (candidates.isEmpty()) {
@@ -547,6 +621,7 @@ object MagnetSnap {
             snapped = true,
             guideTimeMillis = picked.millis,
             matchedSide = picked.side,
+            kind = picked.kind,
         )
     }
 

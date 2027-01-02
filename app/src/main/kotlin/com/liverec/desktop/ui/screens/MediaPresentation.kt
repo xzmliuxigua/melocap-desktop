@@ -148,6 +148,17 @@ internal object MediaScreenCache {
             job.join()
         }
     }
+
+    suspend fun awaitAllPendingProjectSaves(timeoutMillis: Long = 2_000L) {
+        kotlinx.coroutines.withTimeoutOrNull(timeoutMillis) {
+            val allJobs = pendingProjectSaves.values.flatMap { set ->
+                synchronized(set) { set.toList() }
+            }
+            for (job in allJobs) {
+                job.join()
+            }
+        }
+    }
 }
 
 enum class MediaViewMode { Grid, List }

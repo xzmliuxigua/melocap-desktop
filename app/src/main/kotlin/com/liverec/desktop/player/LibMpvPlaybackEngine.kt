@@ -338,7 +338,7 @@ internal class LibMpvPlaybackEngine(
         val dispatched = handleRwLock.read {
             val h = mpvHandle ?: return@read false
             setFlagAsync(h, "pause", startPaused)
-            setDoubleAsync(h, "speed", speed.coerceIn(0.25f, 4f).toDouble())
+            setDoubleAsync(h, "speed", speed.coerceIn(0.15f, 8f).toDouble())
             setFlagAsync(h, "mute", muted)
             setDoubleAsync(h, "volume", (volume.coerceIn(0f, 1f) * 100.0))
             // 显式通过 loadfile options 传 start，并使用 loadToken 作为 reply_userdata 防止切段事件串台
@@ -508,11 +508,29 @@ internal class LibMpvPlaybackEngine(
         return dispatched
     }
 
+    @Volatile
+    private var lastAppliedAudioFilterSpec: String = ""
+
     fun setSpeed(rate: Float) {
-        val safe = rate.coerceIn(0.25f, 4f).toDouble()
+        val safe = rate.coerceIn(0.15f, 8f).toDouble()
         handleRwLock.read {
             val h = mpvHandle ?: return
             setDoubleAsync(h, "speed", safe)
+            api.mpv_wakeup(h)
+        }
+    }
+
+    /** 热切换 libmpv 实时音频滤镜链（`lavfi=[...]`），空串表示关闭；相同规格自动去重免冲刷音频缓冲。 */
+    fun setAudioFilter(lavfiSpec: String) {
+        val normalized = lavfiSpec.trim()
+        if (normalized == lastAppliedAudioFilterSpec) return
+        val propVal = if (normalized.isEmpty()) "" else "lavfi=[$normalized]"
+        handleRwLock.read {
+            val h = mpvHandle ?: return
+            val rc = api.mpv_set_property_string(h, "af", propVal)
+            if (rc >= 0) {
+                lastAppliedAudioFilterSpec = normalized
+            }
             api.mpv_wakeup(h)
         }
     }

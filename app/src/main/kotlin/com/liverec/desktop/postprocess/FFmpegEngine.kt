@@ -443,12 +443,14 @@ object FFmpegEngine {
         totalDurationMillis: Long = 0L,
         onProgress: (FFmpegProgress) -> Unit = {},
         onStderrTail: ((List<String>) -> Unit)? = null,
+        workingDirectory: File? = null,
     ): Boolean = withContext(Dispatchers.IO) {
         val fullCommand = listOf(ffmpegBin, "-nostdin", "-hide_banner") + args
         AppLog.i(TAG, "执行 FFmpeg 命令：${fullCommand.joinToString(" ")}")
 
         val process = try {
             ProcessBuilder(fullCommand)
+                .apply { if (workingDirectory != null) directory(workingDirectory) }
                 .redirectErrorStream(true)
                 .start()
         } catch (e: Exception) {

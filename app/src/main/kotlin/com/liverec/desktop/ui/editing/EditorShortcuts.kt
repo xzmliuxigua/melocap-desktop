@@ -128,6 +128,12 @@ enum class EditorShortcut {
     /** 切换剃刀切割工具（B） */
     TOOL_RAZOR,
 
+    /** 打包选中片段为复合片段（Ctrl+G / Alt+G） */
+    COMPOUND_PACK,
+
+    /** 解除复合片段（Ctrl+Shift+G） */
+    COMPOUND_UNPACK,
+
     /** 显示快捷键速查浮层（?） */
     SHOW_HELP,
     ;
@@ -161,7 +167,9 @@ enum class EditorShortcut {
                 return if (isEscape && !ctrl && !alt) EXIT_TEXT_EDIT else null
             }
             val isX = normalized.equals("X", ignoreCase = true)
+            val isG = normalized.equals("G", ignoreCase = true)
             if (alt && !ctrl && !shift && isX) return CLEAR_MARKS
+            if (alt && !ctrl && !shift && isG) return COMPOUND_PACK
             if (alt) return null
 
             val isA = normalized.equals("A", ignoreCase = true)
@@ -230,6 +238,8 @@ enum class EditorShortcut {
                 ctrl && !shift && isS -> SAVE
                 ctrl && !shift && isB -> SPLIT
                 ctrl && !shift && isD -> DUPLICATE
+                ctrl && !shift && isG -> COMPOUND_PACK
+                ctrl && shift && isG -> COMPOUND_UNPACK
                 ctrl && !shift && normalized.equals("c", ignoreCase = true) -> COPY
                 ctrl && !shift && normalized.equals("v", ignoreCase = true) -> PASTE
                 !ctrl && shift && isM -> ADD_MARKER
@@ -280,6 +290,7 @@ enum class EditorShortcut {
                 return if (key == Key.Escape && !ctrl && !alt) EXIT_TEXT_EDIT else null
             }
             if (alt && !ctrl && !shift && key == Key.X) return CLEAR_MARKS
+            if (alt && !ctrl && !shift && key == Key.G) return COMPOUND_PACK
             if (alt) return null
             return when {
                 ctrl && key == Key.Z -> if (shift) REDO else UNDO
@@ -288,6 +299,8 @@ enum class EditorShortcut {
                 ctrl && !shift && key == Key.S -> SAVE
                 ctrl && !shift && key == Key.B -> SPLIT
                 ctrl && !shift && key == Key.D -> DUPLICATE
+                ctrl && !shift && key == Key.G -> COMPOUND_PACK
+                ctrl && shift && key == Key.G -> COMPOUND_UNPACK
                 ctrl && !shift && key == Key.C -> COPY
                 ctrl && !shift && key == Key.V -> PASTE
                 !ctrl && shift && key == Key.M -> ADD_MARKER

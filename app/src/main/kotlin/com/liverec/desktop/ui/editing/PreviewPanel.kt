@@ -300,6 +300,8 @@ fun PreviewPanel(
     onSelectTextOverlay: ((String) -> Unit)? = null,
     onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
     hasAnyTransitions: Boolean = true,
+    videoTransformProvider: (() -> ClipTransformSettings)? = null,
+    resolveLutFile: ((String) -> java.io.File?)? = null,
 ) {
     val readPlayhead: () -> Long = playheadMsProvider ?: { playheadMs }
     PreviewPanelShell(
@@ -376,6 +378,8 @@ fun PreviewPanel(
             onSelectTextOverlay = onSelectTextOverlay,
             onMoveTextOverlayPosition = onMoveTextOverlayPosition,
             hasAnyTransitions = hasAnyTransitions,
+            videoTransformProvider = videoTransformProvider,
+            resolveLutFile = resolveLutFile,
         )
     }
 }
@@ -533,6 +537,8 @@ private fun PreviewVideoViewport(
     onSelectTextOverlay: ((String) -> Unit)? = null,
     onMoveTextOverlayPosition: ((id: String, posX: Float, posY: Float) -> Unit)? = null,
     hasAnyTransitions: Boolean = true,
+    videoTransformProvider: (() -> ClipTransformSettings)? = null,
+    resolveLutFile: ((String) -> java.io.File?)? = null,
 ) {
     // 视频帧仅在独立 Canvas 绘制期读取；宽高和有无帧通过 derivedStateOf 隔离，避免 30fps 帧更新连带重组弹幕与字幕叠层
     val contentSize by remember(frameState, skiaFrameState, canvasWidth, canvasHeight, lockCanvasAspect) {
@@ -554,6 +560,7 @@ private fun PreviewVideoViewport(
     // 视频预览视口底色保持纯黑以保画面对比度，空态文案用浅色保证深/浅主题下都清晰可读
     val onVideoInk = Color.White.copy(alpha = 0.72f)
     val cleanTransform = remember(videoTransform) { sanitizeClipTransform(videoTransform) }
+    val latestVideoTransformProvider by rememberUpdatedState(videoTransformProvider)
     val cleanColorAdjust = remember(videoColorAdjust) { sanitizeClipColorAdjust(videoColorAdjust) }
     val skiaColorMatrixValues = remember(cleanColorAdjust) { buildSkiaColorMatrix(cleanColorAdjust) }
     val skiaColorFilter = remember(skiaColorMatrixValues) {
@@ -571,6 +578,25 @@ private fun PreviewVideoViewport(
             composeMat[19] *= 255f
             ColorFilter.colorMatrix(ColorMatrix(composeMat))
         }
+    }
+    val resolvedLut = remember(cleanColorAdjust.filterPresetId, cleanColorAdjust.lutRef, resolveLutFile) {
+        when {
+            !cleanColorAdjust.lutRef.isNullOrBlank() ->
+                resolveLutFile?.invoke(cleanColorAdjust.lutRef)?.let(com.liverec.desktop.editing.LutPresets::parseCubeFile)
+            !cleanColorAdjust.filterPresetId.isNullOrBlank() ->
+                com.liverec.desktop.editing.LutPresets.generatePresetLut(cleanColorAdjust.filterPresetId)
+            else -> null
+        }
+    }
+    val skiaLutFilter = remember(resolvedLut, cleanColorAdjust.filterIntensity) {
+        if (resolvedLut != null && cleanColorAdjust.filterIntensity > 0.001f) {
+            com.liverec.desktop.editing.LutPresets.createSkiaLutImageFilter(resolvedLut, cleanColorAdjust.filterIntensity)
+        } else {
+            null
+        }
+    }
+    DisposableEffect(skiaLutFilter) {
+        onDispose { skiaLutFilter?.close() }
     }
     val skiaSharpenFilter = remember(cleanColorAdjust.sharpen) {
         val sh = cleanColorAdjust.sharpen
@@ -599,6 +625,17 @@ private fun PreviewVideoViewport(
     DisposableEffect(skiaSharpenFilter) {
         onDispose { skiaSharpenFilter?.close() }
     }
+    val skiaComposedPostFilter = remember(skiaLutFilter, skiaSharpenFilter) {
+        when {
+            skiaLutFilter != null && skiaSharpenFilter != null ->
+                runCatching { SkiaImageFilter.makeCompose(skiaSharpenFilter, skiaLutFilter) }.getOrNull()
+            else -> null
+        }
+    }
+    DisposableEffect(skiaComposedPostFilter) {
+        onDispose { skiaComposedPostFilter?.close() }
+    }
+    val effectiveSkiaImageFilter = skiaComposedPostFilter ?: skiaSharpenFilter ?: skiaLutFilter
     var viewportPixelSize by remember { mutableStateOf(IntSize.Zero) }
     val blurSigma = remember(cleanTransform.backgroundMode, viewportPixelSize) {
         if (cleanTransform.backgroundMode != ClipBackgroundMode.BLUR) 0f
@@ -743,7 +780,7 @@ private fun PreviewVideoViewport(
     ) {
         when {
             hasFrame -> Canvas(modifier = Modifier.fillMaxSize()) {
-                val t = cleanTransform
+                val t = latestVideoTransformProvider?.invoke()?.let(::sanitizeClipTransform) ?: cleanTransform
                 val sf = skiaFrameState?.value
                 if (sf != null) {
                     if (sf.width <= 0 || sf.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
@@ -787,7 +824,7 @@ private fun PreviewVideoViewport(
                                     dstWidth = fitRect.width,
                                     dstHeight = fitRect.height,
                                     colorFilter = skiaColorFilter,
-                                    imageFilter = skiaSharpenFilter,
+                                    imageFilter = effectiveSkiaImageFilter,
                                     alpha = 1f,
                                 )
                             } else {
@@ -811,7 +848,7 @@ private fun PreviewVideoViewport(
                                         dstWidth = fitRect.width,
                                         dstHeight = fitRect.height,
                                         colorFilter = skiaColorFilter,
-                                        imageFilter = skiaSharpenFilter,
+                                        imageFilter = effectiveSkiaImageFilter,
                                         alpha = t.opacity,
                                     )
                                 } finally {
@@ -1094,8 +1131,13 @@ private fun PreviewVideoViewport(
         }
 
         if (kotlin.math.abs(shuttleSpeed) > 0.05f) {
-            val mag = kotlin.math.abs(shuttleSpeed).roundToInt().coerceAtLeast(1)
-            val badgeText = if (shuttleSpeed > 0f) "▶▶ ${mag}×" else "◀◀ -${mag}×"
+            val absMag = kotlin.math.abs(shuttleSpeed)
+            val magText = if (absMag < 0.95f) {
+                String.format(java.util.Locale.US, "%.1f", absMag)
+            } else {
+                absMag.roundToInt().coerceAtLeast(1).toString()
+            }
+            val badgeText = if (shuttleSpeed > 0f) "▶▶ ${magText}×" else "◀◀ -${magText}×"
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -1497,6 +1539,44 @@ private fun PreviewSubtitleLayer(
 ) {
     val track = remember(subtitleCues) { SubtitleTrack(subtitleCues) }
     val currentPlayheadProvider by rememberUpdatedState(playheadMsProvider)
+    val cleanSubStyle = remember(subtitleStyle) { subtitleStyle.sanitized() }
+    val useSkiaFancyKaraoke = !subtitleAdjusting &&
+        com.liverec.desktop.editing.KaraokeSubtitleStreamSession.shouldUseSkiaSubtitleStream(cleanSubStyle)
+    if (useSkiaFancyKaraoke) {
+        Canvas(modifier = modifier) {
+            if (size.width <= 1f || size.height <= 1f) return@Canvas
+            val nowMs = currentPlayheadProvider()
+            val cue = track.at(nowMs) ?: return@Canvas
+            val contentRect = computePreviewVideoContentRect(size.width, size.height, frameWidth, frameHeight)
+            if (contentRect.width <= 4f || contentRect.height <= 4f) return@Canvas
+            val span = (cue.endMillis - cue.startMillis).coerceAtLeast(1L)
+            val progress = ((nowMs - cue.startMillis).toDouble() / span.toDouble()).toFloat().coerceIn(0f, 1f)
+            val fontSizePx = (contentRect.height * (cleanSubStyle.fontSizeSp.toFloat() / 360f)).coerceIn(12f, 84f)
+            val native = drawContext.canvas.nativeCanvas
+            val saved = native.save()
+            try {
+                native.translate(contentRect.left, contentRect.top)
+                com.liverec.desktop.editing.FancyTextSkiaRenderer.renderKaraokeSubtitleToCanvas(
+                    canvas = native,
+                    cueText = cue.source,
+                    translationText = cue.translation,
+                    progress = progress,
+                    mode = com.liverec.desktop.editing.KaraokeMode.fromKey(cleanSubStyle.karaokeMode),
+                    preset = com.liverec.desktop.editing.FancyTextPreset.fromId(cleanSubStyle.fancyPresetId),
+                    fontSizePx = fontSizePx,
+                    primaryColorArgb = cleanSubStyle.textColorArgb.toInt(),
+                    highlightColorArgb = cleanSubStyle.highlightColorArgb.toInt(),
+                    bgAlpha = (cleanSubStyle.bgOpacityPercent / 100f).coerceIn(0f, 1f),
+                    canvasWidth = contentRect.width.roundToInt().coerceAtLeast(2),
+                    canvasHeight = contentRect.height.roundToInt().coerceAtLeast(2),
+                    yAnchorFraction = (cleanSubStyle.posYPercent / 100f).coerceIn(0.08f, 0.94f),
+                )
+            } finally {
+                native.restoreToCount(saved)
+            }
+        }
+        return
+    }
     val activeCue by remember(track) {
         derivedStateOf { track.at(currentPlayheadProvider()) }
     }

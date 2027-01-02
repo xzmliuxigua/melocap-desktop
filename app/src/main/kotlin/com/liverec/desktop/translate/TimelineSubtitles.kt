@@ -44,11 +44,17 @@ fun mapSliceSubtitles(slices: List<ExportSlice>, ffmpegBin: String): List<Subtit
 private fun remapSliceCues(cues: List<SubtitleCue>, slice: ExportSlice): List<SubtitleCue> {
     if (cues.isEmpty()) return emptyList()
     val speed = sanitizeSpeed(slice.speed)
-    if (!slice.reversed && speed == 1f) {
+    val curve = slice.speedCurve
+    if (!slice.reversed && curve == null && speed == 1f) {
         return remapCues(cues, listOf(SubtitleRange(slice.inMillis, slice.outMillis, slice.atMillis)))
     }
     val outDur = slice.durationMillis
     val srcLen = slice.sourceDurationMillis
+    fun mapSrcOffset(off: Long): Long = if (curve != null) {
+        curve.sourceToTimelineMillis(off.coerceIn(0L, srcLen), srcLen).coerceIn(0L, outDur)
+    } else {
+        scaledOffsetMillis(off.coerceIn(0L, srcLen), speed).coerceIn(0L, outDur)
+    }
     return cues.mapNotNull { cue ->
         val start = maxOf(cue.startMillis, slice.inMillis)
         val end = minOf(cue.endMillis, slice.outMillis)
@@ -56,11 +62,9 @@ private fun remapSliceCues(cues: List<SubtitleCue>, slice: ExportSlice): List<Su
         val (outStart, outEnd) = if (slice.reversed) {
             val revStart = (slice.outMillis - end).coerceIn(0L, srcLen)
             val revEnd = (slice.outMillis - start).coerceIn(revStart, srcLen)
-            (slice.atMillis + scaledOffsetMillis(revStart, speed).coerceIn(0L, outDur)) to
-                (slice.atMillis + scaledOffsetMillis(revEnd, speed).coerceIn(0L, outDur))
+            (slice.atMillis + mapSrcOffset(revStart)) to (slice.atMillis + mapSrcOffset(revEnd))
         } else {
-            (slice.atMillis + scaledOffsetMillis(start - slice.inMillis, speed)) to
-                (slice.atMillis + scaledOffsetMillis(end - slice.inMillis, speed))
+            (slice.atMillis + mapSrcOffset(start - slice.inMillis)) to (slice.atMillis + mapSrcOffset(end - slice.inMillis))
         }
         if (outEnd <= outStart) null else cue.copy(startMillis = outStart, endMillis = outEnd)
     }.sortedWith(compareBy<SubtitleCue> { it.startMillis }.thenBy { it.endMillis })

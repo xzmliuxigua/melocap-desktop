@@ -120,23 +120,31 @@ import com.liverec.desktop.data.DanmakuFilterConfig
 import com.liverec.desktop.data.DanmakuStyleConfig
 import com.liverec.desktop.data.SubtitleStyleConfig
 import com.liverec.desktop.editing.ClipAspectRatio
+import com.liverec.desktop.editing.ClipAudioDucking
+import com.liverec.desktop.editing.ClipAudioEnhance
 import com.liverec.desktop.editing.ClipAudioSegment
 import com.liverec.desktop.editing.ClipBackgroundMode
 import com.liverec.desktop.editing.ClipCanvasSettings
 import com.liverec.desktop.editing.ClipColorAdjust
+import com.liverec.desktop.editing.ClipCompoundClip
 import com.liverec.desktop.editing.ClipExportOptions
 import com.liverec.desktop.editing.ClipExportQuality
 import com.liverec.desktop.editing.ClipFpsPreset
+import com.liverec.desktop.editing.ClipKeyframes
 import com.liverec.desktop.editing.ClipMarker
 import com.liverec.desktop.editing.ClipPipOverlay
 import com.liverec.desktop.editing.ClipProject
 import com.liverec.desktop.editing.ClipResolutionPreset
 import com.liverec.desktop.editing.ClipSegment
+import com.liverec.desktop.editing.ClipSpeedCurve
 import com.liverec.desktop.editing.ClipTextOverlay
 import com.liverec.desktop.editing.ClipTransformSettings
 import com.liverec.desktop.editing.ClipTransition
 import com.liverec.desktop.editing.ClipTransitionType
+import com.liverec.desktop.editing.CompoundClipsLogic
 import com.liverec.desktop.editing.DEFAULT_TRANSITION_MILLIS
+import com.liverec.desktop.editing.KeyframeEasing
+import com.liverec.desktop.editing.KeyframeProperty
 import com.liverec.desktop.editing.MIN_TRANSITION_MILLIS
 import com.liverec.desktop.editing.effectiveTransitionBetween
 import com.liverec.desktop.editing.maxTransitionMillisBetween
@@ -504,6 +512,17 @@ fun InspectorPanel(
     onJumpToMarker: ((Long) -> Unit)? = null,
     onDeleteMarker: ((String) -> Unit)? = null,
     onDetachAudioById: ((segmentId: String) -> Unit)? = null,
+    compoundClips: List<ClipCompoundClip> = emptyList(),
+    onPackCompoundClip: (() -> Unit)? = null,
+    onToggleCompoundCollapsed: ((compoundId: String) -> Unit)? = null,
+    onUnpackCompoundClip: ((compoundId: String) -> Unit)? = null,
+    onSegmentKeyframesChangeById: ((segmentId: String, keyframes: ClipKeyframes) -> Unit)? = null,
+    onVideoSpeedCurveChangeById: ((segmentId: String, speedCurve: ClipSpeedCurve?) -> Unit)? = null,
+    onVideoAudioEnhanceChangeById: ((segmentId: String, enhance: ClipAudioEnhance) -> Unit)? = null,
+    onAudioEnhanceChange: ((audioId: String, enhance: ClipAudioEnhance) -> Unit)? = null,
+    onAudioDuckingChange: ((audioId: String, ducking: ClipAudioDucking) -> Unit)? = null,
+    onAudioKeyframesChange: ((audioId: String, keyframes: ClipKeyframes) -> Unit)? = null,
+    onImportCubeLutById: ((segmentId: String) -> Unit)? = null,
 ) {
     val segment = segments.getOrNull(selectedIndex)
     var currentTab by remember { mutableStateOf(activeTab) }
@@ -684,6 +703,8 @@ fun InspectorPanel(
                                     onUpdate = onUpdateTextOverlay,
                                     onDelete = onDeleteTextOverlay,
                                     onTextEditingChange = onTextEditingChange,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onSeekPlayhead = onSeekToMillis,
                                 )
                             } else if (activePipOverlay != null && onUpdatePipOverlay != null && onDeletePipOverlay != null) {
                                 PipOverlayDetailsCard(
@@ -691,6 +712,8 @@ fun InspectorPanel(
                                     title = selectedPipTitle,
                                     onUpdate = onUpdatePipOverlay,
                                     onDelete = onDeletePipOverlay,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onSeekPlayhead = onSeekToMillis,
                                 )
                             } else if (seamPrev != null && seamNext != null && onTransitionChange != null) {
                                 TransitionDetails(
@@ -708,6 +731,11 @@ fun InspectorPanel(
                                     onFadesChange = onAudioFadesChange,
                                     onStartChange = onAudioStartChange,
                                     onDisabledChange = onAudioDisabledChange,
+                                    onEnhanceChange = onAudioEnhanceChange,
+                                    onDuckingChange = onAudioDuckingChange,
+                                    onKeyframesChange = onAudioKeyframesChange,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onSeekPlayhead = onSeekToMillis,
                                 )
                             } else if (segment == null) {
                                 if (onCanvasSettingsChange != null) {
@@ -729,6 +757,7 @@ fun InspectorPanel(
                                         onBatchDisable = onBatchDisable,
                                         onBatchDuplicate = onBatchDuplicate,
                                         onBatchDelete = onBatchDelete,
+                                        onPackCompoundClip = onPackCompoundClip,
                                         onClearMultiSelect = onClearMultiSelect,
                                     )
                                 }
@@ -768,6 +797,15 @@ fun InspectorPanel(
                                     onEditTransitionOut = onSelectTransition?.takeIf { selectedIndex in 0 until segments.lastIndex }
                                         ?.let { handler -> { handler(selectedIndex) } },
                                     onDetachAudioById = onDetachAudioById,
+                                    ownerCompound = CompoundClipsLogic.findBySegmentId(compoundClips, segment.id),
+                                    onToggleCompoundCollapsed = onToggleCompoundCollapsed,
+                                    onUnpackCompoundClip = onUnpackCompoundClip,
+                                    onSegmentKeyframesChangeById = onSegmentKeyframesChangeById,
+                                    onVideoSpeedCurveChangeById = onVideoSpeedCurveChangeById,
+                                    onVideoAudioEnhanceChangeById = onVideoAudioEnhanceChangeById,
+                                    onImportCubeLutById = onImportCubeLutById,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onSeekPlayhead = onSeekToMillis,
                                 )
                             }
                         }
@@ -1052,6 +1090,11 @@ private fun OverlayInspectorTab(
         style = subtitleStyle,
         onChange = onSubtitleStyleChange,
         useEditorPalette = true,
+    )
+
+    KaraokeSubtitleStyleSection(
+        style = subtitleStyle,
+        onUpdateStyle = onSubtitleStyleChange,
     )
 
     Row(
@@ -1638,6 +1681,7 @@ private fun BatchSelectionCard(
     onBatchDisable: (() -> Unit)?,
     onBatchDuplicate: (() -> Unit)?,
     onBatchDelete: () -> Unit,
+    onPackCompoundClip: (() -> Unit)? = null,
     onClearMultiSelect: (() -> Unit)?,
 ) {
     InspectorCardGroup {
@@ -1666,6 +1710,9 @@ private fun BatchSelectionCard(
             horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
+            if (onPackCompoundClip != null) {
+                InspectorChip(label = tr("打包复合片段 (Ctrl+G)"), selected = false, onClick = onPackCompoundClip)
+            }
             if (onBatchMute != null) {
                 InspectorChip(label = tr("批量静音 (M)"), selected = false, onClick = onBatchMute)
             }
@@ -1717,7 +1764,51 @@ private fun SegmentDetails(
     nextSegment: ClipSegment? = null,
     onEditTransitionOut: (() -> Unit)? = null,
     onDetachAudioById: ((segmentId: String) -> Unit)? = null,
+    ownerCompound: ClipCompoundClip? = null,
+    onToggleCompoundCollapsed: ((compoundId: String) -> Unit)? = null,
+    onUnpackCompoundClip: ((compoundId: String) -> Unit)? = null,
+    onSegmentKeyframesChangeById: ((segmentId: String, keyframes: ClipKeyframes) -> Unit)? = null,
+    onVideoSpeedCurveChangeById: ((segmentId: String, speedCurve: ClipSpeedCurve?) -> Unit)? = null,
+    onVideoAudioEnhanceChangeById: ((segmentId: String, enhance: ClipAudioEnhance) -> Unit)? = null,
+    onImportCubeLutById: ((segmentId: String) -> Unit)? = null,
+    readPlayheadMs: () -> Long = { offsetMs },
+    onSeekPlayhead: ((Long) -> Unit)? = null,
 ) {
+    if (ownerCompound != null && (onToggleCompoundCollapsed != null || onUnpackCompoundClip != null)) {
+        InspectorCardGroup {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = tr("复合片段 · {0} ({1}段)", ownerCompound.name, ownerCompound.segmentIds.size),
+                    color = EditorColors.Accent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (onToggleCompoundCollapsed != null) {
+                    InspectorChip(
+                        label = if (ownerCompound.collapsed) tr("展开内部精修") else tr("折叠收纳"),
+                        selected = !ownerCompound.collapsed,
+                        onClick = { onToggleCompoundCollapsed(ownerCompound.id) },
+                    )
+                }
+                if (onUnpackCompoundClip != null) {
+                    InspectorChip(
+                        label = tr("解包 (Ctrl+Shift+G)"),
+                        selected = false,
+                        onClick = { onUnpackCompoundClip(ownerCompound.id) },
+                    )
+                }
+            }
+        }
+    }
     // 1. 片段核心摘要置顶：无需滑到底部即可核对段位、时长与素材区间
     InspectorCardGroup {
         InfoRow(
@@ -1812,6 +1903,18 @@ private fun SegmentDetails(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
+                            if (onSegmentKeyframesChangeById != null) {
+                                KeyframeDiamondControls(
+                                    property = KeyframeProperty.VOLUME,
+                                    keyframes = segment.keyframes,
+                                    segmentStartMs = offsetMs,
+                                    segmentDurationMs = segment.durationMillis,
+                                    currentValue = effectiveVolume,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onUpdateKeyframes = { kf -> onSegmentKeyframesChangeById(segment.id, kf) },
+                                    onSeekPlayhead = onSeekPlayhead,
+                                )
+                            }
                             Text(
                                 text = if (shownMuted) tr("已静音") else "${(shownVol * 100f).roundToInt()}%",
                                 color = if (shownMuted) EditorColors.Danger else EditorColors.Accent,
@@ -1909,6 +2012,14 @@ private fun SegmentDetails(
                             draftMuted = null
                             if (finalVol != null && finalMuted != null) {
                                 onVideoAudioSpeedChangeById(segment.id, finalVol, finalMuted, segment.speed)
+                                if (onSegmentKeyframesChangeById != null && segment.keyframes.hasTrack(KeyframeProperty.VOLUME)) {
+                                    val localMs = (readPlayheadMs() - offsetMs).coerceIn(0L, segment.durationMillis)
+                                    val effVal = if (finalMuted) 0f else finalVol
+                                    onSegmentKeyframesChangeById(
+                                        segment.id,
+                                        segment.keyframes.withPoint(KeyframeProperty.VOLUME, localMs, effVal, KeyframeEasing.EASE_IN_OUT),
+                                    )
+                                }
                             }
                         },
                         valueRange = 0f..2f,
@@ -1955,38 +2066,78 @@ private fun SegmentDetails(
                     }
                 }
 
-                // 倍速选择
+                if (onVideoAudioEnhanceChangeById != null) {
+                    AudioEnhanceAndDuckingSection(
+                        enhance = segment.audioEnhance,
+                        onChangeEnhance = { nextEnh -> onVideoAudioEnhanceChangeById(segment.id, nextEnh) },
+                    )
+                }
+
+                // 倍速选择（支持常规匀变速与曲线变速双向切换）
                 InspectorCardGroup {
+                    var curveSpeedTab by remember(segment.id) { mutableStateOf(segment.speedCurve != null) }
+                    LaunchedEffect(segment.speedCurve != null) {
+                        if (segment.speedCurve != null) curveSpeedTab = true
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(tr("倍速"), color = EditorColors.TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                        Text(
-                            text = formatSpeedLabel(segment.speed),
-                            color = EditorColors.Accent,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            style = TabularNumberStyle,
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            if (onVideoSpeedCurveChangeById != null) {
+                                ProMiniChip(
+                                    label = tr("常规"),
+                                    selected = !curveSpeedTab,
+                                    onClick = { curveSpeedTab = false },
+                                )
+                                ProMiniChip(
+                                    label = tr("曲线"),
+                                    selected = curveSpeedTab,
+                                    onClick = { curveSpeedTab = true },
+                                )
+                            } else {
+                                Text(
+                                    text = formatSpeedLabel(segment.speed),
+                                    color = EditorColors.Accent,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = TabularNumberStyle,
+                                )
+                            }
+                        }
                     }
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        SPEED_PRESETS.forEach { preset ->
-                            val selected = abs(segment.speed - preset) < 0.01f
-                            InspectorChip(
-                                label = formatSpeedLabel(preset),
-                                selected = selected,
-                                onClick = {
-                                    if (!selected) {
-                                        onVideoAudioSpeedChangeById(segment.id, segment.volume, segment.muted, preset)
-                                    }
-                                },
-                            )
+                    if (curveSpeedTab && onVideoSpeedCurveChangeById != null) {
+                        SpeedCurveEditorSection(
+                            sourceDurationMillis = (segment.outMillis - segment.inMillis).coerceAtLeast(1L),
+                            speedCurve = segment.speedCurve,
+                            onChangeCurve = { nextCurve -> onVideoSpeedCurveChangeById(segment.id, nextCurve) },
+                        )
+                    } else {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            SPEED_PRESETS.forEach { preset ->
+                                val selected = segment.speedCurve == null && abs(segment.speed - preset) < 0.01f
+                                InspectorChip(
+                                    label = formatSpeedLabel(preset),
+                                    selected = selected,
+                                    onClick = {
+                                        if (segment.speedCurve != null) {
+                                            onVideoSpeedCurveChangeById?.invoke(segment.id, null)
+                                        }
+                                        if (!selected) {
+                                            onVideoAudioSpeedChangeById(segment.id, segment.volume, segment.muted, preset)
+                                        }
+                                    },
+                                )
+                            }
                         }
                     }
                 }
@@ -2124,6 +2275,10 @@ private fun SegmentDetails(
         is ClipSegment.Video -> segment.colorAdjust
         is ClipSegment.Still -> segment.colorAdjust
     }
+    val segmentKeyframes = when (segment) {
+        is ClipSegment.Video -> segment.keyframes
+        is ClipSegment.Still -> segment.keyframes
+    }
     if (hasTransformSection) {
         key(segment.id) {
             VideoTransformSection(
@@ -2133,6 +2288,12 @@ private fun SegmentDetails(
                 onCommit = onTransformCommit!!,
                 onPreviewCancel = onTransformPreviewCancel,
                 showDivider = hasColorAdjustSection || hasSubRecognizeSection,
+                segmentStartMs = offsetMs,
+                segmentDurationMs = segment.durationMillis,
+                keyframes = segmentKeyframes,
+                onUpdateKeyframes = onSegmentKeyframesChangeById?.let { cb -> { kf -> cb(segment.id, kf) } },
+                readPlayheadMs = readPlayheadMs,
+                onSeekPlayhead = onSeekPlayhead,
             )
         }
     }
@@ -2145,6 +2306,7 @@ private fun SegmentDetails(
                 onCommit = onColorAdjustCommit!!,
                 onPreviewCancel = onColorAdjustPreviewCancel,
                 showDivider = hasSubRecognizeSection || (nextSegment != null && onEditTransitionOut != null),
+                onImportCubeLut = onImportCubeLutById?.let { cb -> { cb(segment.id) } },
             )
         }
     }
@@ -2247,8 +2409,14 @@ private fun VideoTransformSection(
     onCommit: (segmentId: String, transform: ClipTransformSettings) -> Unit,
     onPreviewCancel: ((segmentId: String) -> Unit)? = null,
     showDivider: Boolean,
+    segmentStartMs: Long = 0L,
+    segmentDurationMs: Long = 0L,
+    keyframes: ClipKeyframes = ClipKeyframes.EMPTY,
+    onUpdateKeyframes: ((ClipKeyframes) -> Unit)? = null,
+    readPlayheadMs: () -> Long = { segmentStartMs },
+    onSeekPlayhead: ((Long) -> Unit)? = null,
 ) {
-    var expanded by remember(segmentId) { mutableStateOf(!transform.isDefault) }
+    var expanded by remember(segmentId) { mutableStateOf(!transform.isDefault || !keyframes.isEmpty) }
     var draft by remember(segmentId, transform) { mutableStateOf(sanitizeClipTransform(transform)) }
     val latestCancel by rememberUpdatedState(onPreviewCancel)
     DisposableEffect(segmentId) {
@@ -2261,10 +2429,14 @@ private fun VideoTransformSection(
         onPreview?.invoke(segmentId, clean)
     }
 
-    fun commit(next: ClipTransformSettings) {
+    fun commit(next: ClipTransformSettings, autoKeyProp: KeyframeProperty? = null, autoKeyVal: Float? = null) {
         val clean = sanitizeClipTransform(next)
         draft = clean
         onCommit(segmentId, clean)
+        if (autoKeyProp != null && autoKeyVal != null && onUpdateKeyframes != null && keyframes.hasTrack(autoKeyProp)) {
+            val localMs = (readPlayheadMs() - segmentStartMs).coerceIn(0L, segmentDurationMs.coerceAtLeast(0L))
+            onUpdateKeyframes(keyframes.withPoint(autoKeyProp, localMs, autoKeyVal, KeyframeEasing.EASE_IN_OUT))
+        }
     }
 
     InspectorCardGroup(showDivider = showDivider) {
@@ -2342,7 +2514,21 @@ private fun VideoTransformSection(
                     value = draft.scale.coerceIn(0.1f, 4.0f),
                     valueRange = 0.1f..4.0f,
                     onValueChange = { pushPreview(draft.copy(scale = it)) },
-                    onValueChangeFinished = { commit(draft) },
+                    onValueChangeFinished = { commit(draft, KeyframeProperty.SCALE, draft.scale) },
+                    trailingHeader = onUpdateKeyframes?.let { cb ->
+                        {
+                            KeyframeDiamondControls(
+                                property = KeyframeProperty.SCALE,
+                                keyframes = keyframes,
+                                segmentStartMs = segmentStartMs,
+                                segmentDurationMs = segmentDurationMs,
+                                currentValue = draft.scale,
+                                readPlayheadMs = readPlayheadMs,
+                                onUpdateKeyframes = cb,
+                                onSeekPlayhead = onSeekPlayhead,
+                            )
+                        }
+                    },
                 )
                 InspectorLabeledSlider(
                     label = tr("水平位置"),
@@ -2350,7 +2536,21 @@ private fun VideoTransformSection(
                     value = draft.offsetX.coerceIn(-1f, 1f),
                     valueRange = -1f..1f,
                     onValueChange = { pushPreview(draft.copy(offsetX = it)) },
-                    onValueChangeFinished = { commit(draft) },
+                    onValueChangeFinished = { commit(draft, KeyframeProperty.OFFSET_X, draft.offsetX) },
+                    trailingHeader = onUpdateKeyframes?.let { cb ->
+                        {
+                            KeyframeDiamondControls(
+                                property = KeyframeProperty.OFFSET_X,
+                                keyframes = keyframes,
+                                segmentStartMs = segmentStartMs,
+                                segmentDurationMs = segmentDurationMs,
+                                currentValue = draft.offsetX,
+                                readPlayheadMs = readPlayheadMs,
+                                onUpdateKeyframes = cb,
+                                onSeekPlayhead = onSeekPlayhead,
+                            )
+                        }
+                    },
                 )
                 InspectorLabeledSlider(
                     label = tr("垂直位置"),
@@ -2358,7 +2558,21 @@ private fun VideoTransformSection(
                     value = draft.offsetY.coerceIn(-1f, 1f),
                     valueRange = -1f..1f,
                     onValueChange = { pushPreview(draft.copy(offsetY = it)) },
-                    onValueChangeFinished = { commit(draft) },
+                    onValueChangeFinished = { commit(draft, KeyframeProperty.OFFSET_Y, draft.offsetY) },
+                    trailingHeader = onUpdateKeyframes?.let { cb ->
+                        {
+                            KeyframeDiamondControls(
+                                property = KeyframeProperty.OFFSET_Y,
+                                keyframes = keyframes,
+                                segmentStartMs = segmentStartMs,
+                                segmentDurationMs = segmentDurationMs,
+                                currentValue = draft.offsetY,
+                                readPlayheadMs = readPlayheadMs,
+                                onUpdateKeyframes = cb,
+                                onSeekPlayhead = onSeekPlayhead,
+                            )
+                        }
+                    },
                 )
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     InspectorLabeledSlider(
@@ -2367,7 +2581,21 @@ private fun VideoTransformSection(
                         value = draft.rotationDeg.coerceIn(-180f, 180f),
                         valueRange = -180f..180f,
                         onValueChange = { pushPreview(draft.copy(rotationDeg = it)) },
-                        onValueChangeFinished = { commit(draft) },
+                        onValueChangeFinished = { commit(draft, KeyframeProperty.ROTATION, draft.rotationDeg) },
+                        trailingHeader = onUpdateKeyframes?.let { cb ->
+                            {
+                                KeyframeDiamondControls(
+                                    property = KeyframeProperty.ROTATION,
+                                    keyframes = keyframes,
+                                    segmentStartMs = segmentStartMs,
+                                    segmentDurationMs = segmentDurationMs,
+                                    currentValue = draft.rotationDeg,
+                                    readPlayheadMs = readPlayheadMs,
+                                    onUpdateKeyframes = cb,
+                                    onSeekPlayhead = onSeekPlayhead,
+                                )
+                            }
+                        },
                     )
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2376,22 +2604,22 @@ private fun VideoTransformSection(
                         InspectorChip(
                             label = "-90°",
                             selected = abs(draft.rotationDeg + 90f) < 0.5f,
-                            onClick = { commit(draft.copy(rotationDeg = -90f)) },
+                            onClick = { commit(draft.copy(rotationDeg = -90f), KeyframeProperty.ROTATION, -90f) },
                         )
                         InspectorChip(
                             label = "0°",
                             selected = abs(draft.rotationDeg) < 0.5f,
-                            onClick = { commit(draft.copy(rotationDeg = 0f)) },
+                            onClick = { commit(draft.copy(rotationDeg = 0f), KeyframeProperty.ROTATION, 0f) },
                         )
                         InspectorChip(
                             label = "+90°",
                             selected = abs(draft.rotationDeg - 90f) < 0.5f,
-                            onClick = { commit(draft.copy(rotationDeg = 90f)) },
+                            onClick = { commit(draft.copy(rotationDeg = 90f), KeyframeProperty.ROTATION, 90f) },
                         )
                         InspectorChip(
                             label = "180°",
                             selected = abs(abs(draft.rotationDeg) - 180f) < 0.5f,
-                            onClick = { commit(draft.copy(rotationDeg = 180f)) },
+                            onClick = { commit(draft.copy(rotationDeg = 180f), KeyframeProperty.ROTATION, 180f) },
                         )
                     }
                 }
@@ -2401,7 +2629,21 @@ private fun VideoTransformSection(
                     value = draft.opacity.coerceIn(0f, 1f),
                     valueRange = 0f..1f,
                     onValueChange = { pushPreview(draft.copy(opacity = it)) },
-                    onValueChangeFinished = { commit(draft) },
+                    onValueChangeFinished = { commit(draft, KeyframeProperty.OPACITY, draft.opacity) },
+                    trailingHeader = onUpdateKeyframes?.let { cb ->
+                        {
+                            KeyframeDiamondControls(
+                                property = KeyframeProperty.OPACITY,
+                                keyframes = keyframes,
+                                segmentStartMs = segmentStartMs,
+                                segmentDurationMs = segmentDurationMs,
+                                currentValue = draft.opacity,
+                                readPlayheadMs = readPlayheadMs,
+                                onUpdateKeyframes = cb,
+                                onSeekPlayhead = onSeekPlayhead,
+                            )
+                        }
+                    },
                 )
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2455,6 +2697,7 @@ private fun VideoColorAdjustSection(
     onCommit: (segmentId: String, colorAdjust: ClipColorAdjust) -> Unit,
     onPreviewCancel: ((segmentId: String) -> Unit)? = null,
     showDivider: Boolean,
+    onImportCubeLut: (() -> Unit)? = null,
 ) {
     var expanded by remember(segmentId) { mutableStateOf(!colorAdjust.isDefault) }
     var draft by remember(segmentId, colorAdjust) { mutableStateOf(sanitizeClipColorAdjust(colorAdjust)) }
@@ -2544,6 +2787,13 @@ private fun VideoColorAdjustSection(
                 modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                FilterLutPickerSection(
+                    colorAdjust = draft,
+                    onPreviewColor = { pushPreview(it) },
+                    onCommitColor = { commit(it) },
+                    onImportCubeLut = onImportCubeLut,
+                )
+                InspectorHairline()
                 InspectorLabeledSlider(
                     label = tr("亮度"),
                     valueText = formatSignedInt((draft.brightness * 100f).roundToInt()),
@@ -2597,6 +2847,7 @@ private fun InspectorLabeledSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
+    trailingHeader: (@Composable () -> Unit)? = null,
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
@@ -2605,14 +2856,20 @@ private fun InspectorLabeledSlider(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(label, color = EditorColors.TextSecondary, fontSize = 11.5.sp, maxLines = 1)
-            Text(
-                text = valueText,
-                color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
-                style = TabularNumberStyle,
-                maxLines = 1,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = valueText,
+                    color = EditorColors.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TabularNumberStyle,
+                    maxLines = 1,
+                )
+                trailingHeader?.invoke()
+            }
         }
         InspectorSlimSlider(
             value = value,
@@ -2826,6 +3083,11 @@ private fun AudioSegmentDetails(
     onFadesChange: ((audioId: String, fadeInMillis: Long, fadeOutMillis: Long) -> Unit)?,
     onStartChange: ((audioId: String, startAtMillis: Long) -> Unit)?,
     onDisabledChange: ((audioId: String, disabled: Boolean) -> Unit)?,
+    onEnhanceChange: ((audioId: String, enhance: ClipAudioEnhance) -> Unit)? = null,
+    onDuckingChange: ((audioId: String, ducking: ClipAudioDucking) -> Unit)? = null,
+    onKeyframesChange: ((audioId: String, keyframes: ClipKeyframes) -> Unit)? = null,
+    readPlayheadMs: () -> Long = { audio.startAtMillis },
+    onSeekPlayhead: ((Long) -> Unit)? = null,
 ) {
     val displayTitle = title.ifBlank { audio.source.ref.substringAfterLast('/') }
     val hasStart = onStartChange != null
@@ -2927,6 +3189,18 @@ private fun AudioSegmentDetails(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (onKeyframesChange != null) {
+                        KeyframeDiamondControls(
+                            property = KeyframeProperty.VOLUME,
+                            keyframes = audio.keyframes,
+                            segmentStartMs = audio.startAtMillis,
+                            segmentDurationMs = audio.durationMillis,
+                            currentValue = effectiveVolume,
+                            readPlayheadMs = readPlayheadMs,
+                            onUpdateKeyframes = { kf -> onKeyframesChange(audio.id, kf) },
+                            onSeekPlayhead = onSeekPlayhead,
+                        )
+                    }
                     Text(
                         text = if (shownMuted) tr("已静音") else "${(shownVol * 100f).roundToInt()}%",
                         color = if (shownMuted) EditorColors.Danger else EditorColors.Accent,
@@ -3020,6 +3294,14 @@ private fun AudioSegmentDetails(
                         (finalVol != audio.volume || finalMuted != audio.muted)
                     ) {
                         onVolumeMuteChange(audio.id, finalVol, finalMuted)
+                        if (onKeyframesChange != null && audio.keyframes.hasTrack(KeyframeProperty.VOLUME)) {
+                            val localMs = (readPlayheadMs() - audio.startAtMillis).coerceIn(0L, audio.durationMillis)
+                            val effVal = if (finalMuted) 0f else finalVol
+                            onKeyframesChange(
+                                audio.id,
+                                audio.keyframes.withPoint(KeyframeProperty.VOLUME, localMs, effVal, KeyframeEasing.EASE_IN_OUT),
+                            )
+                        }
                     }
                 },
                 valueRange = 0f..2f,
@@ -3056,6 +3338,15 @@ private fun AudioSegmentDetails(
                 },
             )
         }
+    }
+
+    if (onEnhanceChange != null || onDuckingChange != null) {
+        AudioEnhanceAndDuckingSection(
+            enhance = audio.audioEnhance,
+            onChangeEnhance = { nextEnh -> onEnhanceChange?.invoke(audio.id, nextEnh) },
+            ducking = if (onDuckingChange != null) audio.ducking else null,
+            onChangeDucking = onDuckingChange?.let { cb -> { nextDuck -> cb(audio.id, nextDuck) } },
+        )
     }
 
     if (onDisabledChange != null) {
