@@ -5,9 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -54,13 +52,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.key.Key
@@ -68,11 +63,8 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.testTag
@@ -125,7 +117,6 @@ import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppSearchField
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
-import com.liverec.desktop.ui.components.softCardShadow
 import com.liverec.desktop.ui.components.AvatarPaletteCache
 import com.liverec.desktop.ui.components.CardDragGripBadge
 import com.liverec.desktop.ui.components.DanmakuInspectorDialog
@@ -151,8 +142,12 @@ import com.liverec.desktop.ui.components.MediaLoadPanel
 import com.liverec.desktop.ui.components.MediaThumbnailPlaceholder
 import com.liverec.desktop.ui.components.MediaViewSelector
 import com.liverec.desktop.ui.components.PassAvatarBleed
+import com.liverec.desktop.ui.components.PassCardBottomDivider
+import com.liverec.desktop.ui.components.PassCardHoverState
 import com.liverec.desktop.ui.components.PlatformBadge
 import com.liverec.desktop.ui.components.PlatformBrandMotif
+import com.liverec.desktop.ui.components.passCardGlassOverlay
+import com.liverec.desktop.ui.components.passCardShell
 import com.liverec.desktop.ui.components.StatusBadgePill
 import com.liverec.desktop.ui.components.SubtitleDialog
 import com.liverec.desktop.ui.components.ThumbnailCache
@@ -162,7 +157,6 @@ import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.applyVisibleSubsetOrder
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
-import com.liverec.desktop.ui.components.drawAmbientCrystalMotion
 import com.liverec.desktop.ui.components.isDrillForwardTransition
 import com.liverec.desktop.ui.components.luminous3dCard
 import com.liverec.desktop.ui.components.pastelLightCardTint
@@ -186,7 +180,6 @@ import com.liverec.desktop.ui.theme.PlatformBrand
 import com.liverec.desktop.ui.theme.StatusColors
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -1753,36 +1746,19 @@ private fun LibraryRoomGroupsGrid(
     }
 }
 
-private val LibraryRoomHoverSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 290f)
-
-/**
- * 录播主播卡绘制期悬停状态容器：
- * 仅在 `graphicsLayer` 与 `drawWithCache` 绘制阶段读取，鼠标划过全程 0 组合期重组。
- */
-private class LibraryRoomCardHoverState {
-    val hoverAlpha = Animatable(0f)
-    var pointerX by mutableFloatStateOf(0f)
-    var pointerY by mutableFloatStateOf(0f)
-    var widthPx: Float = 1f
-    var heightPx: Float = 1f
-
-    fun normX(): Float = if (widthPx > 1f) ((pointerX / widthPx) * 2f - 1f).coerceIn(-1f, 1f) else 0f
-    fun normY(): Float = if (heightPx > 1f) ((pointerY / heightPx) * 2f - 1f).coerceIn(-1f, 1f) else 0f
-}
-
 private fun computeLibraryRoomCardSplitPx(
     cardWidthPx: Int,
     density: Density,
     isDark: Boolean,
 ): Pair<Int, Int> = with(density) {
     val maxWidthDp = cardWidthPx.toDp()
-    val avatarWidthDp = (maxWidthDp * 0.42f)
-        .coerceIn(104.dp, 190.dp)
-        .coerceAtMost((maxWidthDp - 232.dp).coerceAtLeast(76.dp))
+    val avatarWidthDp = (maxWidthDp * 0.41f)
+        .coerceIn(100.dp, 188.dp)
+        .coerceAtMost((maxWidthDp - 228.dp).coerceAtLeast(74.dp))
     val avatarBleedWidthDp = if (isDark) {
-        (avatarWidthDp + 56.dp).coerceAtMost(maxWidthDp * 0.72f)
+        (avatarWidthDp + 48.dp).coerceAtMost(maxWidthDp * 0.64f)
     } else {
-        (avatarWidthDp + 10.dp).coerceAtMost(maxWidthDp * 0.62f)
+        (avatarWidthDp + 10.dp).coerceAtMost(maxWidthDp * 0.58f)
     }
     avatarWidthDp.roundToPx() to avatarBleedWidthDp.roundToPx()
 }
@@ -1862,7 +1838,7 @@ internal fun RoomGroupRow(
     val hoverMotionEnabled = allowMotion && card3dEffectsEnabled && !suppressHover && !isWindowResizing
     val ambientPhase = rememberCardAmbientPhase(enabled = hoverMotionEnabled)
     val ambientOffset = remember(group.key) { ambientPhaseOffsetOf(group.key) }
-    val hoverState = remember { LibraryRoomCardHoverState() }
+    val hoverState = remember { PassCardHoverState() }
     var pointerHovered by remember { mutableStateOf(false) }
 
     val rowInteraction = remember { MutableInteractionSource() }
@@ -1880,123 +1856,19 @@ internal fun RoomGroupRow(
         val cardContent: @Composable () -> Unit = {
             val cardModifier = Modifier
                 .fillMaxSize()
-                .pointerInput(hoverMotionEnabled, showDragHint, suppressHover, isWindowResizing) {
-                    if (!hoverMotionEnabled) {
-                        hoverState.hoverAlpha.snapTo(0f)
-                        pointerHovered = false
-                        return@pointerInput
-                    }
-                    coroutineScope {
-                        var isHovered = false
-                        var alphaJob: Job? = null
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                when (event.type) {
-                                    PointerEventType.Enter, PointerEventType.Move -> {
-                                        event.changes.firstOrNull()?.position?.let { pos ->
-                                            hoverState.pointerX = pos.x
-                                            hoverState.pointerY = pos.y
-                                            if (!isHovered) {
-                                                isHovered = true
-                                                pointerHovered = true
-                                                alphaJob?.cancel()
-                                                alphaJob = launch {
-                                                    hoverState.hoverAlpha.animateTo(1f, LibraryRoomHoverSpring)
-                                                }
-                                            }
-                                        }
-                                    }
-                                    PointerEventType.Exit -> {
-                                        if (isHovered) {
-                                            isHovered = false
-                                            pointerHovered = false
-                                            alphaJob?.cancel()
-                                            alphaJob = launch {
-                                                hoverState.hoverAlpha.animateTo(0f, LibraryRoomHoverSpring)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .then(
-                    if (hoverMotionEnabled) {
-                        Modifier.graphicsLayer {
-                            val hover = hoverState.hoverAlpha.value
-                            if (hover > 0.002f) {
-                                rotationX = -hoverState.normY() * 3.4f * hover
-                                rotationY = hoverState.normX() * 4.4f * hover
-                                translationY = -hover * 3.dp.toPx()
-                                scaleX = 1f + 0.012f * hover
-                                scaleY = 1f + 0.012f * hover
-                                cameraDistance = 12.5f * density
-                            }
-                        }
-                    } else {
-                        Modifier
-                    },
-                )
-                .let { mod ->
-                    if (isWindowResizing) {
-                        mod
-                    } else {
-                        val haloColor = if (isLive) AppleColors.SystemRed else platformAccent
-                        if (isDark) {
-                            val causticTint = lerp(Color.Black, lerp(haloColor, avatarColor, 0.30f), if (isLive) 0.28f else 0.14f)
-                            mod.softCardShadow(
-                                shape = LibraryRoomCardShape,
-                                ambientColor = causticTint.copy(alpha = if (isLive) 0.62f else 0.50f),
-                                ambientBlur = 18.dp,
-                                ambientOffsetY = 8.dp,
-                                contactColor = Color.Black.copy(alpha = 0.68f),
-                                contactBlur = 4.5.dp,
-                                contactOffsetY = 3.5.dp,
-                            )
-                        } else {
-                            val shadowTone = lerp(Color(0xFF0F172A), haloColor, if (isLive) 0.24f else 0.12f)
-                            mod.softCardShadow(
-                                shape = LibraryRoomCardShape,
-                                ambientColor = shadowTone.copy(alpha = if (isLive) 0.19f else 0.12f),
-                                ambientBlur = 16.dp,
-                                ambientOffsetY = 8.dp,
-                                contactColor = Color(0xFF0F172A).copy(alpha = if (isLive) 0.11f else 0.075f),
-                                contactBlur = 2.4.dp,
-                                contactOffsetY = 2.dp,
-                            )
-                        }
-                    }
-                }
-                .clip(LibraryRoomCardShape)
-                .background(AppleColors.CardBackground)
-                .border(
-                    width = if (isLive) 1.25.dp else 0.95.dp,
-                    brush = if (isDark) {
-                        val lead = if (isLive) lerp(Color.White, AppleColors.SystemRed, 0.48f).copy(alpha = 0.68f)
-                        else Color.White.copy(alpha = 0.16f)
-                        val mid = if (isLive) AppleColors.SystemRed.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.06f)
-                        val tail = if (isLive) AppleColors.SystemRed.copy(alpha = 0.48f)
-                        else lerp(AppleColors.HairlineBorder, platformSecondary ?: platformAccent, 0.28f)
-                        Brush.linearGradient(
-                            0.0f to lead,
-                            0.48f to mid,
-                            1.0f to tail,
-                        )
-                    } else {
-                        val edgeAccent = if (isLive) AppleColors.SystemRed else platformAccent
-                        val topEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.64f)
-                        else lerp(Color.White, edgeAccent, 0.24f).copy(alpha = 0.90f)
-                        val bottomEdge = if (isLive) AppleColors.SystemRed.copy(alpha = 0.54f)
-                        else lerp(Color(0xFFC5D0E0), platformSecondary ?: edgeAccent, 0.32f)
-                        Brush.linearGradient(
-                            0.0f to topEdge,
-                            0.55f to lerp(topEdge, bottomEdge, 0.5f),
-                            1.0f to bottomEdge,
-                        )
-                    },
+                .passCardShell(
                     shape = LibraryRoomCardShape,
+                    hoverState = hoverState,
+                    platformAccent = platformAccent,
+                    platformSecondary = platformSecondary,
+                    avatarColor = avatarColor,
+                    highlighted = isLive,
+                    highlightColor = if (isLive) AppleColors.SystemRed else platformAccent,
+                    isDark = isDark,
+                    motionEnabled = hoverMotionEnabled,
+                    isWindowResizing = isWindowResizing,
+                    enablePointerHover = hoverMotionEnabled || (showDragHint && !suppressHover && !isWindowResizing),
+                    onHoverChanged = if (!isDragOverlay && showDragHint) { { pointerHovered = it } } else null,
                 )
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = rowInteraction, indication = null, role = Role.Button, onClick = onClick)
@@ -2105,172 +1977,37 @@ internal fun RoomGroupRow(
                                             platform = platformOrNull,
                                             color = platformAccent,
                                             secondaryColor = platformSecondary,
-                                            size = 21.dp,
-                                            alpha = if (isDark) 0.14f else 0.11f,
+                                            size = 18.dp,
+                                            alpha = if (isDark) 0.10f else 0.085f,
                                         )
                                     }
                                     Text(
                                         text = platformWord,
-                                        fontSize = 18.sp,
+                                        fontSize = 15.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         fontFamily = if (platformOrNull == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                                         fontStyle = if (platformOrNull == PlatformId.HUYA || platformOrNull == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
-                                        color = platformAccent.copy(alpha = 0.09f),
+                                        color = platformAccent.copy(alpha = 0.065f),
                                         maxLines = 1,
                                     )
                                 }
                             }
 
                             Spacer(
-                                modifier = Modifier.drawWithCache {
-                                    if (isWindowResizing) {
-                                        return@drawWithCache onDrawBehind {}
-                                    }
-                                    val cornerPx = AppDimens.RoomCardRadius.toPx()
-                                    val outerBorderPx = (if (isLive) 1.25.dp else 0.95.dp).toPx()
-                                    val rimStroke = Stroke(width = 0.95.dp.toPx())
-                                    val rimInset = outerBorderPx + rimStroke.width * 0.5f
-                                    val innerSize = androidx.compose.ui.geometry.Size(
-                                        (size.width - rimInset * 2f).coerceAtLeast(1f),
-                                        (size.height - rimInset * 2f).coerceAtLeast(1f),
-                                    )
-                                    val innerRadius = CornerRadius((cornerPx - rimInset).coerceAtLeast(1f), (cornerPx - rimInset).coerceAtLeast(1f))
-                                    val rimBrush = Brush.linearGradient(
-                                        0.00f to Color.White.copy(alpha = if (isDark) 0.16f else 0.78f),
-                                        0.38f to Color.White.copy(alpha = if (isDark) 0.06f else 0.28f),
-                                        0.68f to Color.Transparent,
-                                        1.00f to endColor.copy(alpha = if (isDark) 0.10f else 0.08f),
-                                        start = Offset(size.width * 0.15f, 0f),
-                                        end = Offset(size.width * 0.85f, size.height),
-                                    )
-                                    val staticGlassSheen = Brush.linearGradient(
-                                        0.00f to Color.Transparent,
-                                        0.38f to Color.Transparent,
-                                        0.52f to Color.White.copy(alpha = if (isDark) 0.035f else 0.10f),
-                                        0.66f to Color.Transparent,
-                                        1.00f to Color.Transparent,
-                                        start = Offset(size.width * 0.28f, 0f),
-                                        end = Offset(size.width * 1.00f, size.height),
-                                    )
-                                    val rimY = rimInset
-                                    val bandL = size.width * 0.24f
-                                    val bandR = (size.width - cornerPx * 0.6f).coerceAtLeast(bandL + 24f)
-                                    val topRibbon = Brush.horizontalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.22f to Color.White.copy(alpha = if (isDark) 0.18f else 0.45f),
-                                        0.56f to Color.White.copy(alpha = if (isDark) 0.68f else 0.90f),
-                                        0.80f to lerp(Color.White, platformAccent, 0.28f).copy(alpha = if (isDark) 0.38f else 0.52f),
-                                        1.00f to Color.Transparent,
-                                        startX = bandL,
-                                        endX = bandR,
-                                    )
-                                    val glowStroke = Stroke(width = 1.45.dp.toPx())
-                                    val glowInset = outerBorderPx + glowStroke.width * 0.5f
-                                    val glowTopLeft = Offset(glowInset, glowInset)
-                                    val glowSize = androidx.compose.ui.geometry.Size(
-                                        (size.width - glowInset * 2f).coerceAtLeast(1f),
-                                        (size.height - glowInset * 2f).coerceAtLeast(1f),
-                                    )
-                                    val glowRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(1f), (cornerPx - glowInset).coerceAtLeast(1f))
-                                    val sheenRadius = 195.dp.toPx()
-                                    onDrawBehind {
-                                        drawRect(brush = staticGlassSheen)
-                                        drawRoundRect(
-                                            brush = rimBrush,
-                                            topLeft = Offset(rimInset, rimInset),
-                                            size = innerSize,
-                                            cornerRadius = innerRadius,
-                                            style = rimStroke,
-                                        )
-                                        drawLine(
-                                            brush = topRibbon,
-                                            start = Offset(bandL, rimY),
-                                            end = Offset(bandR, rimY),
-                                            strokeWidth = 1.1.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                        )
-                                        val hover = if (hoverMotionEnabled) hoverState.hoverAlpha.value else 0f
-                                        if (hoverMotionEnabled && (ambientAnimating?.value != false)) {
-                                            drawAmbientCrystalMotion(
-                                                rawPhase = ambientPhase.value,
-                                                phaseOffset = ambientOffset,
-                                                idleWeight = (1f - hover).coerceIn(0f, 1f),
-                                                isDark = isDark,
-                                                primary = platformAccent,
-                                                secondary = endColor,
-                                                rimTopLeft = glowTopLeft,
-                                                rimSize = glowSize,
-                                                rimCornerRadius = glowRadius,
-                                                rimStroke = glowStroke,
-                                                bevelStartX = bandL,
-                                                bevelEndX = bandR,
-                                                bevelY = rimY,
-                                            )
-                                        }
-                                        if (hover > 0.01f) {
-                                            val cursor = Offset(hoverState.pointerX, hoverState.pointerY)
-                                            val nx = hoverState.normX()
-                                            val ny = hoverState.normY()
-                                            val shift = nx * size.width * 0.24f + ny * size.height * 0.10f
-                                            drawRect(
-                                                brush = Brush.linearGradient(
-                                                    0.00f to Color.Transparent,
-                                                    0.30f to avatarColor.copy(alpha = (if (isDark) 0.055f else 0.035f) * hover),
-                                                    0.48f to Color.White.copy(alpha = (if (isDark) 0.10f else 0.24f) * hover),
-                                                    0.66f to endColor.copy(alpha = (if (isDark) 0.065f else 0.045f) * hover),
-                                                    1.00f to Color.Transparent,
-                                                    start = Offset(size.width * 0.20f + shift, 0f),
-                                                    end = Offset(size.width * 0.84f + shift, size.height),
-                                                ),
-                                            )
-                                            drawRect(
-                                                brush = Brush.radialGradient(
-                                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.095f else 0.22f) * hover),
-                                                    0.42f to platformAccent.copy(alpha = (if (isDark) 0.09f else 0.055f) * hover),
-                                                    1.0f to Color.Transparent,
-                                                    center = cursor,
-                                                    radius = sheenRadius,
-                                                ),
-                                            )
-                                            drawRoundRect(
-                                                brush = Brush.radialGradient(
-                                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.62f else 0.72f) * hover),
-                                                    0.34f to lerp(Color.White, platformAccent, 0.55f).copy(alpha = (if (isDark) 0.48f else 0.42f) * hover),
-                                                    0.70f to endColor.copy(alpha = (if (isDark) 0.24f else 0.20f) * hover),
-                                                    1.0f to Color.Transparent,
-                                                    center = cursor,
-                                                    radius = sheenRadius,
-                                                ),
-                                                topLeft = glowTopLeft,
-                                                size = glowSize,
-                                                cornerRadius = glowRadius,
-                                                style = glowStroke,
-                                            )
-                                            // 对齐主播卡：悬停时沿玻璃顶沿滑动的细长流光高光条
-                                            val trackSpan = 56.dp.toPx()
-                                            val trackX = hoverState.pointerX.coerceIn(cornerPx, (size.width - cornerPx).coerceAtLeast(cornerPx))
-                                            val tStart = (trackX - trackSpan).coerceAtLeast(cornerPx * 0.5f)
-                                            val tEnd = (trackX + trackSpan).coerceAtMost(size.width - cornerPx * 0.5f)
-                                            if (tEnd > tStart + 4f) {
-                                                drawLine(
-                                                    brush = Brush.horizontalGradient(
-                                                        0.0f to Color.Transparent,
-                                                        0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = 0.55f * hover),
-                                                        0.50f to Color.White.copy(alpha = 0.96f * hover),
-                                                        0.65f to lerp(Color.White, endColor, 0.30f).copy(alpha = 0.55f * hover),
-                                                        1.0f to Color.Transparent,
-                                                        startX = tStart,
-                                                        endX = tEnd,
-                                                    ),
-                                                    start = Offset(tStart, rimY),
-                                                    end = Offset(tEnd, rimY),
-                                                    strokeWidth = 2.0.dp.toPx(),
-                                                    cap = StrokeCap.Round,
-                                                )
-                                            }
-                                        }
-                                    }
-                                },
+                                modifier = Modifier.passCardGlassOverlay(
+                                    hoverState = hoverState,
+                                    platformAccent = platformAccent,
+                                    endAccent = endColor,
+                                    avatarColor = avatarColor,
+                                    isDark = isDark,
+                                    motionEnabled = hoverMotionEnabled,
+                                    isWindowResizing = isWindowResizing,
+                                    highlighted = isLive,
+                                    cornerRadiusDp = AppDimens.RoomCardRadius,
+                                    ambientPhase = ambientPhase,
+                                    ambientOffset = ambientOffset,
+                                    ambientAnimating = ambientAnimating,
+                                ),
                             )
                         },
                     ) { bgMeasurables, bgConstraints ->
@@ -2294,15 +2031,14 @@ internal fun RoomGroupRow(
                     // 前景内容区：顶行改为 FlowRow 防止窄窗和多语言标签挤压溢出
                     Column(
                         modifier = Modifier
-                            .padding(end = 14.dp, top = 12.dp, bottom = 11.dp),
+                            .padding(end = 14.dp, top = 11.dp, bottom = 10.dp),
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
-                            Box(Modifier.width(3.dp).height(13.dp).align(Alignment.CenterVertically).clip(CircleShape).background(platformAccent))
                             if (platformOrNull != null) {
                                 Box(Modifier.align(Alignment.CenterVertically)) {
                                     PlatformBadge(platformOrNull)
@@ -2370,7 +2106,9 @@ internal fun RoomGroupRow(
                         ) {
                             Text(
                                 text = labels.main,
-                                fontSize = 15.sp,
+                                fontSize = 16.sp,
+                                lineHeight = 20.sp,
+                                letterSpacing = (-0.2).sp,
                                 fontWeight = FontWeight.Bold,
                                 color = AppleColors.LabelPrimary,
                                 maxLines = 1,
@@ -2379,7 +2117,7 @@ internal fun RoomGroupRow(
                             )
                             Text(
                                 text = latestTitle ?: labels.sub,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 color = AppleColors.LabelSecondary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -2387,11 +2125,19 @@ internal fun RoomGroupRow(
                             )
                         }
 
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            PassCardBottomDivider(
+                                isDark = isDark,
+                                accent = if (isLive) AppleColors.SystemRed else platformAccent,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
                             Text(
                                 text = roomGroupRecentLine(group, ls),
                                 fontSize = 11.5.sp,
@@ -2421,6 +2167,7 @@ internal fun RoomGroupRow(
                                     modifier = Modifier.size(15.dp),
                                 )
                             }
+                        }
                         }
                     }
                 },
@@ -2951,6 +2698,7 @@ private fun SessionGridCard(
                         secondaryAccent = sessionSecondary,
                         selected = selected,
                         allowMotion = allowMotion,
+                        idleBreathEnabled = false,
                         ambientSeed = summary.dir.absolutePath,
                     )
                     .hoverable(cardInteraction)
@@ -2961,6 +2709,32 @@ private fun SessionGridCard(
                         onClick = if (selectionMode) onToggleSelect else onOpenDetail,
                     ),
             ) {
+                // 左上状态徽章精简：按优先级最多展示 2 枚烟熏磨砂玻璃签，溢出状态回显至底栏摘要不丢失
+                val allTopBadges = buildList<Triple<String, Color, String?>> {
+                    if (isRecording) {
+                        add(Triple(ls.badgeRecordingNow, StatusColors.Recording, ls.recordingNowTooltip))
+                    } else if (summary.incomplete) {
+                        add(Triple(ls.badgeIncomplete, AppleColors.SystemRed, ls.incompleteTooltip))
+                    }
+                    if (convertPhase == ConvertPhase.RUNNING) {
+                        add(Triple(ls.taskRunningConverting, StatusColors.Info, null))
+                    } else if (convertPhase == ConvertPhase.QUEUED) {
+                        add(Triple(ls.taskQueueConverting, StatusColors.Info, null))
+                    }
+                    if (summary.isInstantReplay) {
+                        add(Triple(ls.badgeInstantReplay, StatusColors.Info, null))
+                    }
+                    when {
+                        summary.hasDanmakuMp4 -> add(Triple(ls.badgeBurned, AppleColors.SystemOrange, null))
+                        summary.hasMkv -> add(Triple(ls.badgeMkv, AppleColors.SystemIndigo, null))
+                        summary.hasMp4 -> add(Triple(ls.badgeMp4, AppleColors.SystemGreen, null))
+                    }
+                    if (isKeepForever) {
+                        add(Triple(ls.badgeKeepForever, AppleColors.SystemTeal, null))
+                    }
+                }
+                val topBadges = allTopBadges.take(2)
+                val overflowBadgeTexts = allTopBadges.drop(2).map { it.first }
                 Column {
                     Box(
                         modifier = Modifier
@@ -3006,47 +2780,23 @@ private fun SessionGridCard(
                                 .padding(9.dp),
                         )
 
-                        // 左上状态徽章：FlowRow 自动折行，预留右上角详情/勾选安全区防碰撞
                         FlowRow(
                             modifier = Modifier
                                 .align(Alignment.TopStart)
-                                .padding(start = 7.dp, top = 7.dp, end = 82.dp),
+                                .padding(start = 8.dp, top = 8.dp, end = 82.dp),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            if (summary.isInstantReplay) {
-                                GridBadge(ls.badgeInstantReplay, StatusColors.Info, isDark)
-                            }
-                            if (isKeepForever) {
-                                GridBadge(ls.badgeKeepForever, AppleColors.SystemTeal, isDark)
-                            }
-                            if (isRecording) {
-                                AppTooltip(ls.recordingNowTooltip) {
-                                    GridBadge(ls.badgeRecordingNow, StatusColors.Recording, isDark)
+                            topBadges.forEach { (text, tone, tip) ->
+                                if (tip != null) {
+                                    AppTooltip(tip) { GridBadge(text, tone, isDark) }
+                                } else {
+                                    GridBadge(text, tone, isDark)
                                 }
-                            } else if (summary.incomplete) {
-                                AppTooltip(ls.incompleteTooltip) {
-                                    GridBadge(ls.badgeIncomplete, AppleColors.SystemRed, isDark)
-                                }
-                            }
-                            if (summary.hasDanmakuMp4) {
-                                GridBadge(ls.badgeBurned, AppleColors.SystemOrange, isDark)
-                            } else if (summary.hasMkv) {
-                                GridBadge(ls.badgeMkv, AppleColors.SystemIndigo, isDark)
-                            } else if (summary.hasMp4) {
-                                GridBadge(ls.badgeMp4, AppleColors.SystemGreen, isDark)
-                            }
-                            if (convertPhase == ConvertPhase.QUEUED) {
-                                GridBadge(ls.taskQueueConverting, StatusColors.Info, isDark)
-                            } else if (convertPhase == ConvertPhase.RUNNING) {
-                                GridBadge(ls.taskRunningConverting, StatusColors.Info, isDark)
-                            }
-                            if (markers.isNotEmpty()) {
-                                GridBadge(ls.badgeMarkersCount(markers.size), AppleColors.Accent, isDark)
                             }
                         }
 
-                        // 右上角：多选模式显示勾选框，正常模式显示「查看详情」
+                        // 右上角：多选模式显示勾选框，正常模式悬停渐显「查看详情」释放封面
                         if (selectionMode) {
                             Box(
                                 modifier = Modifier
@@ -3074,23 +2824,30 @@ private fun SessionGridCard(
                                 }
                             }
                         } else {
-                            Text(
-                                text = ls.cardViewDetailsShort,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (bm != null) Color.White.copy(alpha = 0.92f) else AppleColors.LabelPrimary,
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = cardHovered,
+                                enter = fadeIn(tween(AppMotion.QuickDurationMs)),
+                                exit = fadeOut(tween(AppMotion.QuickDurationMs)),
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
-                                    .padding(8.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (bm != null) Color(0x9E0E1118) else AppleColors.CardBackground)
-                                    .border(
-                                        width = 0.7.dp,
-                                        color = if (bm != null) Color.White.copy(alpha = 0.16f) else AppleColors.HairlineBorder,
-                                        shape = RoundedCornerShape(6.dp),
-                                    )
-                                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
-                            )
+                                    .padding(8.dp),
+                            ) {
+                                Text(
+                                    text = ls.cardViewDetailsShort,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (bm != null) Color.White.copy(alpha = 0.94f) else AppleColors.LabelPrimary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (bm != null) Color(0xA60E1118) else AppleColors.CardBackground)
+                                        .border(
+                                            width = 0.7.dp,
+                                            color = if (bm != null) Color.White.copy(alpha = 0.18f) else AppleColors.HairlineBorder,
+                                            shape = RoundedCornerShape(6.dp),
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                                )
+                            }
                         }
 
                         // 鼠标悬停呈现柔和详情呼出提示（不拦截点击，确保点卡片任意主体区域稳定弹出详情）
@@ -3120,53 +2877,43 @@ private fun SessionGridCard(
                         }
                     }
 
-                    // 卡片底栏信息：二级不再重复主播名，突出场次标题、录制时刻、占用空间与分段数
+                    // 卡片底栏信息：去掉时间灰块，以干净层次呈现标题与等宽摘要
                     Column(
-                        Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                        Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = sessionTitle,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                                color = AppleColors.LabelPrimary,
-                            )
-                            Text(
-                                text = sessionTimeText(summary.startedAtMillis, zone),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = AppleColors.LabelSecondary,
-                                maxLines = 1,
-                                style = TabularNumberStyle,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppleColors.SurfaceElevated)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp),
-                            )
-                        }
+                        Text(
+                            text = sessionTitle,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AppleColors.LabelPrimary,
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             val volumeSummary = buildString {
-                                append(Format.formatBytes(summary.occupiedBytes))
+                                append(sessionTimeText(summary.startedAtMillis, zone))
+                                append(" · ").append(Format.formatBytes(summary.occupiedBytes))
                                 if (summary.segmentCount > 1) {
                                     append(" · ").append(ls.badgeSegments(summary.segmentCount))
+                                }
+                                if (markers.isNotEmpty()) {
+                                    append(" · ").append(ls.badgeMarkersCount(markers.size))
+                                }
+                                overflowBadgeTexts.forEach { extra ->
+                                    append(" · ").append(extra)
                                 }
                             }
                             Text(
                                 text = volumeSummary,
                                 fontSize = 11.5.sp,
                                 style = TabularNumberStyle,
-                                color = AppleColors.LabelSecondary,
+                                color = AppleColors.LabelTertiary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -3232,8 +2979,13 @@ private fun SessionGridCard(
 }
 
 @Composable
-private fun GridBadge(text: String, tone: Color, isDark: Boolean) {
-    // 烟熏磨砂玻璃封面角标：低噪高对比，不喧宾夺主遮挡封面视觉
+internal fun GridBadge(
+    text: String,
+    tone: Color,
+    isDark: Boolean,
+    tabularNumbers: Boolean = false,
+) {
+    // 统一烟熏磨砂玻璃封面角标：低噪高对比，不喧宾夺主遮挡封面视觉
     val bg = lerp(Color(0xFF0E1118), tone, if (isDark) 0.34f else 0.38f).copy(alpha = 0.84f)
     val rim = lerp(Color.White, tone, 0.45f).copy(alpha = 0.26f)
     Text(
@@ -3241,6 +2993,7 @@ private fun GridBadge(text: String, tone: Color, isDark: Boolean) {
         fontSize = 11.sp,
         fontWeight = FontWeight.Medium,
         color = Color.White.copy(alpha = 0.96f),
+        style = if (tabularNumbers) TabularNumberStyle else androidx.compose.material3.LocalTextStyle.current,
         maxLines = 1,
         modifier = Modifier
             .clip(RoundedCornerShape(6.dp))
