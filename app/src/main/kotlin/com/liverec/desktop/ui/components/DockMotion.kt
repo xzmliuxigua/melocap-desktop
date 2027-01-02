@@ -80,14 +80,14 @@ data class DockPreset(
     val crossSlackDp: Dp = 6.dp,
 ) {
     companion object {
-        /** 左侧导航栏（展开态 196dp）：整行克制微抬防文字越界，内部图标额外波浪绽放。 */
+        /** 左侧导航栏（展开态 216dp）：整行克制微抬防选中胶囊膨胀，内部图标轻盈波浪绽放。 */
         val SidebarExpanded = DockPreset(
             axis = DockAxis.Vertical,
-            radiusDp = 98.dp,
-            maxScale = 1.036f,
-            iconBoostScale = 1.17f,
-            maxLiftDp = 1.6.dp,
-            pressedScale = 0.975f,
+            radiusDp = 96.dp,
+            maxScale = 1.016f,
+            iconBoostScale = 1.10f,
+            maxLiftDp = 0.8.dp,
+            pressedScale = 0.98f,
             transformOrigin = TransformOrigin(0.18f, 0.5f),
             shapingExponent = 1.15f,
             crossSlackDp = 12.dp,

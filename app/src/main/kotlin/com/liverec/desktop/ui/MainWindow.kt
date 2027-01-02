@@ -969,7 +969,7 @@ fun MainWindow(
                     }
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         val sidebarWidth by androidx.compose.animation.core.animateDpAsState(
-                            targetValue = if (sidebarExpanded) 196.dp else 70.dp,
+                            targetValue = if (sidebarExpanded) 216.dp else 70.dp,
                             animationSpec = androidx.compose.animation.core.tween(
                                 durationMillis = 240,
                                 easing = AppMotion.EaseDrawer,
@@ -2080,11 +2080,14 @@ private fun MacSidebarShell(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(if (expanded) 8.dp else 0.dp),
-                        modifier = Modifier.fillMaxSize().padding(horizontal = if (expanded) 15.dp else 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(if (expanded) 9.dp else 0.dp),
+                        modifier = Modifier.fillMaxSize().padding(
+                            start = if (expanded) 14.dp else 7.dp,
+                            end = if (expanded) 10.dp else 7.dp,
+                        ),
                     ) {
                         com.liverec.desktop.ui.components.WatermelonLogo(
-                            size = 28.dp,
+                            size = 26.dp,
                             drawBackground = true,
                         )
                         AnimatedVisibility(
@@ -2154,7 +2157,7 @@ private fun MacSidebarShell(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(sidebarScrollState, enabled = sidebarScrollState.maxValue > 0)
-                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                        .padding(horizontal = 10.dp, vertical = 12.dp),
                 ) {
                     // 侧边导航选项：macOS Dock 连续波浪放大 + 液态跟手悬停柔光底片 + 选中绿条滑移
                     val sidebarDockPreset = if (expanded) DockPreset.SidebarExpanded else DockPreset.SidebarCollapsed
@@ -2187,25 +2190,25 @@ private fun MacSidebarShell(
                         }
 
                         val accent = AppleColors.Accent
-                        val glassTop = if (isDark) Color.White.copy(alpha = 0.105f) else Color.White.copy(alpha = 0.84f)
-                        val glassBottom = if (isDark) Color.White.copy(alpha = 0.042f) else Color.White.copy(alpha = 0.52f)
-                        val glassRimTop = if (isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.95f)
-                        val glassRimBottom = if (isDark) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.18f)
+                        val glassTop = if (isDark) accent.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.90f)
+                        val glassBottom = if (isDark) Color.White.copy(alpha = 0.04f) else Color.White.copy(alpha = 0.68f)
+                        val glassRimTop = if (isDark) Color.White.copy(alpha = 0.12f) else AppleColors.HairlineBorder.copy(alpha = 0.72f)
+                        val glassRimBottom = if (isDark) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.24f)
                         Spacer(
                             modifier = Modifier
                                 .matchParentSize()
                                 .drawDockHoverPill(
                                     state = dockState,
-                                    cornerRadius = 9.dp,
+                                    cornerRadius = 8.dp,
                                     suppressedKey = selected,
-                                    suppressedAlphaMultiplier = 0.42f,
+                                    suppressedAlphaMultiplier = 0.36f,
                                 )
                                 .drawBehind {
                                     val bounds = targetBounds ?: return@drawBehind
                                     val h = indicatorHeight.value
                                     if (h <= 0.5f) return@drawBehind
                                     val y = indicatorY.value
-                                    val cornerPx = 9.dp.toPx()
+                                    val cornerPx = 8.dp.toPx()
                                     val rr = CornerRadius(cornerPx, cornerPx)
                                     drawRoundRect(
                                         brush = androidx.compose.ui.graphics.Brush.verticalGradient(
@@ -2217,24 +2220,25 @@ private fun MacSidebarShell(
                                         size = Size(size.width, h),
                                         cornerRadius = rr,
                                     )
+                                    val strokeW = 0.7.dp.toPx()
                                     drawRoundRect(
                                         brush = androidx.compose.ui.graphics.Brush.linearGradient(
                                             colors = listOf(glassRimTop, glassRimBottom),
                                             start = Offset(0f, y),
                                             end = Offset(size.width, y + h),
                                         ),
-                                        topLeft = Offset(0.45.dp.toPx(), y + 0.45.dp.toPx()),
-                                        size = Size((size.width - 0.9.dp.toPx()).coerceAtLeast(1f), (h - 0.9.dp.toPx()).coerceAtLeast(1f)),
-                                        cornerRadius = CornerRadius((cornerPx - 0.45.dp.toPx()).coerceAtLeast(0f), (cornerPx - 0.45.dp.toPx()).coerceAtLeast(0f)),
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.9.dp.toPx()),
+                                        topLeft = Offset(strokeW * 0.5f, y + strokeW * 0.5f),
+                                        size = Size((size.width - strokeW).coerceAtLeast(1f), (h - strokeW).coerceAtLeast(1f)),
+                                        cornerRadius = CornerRadius((cornerPx - strokeW * 0.5f).coerceAtLeast(0f), (cornerPx - strokeW * 0.5f).coerceAtLeast(0f)),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW),
                                     )
                                     val travelDeltaDp = abs(bounds.first - y) / density
-                                    val barHeightPx = (16f + (travelDeltaDp * 0.14f).coerceAtMost(8f)).dp.toPx()
+                                    val barHeightPx = (14f + (travelDeltaDp * 0.12f).coerceAtMost(7f)).dp.toPx()
                                     val barWidthPx = 3.dp.toPx()
                                     val barCorner = CornerRadius(barWidthPx * 0.5f, barWidthPx * 0.5f)
                                     drawRoundRect(
                                         color = accent,
-                                        topLeft = Offset(7.dp.toPx(), y + (h - barHeightPx) * 0.5f),
+                                        topLeft = Offset(2.5.dp.toPx(), y + (h - barHeightPx) * 0.5f),
                                         size = Size(barWidthPx, barHeightPx),
                                         cornerRadius = barCorner,
                                     )
@@ -2250,9 +2254,9 @@ private fun MacSidebarShell(
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                                            .padding(horizontal = 4.dp, vertical = 8.dp)
                                             .height(0.7.dp)
-                                            .background(AppleColors.HairlineBorder.copy(alpha = 0.72f)),
+                                            .background(AppleColors.HairlineBorder.copy(alpha = 0.60f)),
                                     )
                                 }
                                 val isSelected = selected == item
@@ -2300,22 +2304,23 @@ private fun MacSidebarShell(
             }
 
             Spacer(Modifier.height(10.dp))
-            // 底部静谧一体化状态与切换区（不再嵌套白色卡片与厚重胶囊）
+            // 底部静谧一体化状态与切换区（统一 14.dp 内容基准线与 10.dp 悬停基准线）
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(
-                        start = if (expanded) 12.dp else 7.dp,
-                        end = if (expanded) 12.dp else 7.dp,
+                        start = if (expanded) 10.dp else 7.dp,
+                        end = if (expanded) 10.dp else 7.dp,
                         bottom = 12.dp,
                     ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = if (expanded) 4.dp else 0.dp)
                         .height(0.7.dp)
-                        .background(AppleColors.HairlineBorder.copy(alpha = 0.8f)),
+                        .background(AppleColors.HairlineBorder.copy(alpha = 0.72f)),
                 )
                 if (expanded) {
                     Box(modifier = Modifier.fillMaxWidth().guideAnchor(GuideAnchorId.SIDEBAR_DISK_TELEMETRY)) {
@@ -2360,7 +2365,9 @@ private fun MacSidebarShell(
 
                 if (expanded) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 4.dp, end = 4.dp, top = 2.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -2374,12 +2381,12 @@ private fun MacSidebarShell(
                             Text(
                                 text = AppVersion.display,
                                 style = TabularNumberStyle,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                                color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
                                 modifier = Modifier
-                                    .desktopFluidScale(verInteraction, hoverScale = 1.05f, pressScale = 0.96f)
+                                    .desktopFluidScale(verInteraction, hoverScale = 1.04f, pressScale = 0.96f)
                                     .clip(verShape)
                                     .cursorRevealGlass(
                                         shape = verShape,
@@ -2395,10 +2402,10 @@ private fun MacSidebarShell(
                                         role = Role.Button,
                                         onClick = onOpenAbout,
                                     )
-                                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                                    .padding(horizontal = 3.dp, vertical = 3.dp),
                             )
                         }
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(6.dp))
                         DockScope(preset = DockPreset.CompactToolbar) { footerDock ->
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -2441,12 +2448,12 @@ private fun SidebarLanguagePill(
     val isDark = AppleColors.isDark
     var expanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val pillShape = RoundedCornerShape(7.dp)
+    val pillShape = RoundedCornerShape(6.dp)
     val bg by animateColorAsState(
         targetValue = if (expanded) {
             AppleColors.AccentSoft
         } else {
-            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.42f else 0.56f)
         },
         animationSpec = AppMotion.quickTween(),
         label = "lang_toggle_bg",
@@ -2456,11 +2463,12 @@ private fun SidebarLanguagePill(
         AppTooltip(text = strings.languageSwitchTooltip) {
             Row(
                 modifier = Modifier
+                    .height(24.dp)
                     .desktopFluidScale(
                         interaction,
-                        hoverScale = if (compact) 1.14f else 1.07f,
+                        hoverScale = if (compact) 1.14f else 1.05f,
                         pressScale = 0.94f,
-                        dockScaleCap = if (compact) 1.18f else 1.08f,
+                        dockScaleCap = if (compact) 1.18f else 1.06f,
                     )
                     .clip(pillShape)
                     .background(bg)
@@ -2472,15 +2480,15 @@ private fun SidebarLanguagePill(
                         maxRadiusDp = 50.dp,
                     )
                     .border(
-                        0.7.dp,
-                        if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.85f),
+                        0.6.dp,
+                        if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.65f),
                         pillShape,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                         expanded = !expanded
                     }
-                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
+                    .padding(horizontal = if (compact) 6.dp else 6.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -2582,8 +2590,8 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val themeController = LocalThemeTransitionController.current
     val toggleCenterHolder = remember { OffsetHolder() }
     val themeInteraction = remember { MutableInteractionSource() }
-    val pillShape = RoundedCornerShape(7.dp)
-    val themeBg = AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+    val pillShape = RoundedCornerShape(6.dp)
+    val themeBg = AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.42f else 0.56f)
     val iconRotationState = animateFloatAsState(
         targetValue = if (isDark) 0f else 180f,
         animationSpec = AppMotion.NavIndicatorSpring,
@@ -2593,14 +2601,15 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     AppTooltip(text = if (isDark) strings.switchToLightTooltip else strings.switchToDarkTooltip) {
         Row(
             modifier = Modifier
+                .height(24.dp)
                 .onGloballyPositioned { coords ->
                     toggleCenterHolder.value = coords.boundsInRoot().center
                 }
                 .desktopFluidScale(
                     themeInteraction,
-                    hoverScale = if (compact) 1.14f else 1.07f,
+                    hoverScale = if (compact) 1.14f else 1.05f,
                     pressScale = 0.94f,
-                    dockScaleCap = if (compact) 1.18f else 1.08f,
+                    dockScaleCap = if (compact) 1.18f else 1.06f,
                 )
                 .clip(pillShape)
                 .background(themeBg)
@@ -2612,7 +2621,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                     minRadiusDp = 30.dp,
                     maxRadiusDp = 50.dp,
                 )
-                .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.85f), pillShape)
+                .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.65f), pillShape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = themeInteraction, indication = null, role = Role.Button) {
                     val nextMode = if (isDark) "light" else "dark"
@@ -2622,7 +2631,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                         MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                     }
                 }
-                .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
+                .padding(horizontal = if (compact) 6.dp else 6.5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -2684,9 +2693,9 @@ private fun SidebarTelemetrySectionShell(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Box(modifier = Modifier.padding(horizontal = 4.dp)) {
+        Box(modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)) {
             activityRow()
         }
 
@@ -2694,13 +2703,13 @@ private fun SidebarTelemetrySectionShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .desktopFluidScale(diskInteraction, hoverScale = 1.022f, pressScale = 0.98f)
+                    .desktopFluidScale(diskInteraction, hoverScale = 1.016f, pressScale = 0.985f)
                     .clip(diskShape)
                     .cursorRevealGlass(
                         shape = diskShape,
                         tintColor = if (isLowDisk) AppleColors.SystemRed else null,
                         fillPeakAlpha = if (AppleColors.isDark) 0.11f else 0.062f,
-                        borderPeakAlpha = if (AppleColors.isDark) 0.50f else 0.36f,
+                        borderPeakAlpha = if (AppleColors.isDark) 0.46f else 0.34f,
                         minRadiusDp = 50.dp,
                         maxRadiusDp = 92.dp,
                         radiusFactor = 0.50f,
@@ -2712,7 +2721,7 @@ private fun SidebarTelemetrySectionShell(
                         role = Role.Button,
                         onClick = onOpenUsage,
                     )
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 4.dp, vertical = 5.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Row(
@@ -2747,10 +2756,11 @@ private fun SidebarTelemetrySectionShell(
                         .height(4.dp)
                         .clip(CircleShape)
                         .drawBehind {
-                            drawRect(barTrack)
+                            val r = CornerRadius(size.height * 0.5f, size.height * 0.5f)
+                            drawRoundRect(color = barTrack, cornerRadius = r)
                             val w = size.width * smoothUsedFractionState.value.coerceIn(0f, 1f)
                             if (w > 0f) {
-                                drawRect(barColor, size = Size(w, size.height))
+                                drawRoundRect(color = barColor, size = Size(w, size.height), cornerRadius = r)
                             }
                         },
                 )
@@ -2862,12 +2872,17 @@ internal fun MacSidebarItem(
     val labelInk = lerp(restingInk, AppleColors.LabelPrimary, selectedProgress)
     val isAlertBadge = badgeColor == AppleColors.SystemRed || badgeColor == StatusColors.Recording
     val badgeInk = if (isAlertBadge) AppleColors.DangerText else AppleColors.SuccessText
-    val badgeBorder = if (isAlertBadge) {
-        AppleColors.SystemRed.copy(alpha = 0.42f)
+    val badgeBg = if (isAlertBadge) {
+        AppleColors.SystemRed.copy(alpha = if (AppleColors.isDark) 0.16f else 0.11f)
     } else {
-        AppleColors.Accent.copy(alpha = 0.36f)
+        AppleColors.AccentSoft
     }
-    val itemShape = RoundedCornerShape(9.dp)
+    val badgeBorder = if (isAlertBadge) {
+        AppleColors.SystemRed.copy(alpha = 0.30f)
+    } else {
+        AppleColors.Accent.copy(alpha = 0.28f)
+    }
+    val itemShape = RoundedCornerShape(8.dp)
     val selectedBorder = when {
         useSharedIndicator -> if (showKeyboardFocusRing) AppleColors.LabelTertiary.copy(alpha = 0.42f) else Color.Transparent
         focused -> StatusColors.SurfaceBorderFocused
@@ -2884,8 +2899,8 @@ internal fun MacSidebarItem(
         DockItemWrapper(
             itemKey = item,
             interactionSource = interaction,
-            scaleCap = if (inDock) null else (if (expanded) 1.036f else 1.11f),
-            iconBoostCap = if (inDock) null else (if (expanded) 1.17f else 1.14f),
+            scaleCap = if (inDock) null else (if (expanded) 1.016f else 1.11f),
+            iconBoostCap = if (inDock) null else (if (expanded) 1.10f else 1.14f),
         ) { dockModifier ->
             Row(
                 dockModifier
@@ -2923,17 +2938,17 @@ internal fun MacSidebarItem(
                     .let { rowModifier ->
                         if (useSharedIndicator) {
                             rowModifier.padding(
-                                start = if (expanded) 18.dp else 0.dp,
-                                end = if (expanded) 10.dp else 0.dp,
-                                top = 8.5.dp,
-                                bottom = 8.5.dp,
+                                start = if (expanded) 11.dp else 0.dp,
+                                end = if (expanded) 9.dp else 0.dp,
+                                top = 8.dp,
+                                bottom = 8.dp,
                             )
                         } else {
-                            rowModifier.padding(horizontal = 10.dp, vertical = 8.5.dp)
+                            rowModifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         }
                     },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (expanded) Arrangement.spacedBy(9.dp) else Arrangement.Center,
+                horizontalArrangement = if (expanded) Arrangement.spacedBy(10.dp) else Arrangement.Center,
             ) {
                 if (selected && !useSharedIndicator) {
                     Box(
@@ -2962,18 +2977,25 @@ internal fun MacSidebarItem(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (badge != null && expanded) {
-                    Text(
-                        badge,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        style = TabularNumberStyle,
-                        color = badgeInk,
+                    Box(
                         modifier = Modifier
+                            .widthIn(min = 20.dp)
                             .clip(CircleShape)
-                            .background(AppleColors.CardBackground)
-                            .border(0.7.dp, badgeBorder, CircleShape)
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
-                    )
+                            .background(badgeBg)
+                            .border(0.6.dp, badgeBorder, CircleShape)
+                            .padding(horizontal = 5.5.dp, vertical = 1.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            badge,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            style = TabularNumberStyle,
+                            color = badgeInk,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
