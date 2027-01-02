@@ -1282,16 +1282,16 @@ internal fun DrawScope.drawAmbientCrystalMotion(
             drawLine(
                 brush = Brush.horizontalGradient(
                     0.00f to Color.Transparent,
-                    0.28f to lerp(Color.White, primary, 0.25f).copy(alpha = (if (isDark) 0.22f else 0.34f) * s),
-                    0.50f to Color.White.copy(alpha = (if (isDark) 0.58f else 0.78f) * s),
-                    0.72f to lerp(Color.White, secondary, 0.25f).copy(alpha = (if (isDark) 0.22f else 0.34f) * s),
+                    0.28f to lerp(Color.White, primary, 0.25f).copy(alpha = (if (isDark) 0.16f else 0.26f) * s),
+                    0.50f to Color.White.copy(alpha = (if (isDark) 0.44f else 0.64f) * s),
+                    0.72f to lerp(Color.White, secondary, 0.25f).copy(alpha = (if (isDark) 0.16f else 0.26f) * s),
                     1.00f to Color.Transparent,
                     startX = bStart,
                     endX = bEnd,
                 ),
                 start = Offset(bStart, bevelY),
                 end = Offset(bEnd, bevelY),
-                strokeWidth = 1.15.dp.toPx(),
+                strokeWidth = 0.95.dp.toPx(),
                 cap = StrokeCap.Round,
             )
         }
@@ -1387,55 +1387,34 @@ fun Modifier.appleCardSurface(
                         (cornerPx - inset).coerceAtLeast(1f),
                         (cornerPx - inset).coerceAtLeast(1f),
                     )
-                    val stroke1 = Stroke(width = 1.0.dp.toPx())
-                    val orbCenter = Offset(size.width * 0.90f, size.height * 0.08f)
-                    val orbRadius = minOf(maxOf(size.width * 0.28f, 96.dp.toPx()), 180.dp.toPx())
-                    val orbTint = if (accentColor != null) lerp(Color.White, accentColor, 0.50f) else Color.White
-                    val cornerOrb = Brush.radialGradient(
-                        0.0f to orbTint.copy(alpha = if (dark) 0.055f else 0.045f),
-                        0.55f to orbTint.copy(alpha = if (dark) 0.018f else 0.015f),
-                        1.0f to Color.Transparent,
-                        center = orbCenter,
-                        radius = orbRadius,
-                    )
+                    val stroke1 = Stroke(width = 0.85.dp.toPx())
                     val rimTailTint = if (accentColor != null) {
-                        lerp(if (dark) Color.Black else Color(0xFF0F172A), accentColor, 0.24f)
+                        lerp(if (dark) Color.Black else Color(0xFF0F172A), accentColor, 0.20f)
                     } else {
                         if (dark) Color.Black else Color(0xFF0F172A)
                     }
                     val rimBrush = Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = if (dark) 0.22f else 0.92f),
-                        0.32f to (if (accentColor != null) lerp(Color.White, accentColor, 0.22f) else Color.White)
-                            .copy(alpha = if (dark) 0.10f else 0.42f),
-                        0.68f to Color.Transparent,
-                        1.00f to rimTailTint.copy(alpha = if (dark) 0.16f else 0.075f),
+                        0.00f to Color.White.copy(alpha = if (dark) 0.10f else 0.56f),
+                        0.36f to (if (accentColor != null) lerp(Color.White, accentColor, 0.18f) else Color.White)
+                            .copy(alpha = if (dark) 0.04f else 0.22f),
+                        0.72f to Color.Transparent,
+                        1.00f to rimTailTint.copy(alpha = if (dark) 0.08f else 0.04f),
                         start = Offset.Zero,
                         end = Offset(size.width * 0.72f, size.height),
                     )
-                    val topRibbonStart = size.width * 0.06f
-                    val topRibbonEnd = (size.width * 0.94f).coerceAtLeast(topRibbonStart + 16f)
-                    val ribbonTail = if (accentColor != null) lerp(Color.White, accentColor, 0.26f) else Color.White
+                    val topRibbonStart = size.width * 0.10f
+                    val topRibbonEnd = (size.width * 0.90f).coerceAtLeast(topRibbonStart + 16f)
+                    val ribbonTail = if (accentColor != null) lerp(Color.White, accentColor, 0.24f) else Color.White
                     val topRibbon = Brush.horizontalGradient(
                         0.0f to Color.Transparent,
-                        0.28f to Color.White.copy(alpha = if (dark) 0.16f else 0.58f),
-                        0.54f to Color.White.copy(alpha = if (dark) 0.36f else 0.92f),
-                        0.78f to ribbonTail.copy(alpha = if (dark) 0.18f else 0.52f),
+                        0.28f to Color.White.copy(alpha = if (dark) 0.08f else 0.34f),
+                        0.54f to Color.White.copy(alpha = if (dark) 0.20f else 0.72f),
+                        0.78f to ribbonTail.copy(alpha = if (dark) 0.09f else 0.32f),
                         1.0f to Color.Transparent,
                         startX = topRibbonStart,
                         endX = topRibbonEnd,
                     )
-                    val topGlossH = 24.dp.toPx().coerceAtMost(size.height * 0.24f)
-                    val topGloss = Brush.verticalGradient(
-                        0.0f to Color.White.copy(alpha = if (dark) 0.045f else 0.38f),
-                        1.0f to Color.Transparent,
-                        startY = 0f,
-                        endY = topGlossH.coerceAtLeast(1f),
-                    )
                     onDrawWithContent {
-                        drawCircle(brush = cornerOrb, radius = orbRadius, center = orbCenter)
-                        if (topGlossH > 1f) {
-                            drawRect(brush = topGloss, topLeft = Offset.Zero, size = Size(size.width, topGlossH))
-                        }
                         drawContent()
                         drawRoundRect(
                             brush = rimBrush,
@@ -1449,7 +1428,7 @@ fun Modifier.appleCardSurface(
                                 brush = topRibbon,
                                 start = Offset(topRibbonStart, inset),
                                 end = Offset(topRibbonEnd, inset),
-                                strokeWidth = 1.1.dp.toPx(),
+                                strokeWidth = 0.85.dp.toPx(),
                                 cap = StrokeCap.Round,
                             )
                         }
@@ -1531,10 +1510,10 @@ fun Modifier.luminous3dCard(
     secondaryAccent: Color? = null,
     selected: Boolean = false,
     allowMotion: Boolean = true,
-    maxTiltX: Float = 5.2f,
-    maxTiltY: Float = 6.4f,
-    liftDp: Dp = 4.dp,
-    scaleBoost: Float = 0.016f,
+    maxTiltX: Float = 2.4f,
+    maxTiltY: Float = 3.2f,
+    liftDp: Dp = 3.dp,
+    scaleBoost: Float = 0.010f,
     cornerRadiusDp: Dp = 12.dp,
     showStarGlint: Boolean = false,
     idleBreathEnabled: Boolean = true,
@@ -1605,12 +1584,16 @@ fun Modifier.luminous3dCard(
                 Modifier.graphicsLayer {
                     val g = state.hoverAlpha.value
                     if (g > 0.002f) {
-                        rotationX = -state.normY() * maxTiltX * g
-                        rotationY = state.normX() * maxTiltY * g
+                        if (maxTiltX != 0f || maxTiltY != 0f) {
+                            rotationX = -state.normY() * maxTiltX * g
+                            rotationY = state.normX() * maxTiltY * g
+                            cameraDistance = 12.5f * density
+                        }
                         translationY = -g * liftDp.toPx()
-                        scaleX = 1f + scaleBoost * g
-                        scaleY = 1f + scaleBoost * g
-                        cameraDistance = 11.5f * density
+                        if (scaleBoost != 0f) {
+                            scaleX = 1f + scaleBoost * g
+                            scaleY = 1f + scaleBoost * g
+                        }
                     }
                 }
             },
@@ -1672,9 +1655,9 @@ fun Modifier.luminous3dCard(
             } else {
                 Modifier.drawWithCache {
                     val cornerPx = cornerRadiusDp.toPx()
-                    val outerBorderPx = (if (selected) 1.25.dp else 0.95.dp).toPx()
-                    val stroke1 = Stroke(width = 0.95.dp.toPx())
-                    val strokeGlow = Stroke(width = 1.45.dp.toPx())
+                    val outerBorderPx = (if (selected) 1.2.dp else 0.9.dp).toPx()
+                    val stroke1 = Stroke(width = 0.85.dp.toPx())
+                    val strokeGlow = Stroke(width = 1.3.dp.toPx())
                     val innerInset = outerBorderPx + stroke1.width * 0.5f
                     val innerTopLeft = Offset(innerInset, innerInset)
                     val innerSize = Size(
@@ -1696,82 +1679,60 @@ fun Modifier.luminous3dCard(
                         (cornerPx - glowInset).coerceAtLeast(1f),
                     )
                     val orbCenter = Offset(size.width * 0.92f, size.height * 0.12f)
-                    val orbRadius = (minOf(size.width * 0.28f, 96.dp.toPx())).coerceAtLeast(24f)
+                    val orbRadius = (minOf(size.width * 0.26f, 88.dp.toPx())).coerceAtLeast(24f)
                     val cornerOrb = Brush.radialGradient(
-                        0.0f to primary.copy(alpha = if (isDark) 0.11f else 0.06f),
-                        0.58f to secondary.copy(alpha = if (isDark) 0.04f else 0.02f),
+                        0.0f to primary.copy(alpha = if (isDark) 0.08f else 0.042f),
+                        0.58f to secondary.copy(alpha = if (isDark) 0.025f else 0.015f),
                         1.0f to Color.Transparent,
                         center = orbCenter,
                         radius = orbRadius,
                     )
                     val topRimBrush = Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = if (isDark) 0.14f else 0.78f),
-                        0.40f to Color.White.copy(alpha = if (isDark) 0.05f else 0.25f),
+                        0.00f to Color.White.copy(alpha = if (isDark) 0.09f else 0.48f),
+                        0.38f to Color.White.copy(alpha = if (isDark) 0.03f else 0.16f),
                         0.72f to Color.Transparent,
-                        1.00f to primary.copy(alpha = if (isDark) 0.10f else 0.08f),
+                        1.00f to primary.copy(alpha = if (isDark) 0.07f else 0.05f),
                         start = Offset(size.width * 0.12f, 0f),
                         end = Offset(size.width * 0.88f, size.height),
                     )
                     val rimY = innerInset
-                    val bandL = size.width * 0.16f
+                    val bandL = size.width * 0.18f
                     val bandR = (size.width - cornerPx * 0.7f).coerceAtLeast(bandL + 20f)
                     val topRibbon = Brush.horizontalGradient(
                         0.00f to Color.Transparent,
-                        0.28f to Color.White.copy(alpha = if (isDark) 0.12f else 0.44f),
-                        0.56f to Color.White.copy(alpha = if (isDark) 0.28f else 0.78f),
-                        0.80f to lerp(Color.White, primary, 0.25f).copy(alpha = if (isDark) 0.16f else 0.36f),
+                        0.28f to Color.White.copy(alpha = if (isDark) 0.08f else 0.32f),
+                        0.56f to Color.White.copy(alpha = if (isDark) 0.18f else 0.56f),
+                        0.80f to lerp(Color.White, primary, 0.25f).copy(alpha = if (isDark) 0.10f else 0.26f),
                         1.00f to Color.Transparent,
                         startX = bandL,
                         endX = bandR,
                     )
-                    val sheenRadius = 160.dp.toPx()
+                    val sheenRadius = 156.dp.toPx()
                     val staticDiagSheen = Brush.linearGradient(
                         0.00f to Color.Transparent,
-                        0.28f to Color.Transparent,
-                        0.45f to Color.White.copy(alpha = if (isDark) 0.048f else 0.16f),
-                        0.54f to lerp(Color.White, primary, 0.30f).copy(alpha = if (isDark) 0.036f else 0.075f),
+                        0.32f to Color.Transparent,
+                        0.48f to Color.White.copy(alpha = if (isDark) 0.026f else 0.085f),
+                        0.56f to lerp(Color.White, primary, 0.28f).copy(alpha = if (isDark) 0.02f else 0.045f),
                         0.68f to Color.Transparent,
-                        1.00f to secondary.copy(alpha = if (isDark) 0.035f else 0.03f),
+                        1.00f to secondary.copy(alpha = if (isDark) 0.022f else 0.02f),
                         start = Offset.Zero,
                         end = Offset(size.width, size.height),
                     )
-                    val topGlossH = 26.dp.toPx().coerceAtMost(size.height * 0.25f)
-                    val topGlassSheen = Brush.verticalGradient(
-                        0.0f to Color.White.copy(alpha = if (isDark) 0.055f else 0.36f),
-                        1.0f to Color.Transparent,
-                        startY = 0f,
-                        endY = topGlossH.coerceAtLeast(1f),
-                    )
-                    val bottomStripH = 10.dp.toPx().coerceAtMost(size.height * 0.16f)
-                    val bottomStripTop = (size.height - bottomStripH).coerceAtLeast(0f)
-                    val bottomThickness = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        1.0f to if (isDark) Color.Black.copy(alpha = 0.18f) else lerp(Color(0xFF0F172A), primary, 0.20f).copy(alpha = 0.045f),
-                        startY = bottomStripTop,
-                        endY = size.height,
-                    )
                     onDrawWithContent {
                         val g = if (motionEnabled) state.hoverAlpha.value else 0f
-                        // 底层玻璃折射：角光球、斜切玻璃带与柔和鼠标追光置于内容之下，保证封面/文字清晰不发白
+                        // 底层玻璃折射：角光球、极轻斜切玻璃带与柔和鼠标追光置于内容之下，保证封面/文字清晰不发白
                         drawCircle(brush = cornerOrb, radius = orbRadius, center = orbCenter)
                         drawRect(brush = staticDiagSheen)
-                        if (topGlossH > 1f) {
-                            drawRect(
-                                brush = topGlassSheen,
-                                topLeft = Offset.Zero,
-                                size = Size(size.width, topGlossH),
-                            )
-                        }
                         if (g > 0.01f) {
                             val nx = state.normX()
                             val ny = state.normY()
-                            val shift = nx * size.width * 0.24f + ny * size.height * 0.10f
+                            val shift = nx * size.width * 0.22f + ny * size.height * 0.10f
                             drawRect(
                                 brush = Brush.linearGradient(
                                     0.00f to Color.Transparent,
-                                    0.28f to primary.copy(alpha = (if (isDark) 0.09f else 0.05f) * g),
-                                    0.47f to Color.White.copy(alpha = (if (isDark) 0.14f else 0.22f) * g),
-                                    0.64f to secondary.copy(alpha = (if (isDark) 0.09f else 0.05f) * g),
+                                    0.30f to primary.copy(alpha = (if (isDark) 0.07f else 0.04f) * g),
+                                    0.48f to Color.White.copy(alpha = (if (isDark) 0.11f else 0.18f) * g),
+                                    0.64f to secondary.copy(alpha = (if (isDark) 0.07f else 0.04f) * g),
                                     1.00f to Color.Transparent,
                                     start = Offset(size.width * 0.18f + shift, 0f),
                                     end = Offset(size.width * 0.82f + shift, size.height),
@@ -1779,8 +1740,8 @@ fun Modifier.luminous3dCard(
                             )
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.16f else 0.24f) * g),
-                                    0.42f to primary.copy(alpha = (if (isDark) 0.15f else 0.08f) * g),
+                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.13f else 0.20f) * g),
+                                    0.42f to primary.copy(alpha = (if (isDark) 0.12f else 0.065f) * g),
                                     1.00f to Color.Transparent,
                                     center = Offset(state.pointerX, state.pointerY),
                                     radius = sheenRadius,
@@ -1790,14 +1751,7 @@ fun Modifier.luminous3dCard(
                             )
                         }
                         drawContent()
-                        // 顶层玻璃厚边与锐利倒角折射（仅沿着边缘与局部受光，不遮挡内容）
-                        if (bottomStripH > 1f) {
-                            drawRect(
-                                brush = bottomThickness,
-                                topLeft = Offset(0f, bottomStripTop),
-                                size = Size(size.width, bottomStripH),
-                            )
-                        }
+                        // 顶层精雕单刃倒角高光（无底部脏暗带，不遮挡封面与底栏）
                         drawRoundRect(
                             brush = topRimBrush,
                             topLeft = innerTopLeft,
@@ -1809,7 +1763,7 @@ fun Modifier.luminous3dCard(
                             brush = topRibbon,
                             start = Offset(bandL, rimY),
                             end = Offset(bandR, rimY),
-                            strokeWidth = 1.05.dp.toPx(),
+                            strokeWidth = 0.85.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                         if (motionEnabled && idleBreathEnabled && (ambientAnimating?.value != false)) {

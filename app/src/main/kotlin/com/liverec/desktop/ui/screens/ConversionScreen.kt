@@ -2,6 +2,7 @@ package com.liverec.desktop.ui.screens
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -462,28 +463,37 @@ private fun UnifiedExtraTaskCard(
         ConversionUiState.Queued -> com.liverec.desktop.ui.theme.StatusColors.Queued
         else -> AppleColors.SystemBlue
     }
+    val taskTextInk = when (item.state) {
+        ConversionUiState.Running -> AppleColors.Accent
+        ConversionUiState.Completed -> AppleColors.SuccessText
+        ConversionUiState.Failed -> AppleColors.DangerText
+        ConversionUiState.Queued -> AppleColors.WarningText
+        else -> AppleColors.InfoText
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .luminous3dCard(
                 shape = AppDimens.RadiusCard,
                 accentColor = taskAccent,
-                maxTiltX = 3.8f,
-                maxTiltY = 4.6f,
-                liftDp = 3.dp,
-                scaleBoost = 0.011f,
+                maxTiltX = 0f,
+                maxTiltY = 0f,
+                liftDp = 1.dp,
+                scaleBoost = 0f,
+                idleBreathEnabled = false,
             ),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     item.kind.localizedLabel(language),
-                    color = AppleColors.Accent,
-                    fontSize = 12.sp,
+                    color = taskTextInk,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(AppDimens.RadiusPill)
-                        .background(AppleColors.AccentSoft)
+                        .background(taskAccent.copy(alpha = 0.12f))
+                        .border(0.6.dp, taskAccent.copy(alpha = 0.28f), AppDimens.RadiusPill)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
                 Text(
@@ -542,28 +552,37 @@ private fun ConversionTaskCard(
         ConversionUiState.Queued -> com.liverec.desktop.ui.theme.StatusColors.Queued
         else -> AppleColors.SystemBlue
     }
+    val taskTextInk = when (state) {
+        ConversionUiState.Running -> AppleColors.Accent
+        ConversionUiState.Completed -> AppleColors.SuccessText
+        ConversionUiState.Failed -> AppleColors.DangerText
+        ConversionUiState.Queued -> AppleColors.WarningText
+        else -> AppleColors.InfoText
+    }
     Box(
         Modifier
             .fillMaxWidth()
             .luminous3dCard(
                 shape = AppDimens.RadiusCard,
                 accentColor = taskAccent,
-                maxTiltX = 3.8f,
-                maxTiltY = 4.6f,
-                liftDp = 3.dp,
-                scaleBoost = 0.011f,
+                maxTiltX = 0f,
+                maxTiltY = 0f,
+                liftDp = 1.dp,
+                scaleBoost = 0f,
+                idleBreathEnabled = false,
             ),
     ) {
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+        Column(Modifier.padding(horizontal = 15.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     task.mode.localizedDisplayName(language),
-                    color = AppleColors.LabelSecondary,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
+                    color = taskTextInk,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
                     modifier = Modifier
                         .clip(AppDimens.RadiusPill)
-                        .background(AppleColors.SurfaceElevated)
+                        .background(taskAccent.copy(alpha = 0.12f))
+                        .border(0.6.dp, taskAccent.copy(alpha = 0.28f), AppDimens.RadiusPill)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
                 Text(

@@ -442,7 +442,11 @@ fun EditingScreen(
                         EditingLoadState.Ready -> {
                             // 离散列数跳过边界：同列数分桶内拉伸窗口时仅计算 columns，完整跳过草稿网格重组。
                             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                val columns = if (maxWidth >= 560.dp) 2 else 1
+                                val columns = when {
+                                    maxWidth >= 1020.dp -> (maxWidth / 340.dp).toInt().coerceIn(3, 4)
+                                    maxWidth >= 560.dp -> 2
+                                    else -> 1
+                                }
                                 EditingProjectsGridBody(
                                     columns = columns,
                                     filteredProjects = filteredProjects,
@@ -884,6 +888,7 @@ internal fun EditingProjectCard(
                         accentColor = if (isRunningExport) StatusColors.Live else AppleColors.Accent,
                         selected = cardFocused || menuExpanded,
                         allowMotion = !isWindowResizing,
+                        idleBreathEnabled = false,
                     )
                     .onFocusChanged { cardFocused = it.isFocused }
                     .hoverable(cardInteraction)
@@ -909,16 +914,11 @@ internal fun EditingProjectCard(
                     onNavigateToQueue = onNavigateToQueue,
                 )
 
-                HorizontalDivider(
-                    thickness = 0.6.dp,
-                    color = AppleColors.HairlineBorder.copy(alpha = if (isDark) 0.65f else 0.75f),
-                )
-
-                // 底部草稿名称、更新时间与紧凑更多菜单
+                // 底部草稿名称、段数/更新时间一体化等宽元信息与紧凑更多菜单（去除生硬横线切割）
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 14.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
+                        .padding(start = 13.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -937,8 +937,14 @@ internal fun EditingProjectCard(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                        val segCount = entry.project.segments.count { !it.disabled }
+                        val metaText = if (segCount > 0) {
+                            "${es.segmentCountBadge(segCount)} · ${es.updatedAtLabel(Format.formatShortDate(entry.updatedAtMillis))}"
+                        } else {
+                            es.updatedAtLabel(Format.formatShortDate(entry.updatedAtMillis))
+                        }
                         Text(
-                            text = es.updatedAtLabel(Format.formatShortDate(entry.updatedAtMillis)),
+                            text = metaText,
                             fontSize = 12.sp,
                             color = AppleColors.LabelTertiary,
                             style = TabularNumberStyle,

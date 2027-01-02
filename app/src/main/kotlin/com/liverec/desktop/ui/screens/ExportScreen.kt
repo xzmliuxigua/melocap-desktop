@@ -16,6 +16,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -26,7 +27,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -40,6 +40,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -82,8 +83,10 @@ import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.ThumbnailCache
 import com.liverec.desktop.ui.components.VideoDurationBadge
 import com.liverec.desktop.ui.components.appleCardSurface
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.keyboardFocusRing
 import com.liverec.desktop.ui.components.luminous3dCard
 import com.liverec.desktop.ui.dayLabel
 import com.liverec.desktop.ui.i18n.AppLanguage
@@ -707,6 +710,7 @@ internal fun ExportGridCard(
                     shape = AppDimens.RadiusCard,
                     accentColor = if (isReplay) com.liverec.desktop.ui.theme.StatusColors.Info else AppleColors.Accent,
                     allowMotion = item.isPlayable,
+                    idleBreathEnabled = false,
                 )
                 .hoverable(cardInteraction)
                 .then(if (item.isPlayable) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
@@ -756,56 +760,33 @@ internal fun ExportGridCard(
                             .padding(9.dp),
                     )
 
-                    Row(
-                        Modifier.align(Alignment.TopStart).padding(6.dp),
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        Modifier.align(Alignment.TopStart).padding(8.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val isDark = AppleColors.isDark
+                        val detailTone = if (isReplay) com.liverec.desktop.ui.theme.StatusColors.Info else AppleColors.LabelTertiary
                         itemDetails.forEach { detail ->
-                            Text(
+                            GridBadge(
                                 text = detail,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = AppleColors.LabelPrimary,
-                                maxLines = 1,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppleColors.CardBackground)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                tone = detailTone,
+                                isDark = isDark,
                             )
                         }
                         if (!item.isPlayable) {
-                            Text(
-                                text = tr("⚠ 空文件"),
-                                fontSize = 12.sp,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppleColors.SystemRed.copy(alpha = 0.85f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            GridBadge(text = tr("空文件"), tone = AppleColors.SystemRed, isDark = isDark)
                         }
                         if (subtitleJob?.busy == true) {
-                            Text(
+                            GridBadge(
                                 text = tr("字幕 {0}%", (subtitleJob.progress * 100).toInt()),
-                                fontSize = 12.sp,
-                                color = Color.White,
-                                style = TabularNumberStyle,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppleColors.Accent.copy(alpha = 0.9f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                tone = AppleColors.Accent,
+                                isDark = isDark,
+                                tabularNumbers = true,
                             )
                         } else if (hasSubtitle) {
-                            Text(
-                                text = "CC",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(AppleColors.Accent.copy(alpha = 0.9f))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
+                            GridBadge(text = "CC", tone = AppleColors.Accent, isDark = isDark)
                         }
                     }
 
@@ -833,40 +814,26 @@ internal fun ExportGridCard(
                     }
                 }
 
-                Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = displayLabel.ifBlank { tr("未命名成片") },
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                            color = AppleColors.LabelPrimary,
-                        )
-                        Text(
-                            text = sessionTimeText(item.atMillis, zone),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = AppleColors.LabelSecondary,
-                            maxLines = 1,
-                            style = TabularNumberStyle,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(AppleColors.SurfaceElevated)
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
-                        )
-                    }
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = displayLabel.ifBlank { tr("未命名成片") },
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = AppleColors.LabelPrimary,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = item.originName ?: Format.formatBytes(item.sizeBytes),
+                            text = "${sessionTimeText(item.atMillis, zone)} · ${item.originName ?: Format.formatBytes(item.sizeBytes)}",
                             style = LocalTextStyle.current.merge(TabularNumberStyle),
-                            fontSize = 12.sp,
-                            color = AppleColors.LabelSecondary,
+                            fontSize = 11.5.sp,
+                            color = AppleColors.LabelTertiary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -874,51 +841,93 @@ internal fun ExportGridCard(
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                             if (item.isPlayable) {
                                 AppTooltip(tr("投稿到 B 站")) {
-                                    IconButton(onClick = { showUploadDialog = true }, modifier = Modifier.size(26.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Default.CloudUpload,
-                                            contentDescription = tr("投稿到 B 站"),
-                                            tint = AppleColors.LabelSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
+                                    ExportCardActionIcon(
+                                        icon = Icons.Default.CloudUpload,
+                                        contentDescription = tr("投稿到 B 站"),
+                                        onClick = { showUploadDialog = true },
+                                    )
                                 }
                                 AppTooltip(tr("用外部播放器打开")) {
-                                    IconButton(onClick = onOpenExternal, modifier = Modifier.size(26.dp)) {
-                                        Icon(
-                                            imageVector = Icons.Default.PlayCircle,
-                                            contentDescription = tr("外部播放器"),
-                                            tint = AppleColors.LabelSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
+                                    ExportCardActionIcon(
+                                        icon = Icons.Default.PlayCircle,
+                                        contentDescription = tr("外部播放器"),
+                                        onClick = onOpenExternal,
+                                    )
                                 }
                             }
                             AppTooltip(tr("视频属性")) {
-                                IconButton(onClick = onProperties, modifier = Modifier.size(26.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = tr("视频属性"),
-                                        tint = AppleColors.LabelSecondary,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                                ExportCardActionIcon(
+                                    icon = Icons.Default.Info,
+                                    contentDescription = tr("视频属性"),
+                                    onClick = onProperties,
+                                )
                             }
                             AppTooltip(tr("删除作品")) {
-                                IconButton(onClick = onDelete, modifier = Modifier.size(26.dp)) {
-                                    Icon(
-                                        imageVector = Icons.Default.DeleteOutline,
-                                        contentDescription = tr("删除作品"),
-                                        tint = AppleColors.SystemRed,
-                                        modifier = Modifier.size(15.dp),
-                                    )
-                                }
+                                ExportCardActionIcon(
+                                    icon = Icons.Default.DeleteOutline,
+                                    contentDescription = tr("删除作品"),
+                                    danger = true,
+                                    onClick = onDelete,
+                                )
                             }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ExportCardActionIcon(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    danger: Boolean = false,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val tint by animateColorAsState(
+        targetValue = when {
+            danger && hovered -> AppleColors.SystemRed
+            danger -> AppleColors.DangerText.copy(alpha = 0.72f)
+            hovered -> AppleColors.LabelPrimary
+            else -> AppleColors.LabelTertiary
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "export_card_action_tint",
+    )
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .desktopPressScale(interaction, targetScale = 0.90f)
+            .clip(CircleShape)
+            .cursorRevealGlass(
+                shape = CircleShape,
+                tintColor = if (danger) AppleColors.SystemRed else null,
+                fillPeakAlpha = if (AppleColors.isDark) (if (danger) 0.16f else 0.12f) else (if (danger) 0.10f else 0.06f),
+                borderPeakAlpha = if (AppleColors.isDark) (if (danger) 0.56f else 0.42f) else (if (danger) 0.40f else 0.30f),
+                minRadiusDp = 26.dp,
+                maxRadiusDp = 40.dp,
+            )
+            .keyboardFocusRing(focused, CircleShape)
+            .hoverable(interaction)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(15.dp),
+        )
     }
 }
 
