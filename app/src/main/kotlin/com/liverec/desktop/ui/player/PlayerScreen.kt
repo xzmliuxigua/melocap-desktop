@@ -42,6 +42,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -97,11 +98,14 @@ import com.liverec.desktop.danmaku.GiftMarkers
 import com.liverec.desktop.danmaku.isScrollingDanmaku
 import com.liverec.desktop.danmaku.shiftTimestampsForDensity
 import com.liverec.desktop.ui.components.DanmakuDensityStrip
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
 import com.liverec.desktop.ui.components.LocalWindowChromeActions
 import com.liverec.desktop.ui.components.LocalWindowDragScope
 import com.liverec.desktop.ui.components.WindowCaptionButtons
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.WindowsNativeWindowOps
+import com.liverec.desktop.ui.components.dockPointerTrack
 import com.sun.jna.Platform
 import com.liverec.desktop.danmaku.DanmakuStore
 import com.liverec.desktop.danmaku.EmoteImages
@@ -1242,22 +1246,19 @@ fun PlayerScreen(
 
     val consumedPlayerDownKeys = remember { HashSet<Key>() }
     val topBar: @Composable () -> Unit = {
-        // ---- 标题与窗口控制区（始终全宽置顶，打开侧边栏时窗口控制键固定在整窗右上角不裁切）----
+        // ---- 标题与窗口控制区（全宽一体化黑曜顶栏，消灭黑边套圆角药丸的割裂感）----
         if (controlsVisible) {
-            val topCapsuleShape = RoundedCornerShape(16.dp)
             val topCapsuleContent: @Composable () -> Unit = {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .background(Color(0xFF0E1118)),
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(topCapsuleShape)
-                            .background(Color(0xCC12141C))
-                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), topCapsuleShape)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .height(52.dp)
+                            .padding(horizontal = 14.dp)
                             .guideAnchor(GuideAnchorId.PLAYER_TOP_BAR),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -1301,9 +1302,12 @@ fun PlayerScreen(
                             }
                         }
                         Spacer(modifier = Modifier.width(8.dp))
+                        DockScope(preset = DockPreset.FloatingTopBar) { topDock ->
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.guideAnchor(GuideAnchorId.PLAYER_OVERLAYS_AND_INFO_GROUP),
+                            modifier = Modifier
+                                .guideAnchor(GuideAnchorId.PLAYER_OVERLAYS_AND_INFO_GROUP)
+                                .dockPointerTrack(topDock),
                         ) {
                         PlayerTopBarSubtitleActions(
                             allowSubtitleTools = allowSubtitleTools,
@@ -1385,11 +1389,13 @@ fun PlayerScreen(
                             contentDescription = tr("弹幕与字幕调整"),
                         )
                         }
+                        }
                         if (!fullscreen && LocalWindowChromeActions.current != null) {
                             Spacer(modifier = Modifier.width(8.dp))
                             WindowCaptionButtons(onDarkSurface = true)
                         }
                     }
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.7.dp)
                 }
             }
             if (!fullscreen) {
@@ -1827,28 +1833,25 @@ fun PlayerScreen(
         }
 
         val bottomBar: @Composable () -> Unit = {
-            // ---- 进度、切片与播放控制区 ----
+            // ---- 进度、切片与播放控制区（全宽一体化黑曜播控坞，零黑边套药丸）----
             if (controlsVisible) {
-                val bottomCapsuleShape = RoundedCornerShape(18.dp)
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .background(Color(0xFF0E1118))
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent()
+                                }
+                            }
+                        },
                 ) {
-                    // 不对胶囊外框施加 clip()，确保 PlayerSeekBar 轻量内联悬停气泡可自然向上浮出胶囊上沿而不被裁切。
+                    HorizontalDivider(color = Color.White.copy(alpha = 0.08f), thickness = 0.7.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xD612141C), bottomCapsuleShape)
-                            .border(0.8.dp, Color.White.copy(alpha = 0.14f), bottomCapsuleShape)
-                            .pointerInput(Unit) {
-                                awaitPointerEventScope {
-                                    while (true) {
-                                        awaitPointerEvent()
-                                    }
-                                }
-                            }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 18.dp, vertical = 10.dp),
                     ) {
                     // 密度条与进度条共用播放坐标，礼物标记只预填切片确认框。
                     if (densityOpen && (danmakuTimestamps.isNotEmpty() || giftMarkers.isNotEmpty())) {
@@ -1889,8 +1892,12 @@ fun PlayerScreen(
                         )
                     }
 
+                    DockScope(preset = DockPreset.FloatingBottomBar) { bottomDock ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp)
+                            .dockPointerTrack(bottomDock),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
@@ -2110,6 +2117,7 @@ fun PlayerScreen(
                             onClick = { applyFullscreen(!fullscreen) },
                             contentDescription = tr("全屏"),
                         )
+                    }
                     }
                     }
                 }

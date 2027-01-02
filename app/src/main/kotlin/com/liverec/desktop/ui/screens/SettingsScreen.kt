@@ -3,6 +3,7 @@ package com.liverec.desktop.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -47,6 +48,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.testTag
@@ -103,14 +105,21 @@ import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import com.liverec.desktop.ui.components.DesktopSwitch
 import com.liverec.desktop.ui.components.DesktopTextField
 import com.liverec.desktop.ui.components.DesktopTopBar
+import com.liverec.desktop.ui.components.DockItemWrapper
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
 import com.liverec.desktop.ui.components.DurationUnit
 import com.liverec.desktop.ui.components.EditableNumericReadout
+import com.liverec.desktop.ui.components.LocalIsWindowResizing
 import com.liverec.desktop.ui.components.LocalThemeTransitionController
 import com.liverec.desktop.ui.components.ReplaySurgeParamsEditor
 import com.liverec.desktop.ui.components.UpdateDialog
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopPressScale
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
+import com.liverec.desktop.ui.components.dockPointerTrack
+import com.liverec.desktop.ui.components.drawDockHoverPill
+import kotlinx.coroutines.launch
 import com.liverec.desktop.data.*
 import com.liverec.desktop.monitor.MonitorHost
 import com.liverec.desktop.platform.PlatformId
@@ -119,6 +128,8 @@ import com.liverec.desktop.postprocess.GpuEncoder
 import com.liverec.desktop.recorder.RecordingStorage
 import com.liverec.desktop.replay.ReplayRamPool
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.components.DesktopNativeFileDialog
+import com.liverec.desktop.ui.components.DesktopSlider
 import com.liverec.desktop.ui.components.PlatformAccountsSection
 import com.liverec.desktop.ui.guide.GuideAnchorId
 import com.liverec.desktop.ui.guide.GuideHubDialog
@@ -147,7 +158,6 @@ import java.awt.Toolkit
 import java.awt.datatransfer.StringSelection
 import java.io.File
 import java.util.Locale
-import javax.swing.JFileChooser
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.foundation.focusable
@@ -580,74 +590,139 @@ private fun SettingsScreenBody(
                 } else {
                     val trackShape = RoundedCornerShape(11.dp)
                     val pillShape = RoundedCornerShape(8.dp)
+                    val isDarkSettings = AppleColors.isDark
+                    val isResizingSettings = LocalIsWindowResizing.current
+                    DockScope(preset = DockPreset.TabStrip) { settingsTabDock ->
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(trackShape)
                             .background(AppleColors.SidebarBackground)
-                            .border(0.8.dp, AppleColors.HairlineBorder, trackShape)
+                            .border(0.75.dp, AppleColors.HairlineBorder.copy(alpha = 0.72f), trackShape)
                             .padding(4.dp),
                     ) {
-                        Row(
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                                .horizontalScroll(rememberScrollState())
+                                .dockPointerTrack(settingsTabDock),
                         ) {
-                            SettingsTab.entries.forEach { tab ->
-                                val isSelected = selectedTab == tab
-                                val interaction = remember { MutableInteractionSource() }
-                                val hovered by interaction.collectIsHoveredAsState()
-                                val bg = if (isSelected) AppleColors.CardBackground else Color.Transparent
-                                val ink by animateColorAsState(
-                                    targetValue = when {
-                                        isSelected -> AppleColors.Accent
-                                        hovered -> AppleColors.LabelPrimary
-                                        else -> AppleColors.LabelSecondary
-                                    },
-                                    animationSpec = tween(AppMotion.QuickDurationMs),
-                                    label = "settings_pill_ink_${tab.name}",
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .desktopPressScale(interaction, targetScale = 0.97f)
-                                        .let { mod ->
-                                            if (isSelected && !AppleColors.isDark) {
-                                                mod.shadow(
-                                                    elevation = 1.dp,
-                                                    shape = pillShape,
-                                                    ambientColor = Color.Black.copy(alpha = 0.05f),
-                                                    spotColor = Color.Black.copy(alpha = 0.07f),
-                                                )
-                                            } else mod
-                                        }
-                                        .clip(pillShape)
-                                        .background(bg)
-                                        .then(
-                                            if (isSelected) Modifier.border(0.6.dp, AppleColors.HairlineBorder, pillShape)
-                                            else Modifier,
-                                        )
-                                        .hoverable(interaction)
-                                        .pointerHoverIcon(PointerIcon.Hand)
-                                        .clickable(
-                                            interactionSource = interaction,
-                                            indication = null,
-                                            onClick = { onSelectTab(tab) },
-                                        )
-                                        .padding(horizontal = 11.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = tr(tab.title),
-                                        fontSize = 12.sp,
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = ink,
-                                        maxLines = 1,
+                            val tabBounds = remember { mutableStateMapOf<SettingsTab, Pair<Float, Float>>() }
+                            val indicatorX = remember { Animatable(0f) }
+                            val indicatorW = remember { Animatable(0f) }
+                            var lastSettingsTab by remember { mutableStateOf<SettingsTab?>(null) }
+                            val targetBounds = tabBounds[selectedTab]
+                            LaunchedEffect(selectedTab, targetBounds, isResizingSettings) {
+                                val bounds = targetBounds ?: return@LaunchedEffect
+                                val (tx, tw) = bounds
+                                val prev = lastSettingsTab
+                                lastSettingsTab = selectedTab
+                                if (prev == null || prev == selectedTab || isResizingSettings || indicatorW.value <= 0.5f) {
+                                    indicatorX.snapTo(tx)
+                                    indicatorW.snapTo(tw)
+                                } else {
+                                    kotlinx.coroutines.coroutineScope {
+                                        launch { indicatorX.animateTo(tx, AppMotion.NavIndicatorSpring) }
+                                        launch { indicatorW.animateTo(tw, AppMotion.NavIndicatorSpring) }
+                                    }
+                                }
+                            }
+                            val cardBg = AppleColors.CardBackground
+                            val cardBorder = AppleColors.HairlineBorder
+                            Spacer(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .drawDockHoverPill(
+                                        state = settingsTabDock,
+                                        cornerRadius = 8.dp,
+                                        suppressedKey = selectedTab,
+                                        suppressedAlphaMultiplier = 0.25f,
                                     )
+                                    .drawBehind {
+                                        val w = indicatorW.value
+                                        if (w <= 0.5f) return@drawBehind
+                                        val x = indicatorX.value
+                                        val r = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                                        if (!isDarkSettings) {
+                                            drawRoundRect(
+                                                color = Color.Black.copy(alpha = 0.055f),
+                                                topLeft = Offset(x, 1.dp.toPx()),
+                                                size = Size(w, size.height),
+                                                cornerRadius = r,
+                                            )
+                                        }
+                                        drawRoundRect(
+                                            color = cardBg,
+                                            topLeft = Offset(x, 0f),
+                                            size = Size(w, size.height),
+                                            cornerRadius = r,
+                                        )
+                                        drawRoundRect(
+                                            color = cardBorder,
+                                            topLeft = Offset(x, 0f),
+                                            size = Size(w, size.height),
+                                            cornerRadius = r,
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.6.dp.toPx()),
+                                        )
+                                    },
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                SettingsTab.entries.forEach { tab ->
+                                    val isSelected = selectedTab == tab
+                                    val interaction = remember(tab) { MutableInteractionSource() }
+                                    val hovered by interaction.collectIsHoveredAsState()
+                                    val ink by animateColorAsState(
+                                        targetValue = when {
+                                            isSelected -> AppleColors.Accent
+                                            hovered -> AppleColors.LabelPrimary
+                                            else -> AppleColors.LabelSecondary
+                                        },
+                                        animationSpec = AppMotion.quickTween(),
+                                        label = "settings_pill_ink_${tab.name}",
+                                    )
+                                    DockItemWrapper(
+                                        itemKey = tab,
+                                        interactionSource = interaction,
+                                        scaleCap = 1.045f,
+                                        liftDpOverride = 0.dp,
+                                        pressScaleOverride = 0.96f,
+                                    ) { dockMod ->
+                                        Box(
+                                            modifier = dockMod
+                                                .onPlaced { coords ->
+                                                    val b = coords.positionInParent().x to coords.size.width.toFloat()
+                                                    val prev = tabBounds[tab]
+                                                    if (prev == null || kotlin.math.abs(prev.first - b.first) > 0.5f || kotlin.math.abs(prev.second - b.second) > 0.5f) {
+                                                        tabBounds[tab] = b
+                                                    }
+                                                }
+                                                .clip(pillShape)
+                                                .hoverable(interaction)
+                                                .pointerHoverIcon(PointerIcon.Hand)
+                                                .clickable(
+                                                    interactionSource = interaction,
+                                                    indication = null,
+                                                    onClick = { onSelectTab(tab) },
+                                                )
+                                                .padding(horizontal = 11.dp, vertical = 6.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = tr(tab.title),
+                                                fontSize = 12.sp,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = ink,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
                     }
                 }
             }
@@ -1929,13 +2004,13 @@ private fun SettingsSubPanel(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val panelShape = RoundedCornerShape(12.dp)
+    val panelShape = RoundedCornerShape(10.dp)
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clip(panelShape)
             .background(AppleColors.SubPanelBackground)
-            .border(0.85.dp, AppleColors.HairlineBorderLight, panelShape)
+            .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.72f), panelShape)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content,
@@ -3901,18 +3976,15 @@ private fun SettingsDanmakuSlider(
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Slider(
+    DesktopSlider(
         value = value.coerceIn(valueRange.start, valueRange.endInclusive),
         onValueChange = onValueChange,
         valueRange = valueRange,
-        colors = SliderDefaults.colors(
-            thumbColor = AppleColors.Accent,
-            activeTrackColor = AppleColors.Accent,
-            inactiveTrackColor = AppleColors.SurfaceElevated,
-        ),
+        activeTrackColor = AppleColors.Accent,
+        inactiveTrackColor = AppleColors.SurfaceElevated,
         modifier = modifier
             .fillMaxWidth()
-            .height(30.dp),
+            .height(26.dp),
     )
 }
 
@@ -3960,22 +4032,18 @@ private fun StorageSettingsTab(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 DesktopSecondaryButton(
                     onClick = {
-                        val chooser = JFileChooser().apply {
-                            fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-                            dialogTitle = I18nCatalog.tr(language, "选择录播保存目录")
-                            val current = File(config.recordingRootPath)
-                            if (current.exists()) currentDirectory = current
-                        }
-                        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                            val selected = chooser.selectedFile
-                            if (selected != null) {
-                                coroutineScope.launch {
-                                    withContext(Dispatchers.IO) {
-                                        RecordingStorage.setRootDirectory(selected)
-                                    }
-                                    MonitorHost.store.updateConfig { it.copy(recordingRootPath = selected.absolutePath) }
-                                    onSnackbar(I18nCatalog.tr(language, "已更改录制保存目录"))
+                        val current = File(config.recordingRootPath).takeIf { it.exists() }
+                        val selected = DesktopNativeFileDialog.pickDirectory(
+                            title = I18nCatalog.tr(language, "选择录播保存目录"),
+                            initialDirectory = current,
+                        )
+                        if (selected != null) {
+                            coroutineScope.launch {
+                                withContext(Dispatchers.IO) {
+                                    RecordingStorage.setRootDirectory(selected)
                                 }
+                                MonitorHost.store.updateConfig { it.copy(recordingRootPath = selected.absolutePath) }
+                                onSnackbar(I18nCatalog.tr(language, "已更改录制保存目录"))
                             }
                         }
                     },
@@ -4236,18 +4304,18 @@ private fun StorageSettingsTab(
             }
             DesktopSecondaryButton(
                 onClick = {
-                    val chooser = JFileChooser().apply {
-                        dialogTitle = I18nCatalog.tr(language, "选择 ffmpeg 可执行文件")
-                        fileSelectionMode = JFileChooser.FILES_ONLY
-                        fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "可执行文件 (*.exe)"), "exe")
-                        val cur = File(ffmpegDraft)
-                        if (cur.parentFile?.exists() == true) currentDirectory = cur.parentFile
-                    }
-                    if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                        val selected = chooser.selectedFile.absolutePath
+                    val curDir = File(ffmpegDraft).parentFile?.takeIf { it.exists() }
+                    val picked = DesktopNativeFileDialog.pickOpenFile(
+                        title = I18nCatalog.tr(language, "选择 ffmpeg 可执行文件"),
+                        extensions = listOf("exe"),
+                        filterDescription = I18nCatalog.tr(language, "可执行文件 (*.exe)"),
+                        initialDirectory = curDir,
+                    )
+                    if (picked != null) {
+                        val selected = picked.absolutePath
                         ffmpegDraft = selected
                         MonitorHost.store.updateConfig { it.copy(ffmpegPath = selected) }
-                        onSnackbar(I18nCatalog.format(language, "已更新 FFmpeg 路径：{0}", chooser.selectedFile.name))
+                        onSnackbar(I18nCatalog.format(language, "已更新 FFmpeg 路径：{0}", picked.name))
                     }
                 },
             ) {
@@ -5322,13 +5390,14 @@ private fun PlatformsSettingsTab(
                         val exportedJson = ConfigTransfer.export(config, currentStreamers, now)
                         val defaultName = ConfigTransfer.suggestedFileName(now)
 
-                        val chooser = JFileChooser().apply {
-                            dialogTitle = I18nCatalog.tr(language, "保存配置文件到电脑")
-                            selectedFile = File(RecordingStorage.root(), defaultName)
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "配置文件 (*.json)"), "json")
-                        }
-                        if (chooser.showSaveDialog(null) == JFileChooser.APPROVE_OPTION) {
-                            val chosen = chooser.selectedFile
+                        val chosen = DesktopNativeFileDialog.pickSaveFile(
+                            title = I18nCatalog.tr(language, "保存配置文件到电脑"),
+                            defaultFileName = defaultName,
+                            extensions = listOf("json"),
+                            filterDescription = I18nCatalog.tr(language, "配置文件 (*.json)"),
+                            initialDirectory = RecordingStorage.root(),
+                        )
+                        if (chosen != null) {
                             coroutineScope.launch {
                                 val targetName = runCatching {
                                     withContext(Dispatchers.IO) {
@@ -5357,12 +5426,12 @@ private fun PlatformsSettingsTab(
                 // 导入配置
                 DesktopPrimaryButton(
                     onClick = {
-                        val chooser = JFileChooser().apply {
-                            dialogTitle = I18nCatalog.tr(language, "选择要导入的配置文件 (*.json)")
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "配置文件 (*.json)"), "json")
-                        }
-                        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                            val file = chooser.selectedFile
+                        val file = DesktopNativeFileDialog.pickOpenFile(
+                            title = I18nCatalog.tr(language, "选择要导入的配置文件 (*.json)"),
+                            extensions = listOf("json"),
+                            filterDescription = I18nCatalog.tr(language, "配置文件 (*.json)"),
+                        )
+                        if (file != null) {
                             coroutineScope.launch {
                                 try {
                                     val content = withContext(Dispatchers.IO) { file.readText(Charsets.UTF_8) }
@@ -5642,15 +5711,15 @@ private fun GeneralSettingsTab(
 
                 DesktopPrimaryButton(
                     onClick = {
-                        val chooser = JFileChooser().apply {
-                            dialogTitle = I18nCatalog.tr(language, "选择视频播放器可执行程序 (.exe)")
-                            fileSelectionMode = JFileChooser.FILES_ONLY
-                            fileFilter = javax.swing.filechooser.FileNameExtensionFilter(I18nCatalog.tr(language, "可执行文件 (*.exe)"), "exe")
-                        }
-                        if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                            val selected = chooser.selectedFile.absolutePath
+                        val picked = DesktopNativeFileDialog.pickOpenFile(
+                            title = I18nCatalog.tr(language, "选择视频播放器可执行程序 (.exe)"),
+                            extensions = listOf("exe"),
+                            filterDescription = I18nCatalog.tr(language, "可执行文件 (*.exe)"),
+                        )
+                        if (picked != null) {
+                            val selected = picked.absolutePath
                             MonitorHost.store.updateConfig { it.copy(customPlayerPath = selected) }
-                            onSnackbar(I18nCatalog.format(language, "已配置播放器：{0}", chooser.selectedFile.name))
+                            onSnackbar(I18nCatalog.format(language, "已配置播放器：{0}", picked.name))
                         }
                     },
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
@@ -5962,7 +6031,7 @@ private fun SettingsSection(
                     .size(28.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(AppleColors.AccentSoft)
-                    .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.28f), RoundedCornerShape(8.dp)),
+                    .border(0.7.dp, AppleColors.Accent.copy(alpha = 0.22f), RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(imageVector = icon, contentDescription = null, tint = AppleColors.Accent, modifier = Modifier.size(15.dp))
@@ -5987,7 +6056,7 @@ private fun SettingsSection(
             }
             trailing?.invoke(this)
         }
-        HorizontalDivider(color = AppleColors.HairlineBorder, thickness = 0.85.dp)
+        HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.58f), thickness = 0.65.dp)
         content()
     }
 }

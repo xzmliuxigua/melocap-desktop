@@ -28,11 +28,16 @@ enum class GpuEncoder(val codecName: String, val displayName: String) {
     AMF("h264_amf", "AMD AMF"),
     CPU("libx264", "CPU (x264)");
 
-    fun encoderArgs(): List<String> = when (this) {
-        NVENC -> listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", "23")
-        QSV -> listOf("-c:v", "h264_qsv", "-global_quality", "23")
-        AMF -> listOf("-c:v", "h264_amf", "-rc", "cqp", "-qp_p", "23")
-        CPU -> listOf("-c:v", "libx264", "-preset", "fast", "-crf", "23")
+    fun encoderArgs(): List<String> = encoderArgs(23)
+
+    fun encoderArgs(qualityCrf: Int): List<String> {
+        val q = qualityCrf.coerceIn(10, 40).toString()
+        return when (this) {
+            NVENC -> listOf("-c:v", "h264_nvenc", "-preset", "p4", "-cq", q)
+            QSV -> listOf("-c:v", "h264_qsv", "-global_quality", q)
+            AMF -> listOf("-c:v", "h264_amf", "-rc", "cqp", "-qp_p", q)
+            CPU -> listOf("-c:v", "libx264", "-preset", "fast", "-crf", q)
+        }
     }
 }
 

@@ -951,4 +951,82 @@ class SpeechCutAndSubtitleRunnerTest {
         assertNotNull(capturedWavFile)
         assertFalse("识别完成后临时 WAV 必须清理", capturedWavFile!!.exists())
     }
+
+    @Test
+    fun `倒放片段剪口播按播放顺序翻转切除源素材端并保持剩余段正确顺序`() {
+        val seg = ClipSegment.Video(
+            id = "rev-1",
+            source = ClipSource.file("media/a.mp4"),
+            range = ClipRange(0L, 10_000L),
+            reversed = true,
+            speed = 1f,
+        )
+        // 删除时间轴 [2s, 4s]（倒放对应源素材 [6s, 8s]）
+        val cutResult = applySpeechCut(
+            segments = listOf(seg),
+            cues = emptyList(),
+            document = buildSpeechCutDocument(emptyList(), totalDurationMillis = 10_000L),
+            cutRanges = listOf(ClipRange(2_000L, 4_000L)),
+        )
+        assertEquals(2, cutResult.segments.size)
+        val first = cutResult.segments[0] as ClipSegment.Video
+        val second = cutResult.segments[1] as ClipSegment.Video
+        assertTrue(first.reversed && second.reversed)
+        assertEquals(ClipRange(8_000L, 10_000L), first.range)
+        assertEquals(ClipRange(0L, 6_000L), second.range)
+    }
+
+    @Test
+    fun `倒放切片裁剪与识别字幕投影均正确翻转时间戳`() {
+        val slice = ExportSlice(
+            file = File("a.mp4"),
+            inMillis = 0L,
+            outMillis = 10_000L,
+            atMillis = 5_000L,
+            speed = 2f, // 输出时长 5_000ms
+            reversed = true,
+        )
+        // 截取时间轴 [6_000, 8_000] -> 局部 [1_000, 3_000] -> 源距末尾 [2_000, 6_000] -> 源区间 [4_000, 8_000]
+        val clipped = checkNotNull(clipSliceToTimelineRange(slice, 6_000L, 8_000L))
+        assertEquals(4_000L, clipped.inMillis)
+        assertEquals(8_000L, clipped.outMillis)
+        assertEquals(6_000L, clipped.atMillis)
+
+        // 原声 [1_000, 3_000] 在 10_000ms 源长倒放后位于距起点 [7_000, 9_000]，2x 变速后位于 [3_500, 4_500] + atMillis(5_000)
+        val cues = projectSliceRecognizedCues(
+            localCues = listOf(SubtitleCue(1_000L, 3_000L, "倒放字幕")),
+            slice = slice,
+        )
+        assertEquals(listOf(SubtitleCue(8_500L, 9_500L, "倒放字幕")), cues)
+    }
+
+    @Test
+    fun `剪口播内部裁切仅在原首尾保留淡入淡出不在切缝处重复淡入淡出`() {
+        val seg = ClipSegment.Video(
+            id = "fade-cut",
+            source = ClipSource.file("media/a.mp4"),
+            range = ClipRange(0L, 10_000L),
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 2_000L,
+            audioFadeInMillis = 500L,
+            audioFadeOutMillis = 1_500L,
+        )
+        val cutResult = applySpeechCut(
+            segments = listOf(seg),
+            cues = emptyList(),
+            document = buildSpeechCutDocument(emptyList(), totalDurationMillis = 10_000L),
+            cutRanges = listOf(ClipRange(3_000L, 5_000L)),
+        )
+        assertEquals(2, cutResult.segments.size)
+        val first = cutResult.segments[0] as ClipSegment.Video
+        val second = cutResult.segments[1] as ClipSegment.Video
+        assertEquals(1_000L, first.fadeInMillis)
+        assertEquals(0L, first.fadeOutMillis)
+        assertEquals(500L, first.audioFadeInMillis)
+        assertEquals(0L, first.audioFadeOutMillis)
+        assertEquals(0L, second.fadeInMillis)
+        assertEquals(2_000L, second.fadeOutMillis)
+        assertEquals(0L, second.audioFadeInMillis)
+        assertEquals(1_500L, second.audioFadeOutMillis)
+    }
 }

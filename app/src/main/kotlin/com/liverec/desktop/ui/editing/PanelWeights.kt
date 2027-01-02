@@ -111,9 +111,9 @@ fun resolveVisibleThreeColumnWeights(
     leftCollapsed: Boolean,
     inspectorCollapsed: Boolean,
 ): Triple<Float, Float, Float> {
-    val safeM = material.takeIf { it.isFinite() } ?: 0.22f
-    val safeP = preview.takeIf { it.isFinite() } ?: 0.54f
-    val safeI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val safeM = material.takeIf { it.isFinite() } ?: 0.36f
+    val safeP = preview.takeIf { it.isFinite() } ?: 0.42f
+    val safeI = inspector.takeIf { it.isFinite() } ?: 0.22f
     val activeM = if (leftCollapsed) 0f else safeM.coerceAtLeast(0.08f)
     val activeI = if (inspectorCollapsed) 0f else safeI.coerceAtLeast(0.08f)
     val baseP = (safeP + (if (leftCollapsed) safeM.coerceAtLeast(0f) else 0f) + (if (inspectorCollapsed) safeI.coerceAtLeast(0f) else 0f))
@@ -134,9 +134,9 @@ fun dragLeftPanelSplitter(
     inspectorCollapsed: Boolean,
 ): Triple<Float, Float, Float> {
     val safeDelta = delta.takeIf { it.isFinite() } ?: 0f
-    val rawM = material.takeIf { it.isFinite() } ?: 0.22f
-    val rawP = preview.takeIf { it.isFinite() } ?: 0.54f
-    val rawI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val rawM = material.takeIf { it.isFinite() } ?: 0.36f
+    val rawP = preview.takeIf { it.isFinite() } ?: 0.42f
+    val rawI = inspector.takeIf { it.isFinite() } ?: 0.22f
     val needsNormalize = !material.isFinite() || !preview.isFinite() || !inspector.isFinite() ||
         kotlin.math.abs((rawM + rawP + rawI) - 1f) > 1e-3f
     val (safeM, safeP, safeI) = if (needsNormalize) {
@@ -178,9 +178,9 @@ fun dragRightPanelSplitter(
     leftCollapsed: Boolean,
 ): Triple<Float, Float, Float> {
     val safeDelta = delta.takeIf { it.isFinite() } ?: 0f
-    val rawM = material.takeIf { it.isFinite() } ?: 0.22f
-    val rawP = preview.takeIf { it.isFinite() } ?: 0.54f
-    val rawI = inspector.takeIf { it.isFinite() } ?: 0.24f
+    val rawM = material.takeIf { it.isFinite() } ?: 0.36f
+    val rawP = preview.takeIf { it.isFinite() } ?: 0.42f
+    val rawI = inspector.takeIf { it.isFinite() } ?: 0.22f
     val needsNormalize = !material.isFinite() || !preview.isFinite() || !inspector.isFinite() ||
         kotlin.math.abs((rawM + rawP + rawI) - 1f) > 1e-3f
     val (safeM, safeP, safeI) = if (needsNormalize) {

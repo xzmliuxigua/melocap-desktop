@@ -495,7 +495,12 @@ class ChannelsSnifferProxy(
             val contentDisposition = respHead.header("content-disposition")
             val contentEncoding = respHead.header("content-encoding").orEmpty().trim().lowercase(Locale.ROOT)
             val respCl = respHead.header("content-length")?.trim()?.toLongOrNull()
-            val totalLength = parseContentRangeTotal(respHead.header("content-range")) ?: respCl ?: -1L
+            val rangeTotal = parseContentRangeTotal(respHead.header("content-range"))
+            val totalLength = if (statusCode == 206) {
+                rangeTotal ?: -1L
+            } else {
+                rangeTotal ?: respCl ?: -1L
+            }
             val effectiveScope = captureScope ?: SnifferCaptureScope.CHANNELS_ONLY
             // 明文 HTTP 同样跳过敏感与本地主机，绝不收集其资源或 Cookie
             val allowSniffThisHost = !SnifferClassifier.isHardDeniedHost(resolved.host)
@@ -512,6 +517,9 @@ class ChannelsSnifferProxy(
             } else null
 
             val resource = classification?.let { cls ->
+                val effectiveLength = if (cls.kind == SnifferResourceKind.LIVE && cls.formatBadge == "HLS") {
+                    -1L
+                } else totalLength
                 CapturedResource(
                     id = UUID.randomUUID().toString(),
                     url = resolved.fullUrl,
@@ -520,11 +528,11 @@ class ChannelsSnifferProxy(
                     formatBadge = cls.formatBadge,
                     extension = cls.extension,
                     contentType = contentType,
-                    contentLength = totalLength,
+                    contentLength = effectiveLength,
                     suggestedFilename = SnifferClassifier.deriveFilename(resolved.fullUrl, contentDisposition, cls),
                     referer = requestHead.header("referer"),
                     userAgent = requestHead.header("user-agent"),
-                    cookieHeader = requestHead.header("cookie"),
+                    cookieHeader = requestHead.cookieHeader(),
                 )
             }
 
@@ -564,29 +572,41 @@ class ChannelsSnifferProxy(
             }
 
             val tee = if (shouldTeeImage) BoundedTeeBuffer(MAX_THUMB_TEE_BYTES) else null
+            val byteCounter = LongArray(1)
             val respTe = respHead.header("transfer-encoding").orEmpty().lowercase(Locale.ROOT)
             val completedCleanly = when {
-                respTe.contains("chunked") -> copyChunkedStream(upIn, clientOut, tee = tee)
-                respCl != null && respCl >= 0L -> copyFixedLength(upIn, clientOut, respCl, tee = tee)
+                respTe.contains("chunked") -> copyChunkedStream(upIn, clientOut, tee = tee, counter = byteCounter)
+                respCl != null && respCl >= 0L -> copyFixedLength(upIn, clientOut, respCl, tee = tee, counter = byteCounter)
                 else -> {
-                    copyRaw(upIn, clientOut, tee = tee)
+                    copyRaw(upIn, clientOut, tee = tee, counter = byteCounter)
                     true
                 }
             }
             clientOut.flush()
 
+            val transferredBytes = byteCounter[0]
             if (resource != null && shouldTeeImage) {
                 val sampledBytes = if (completedCleanly) tee?.toBytesOrNull() else null
+                val actualBytes = when {
+                    sampledBytes != null -> sampledBytes.size.toLong()
+                    completedCleanly && transferredBytes > 0L -> transferredBytes
+                    else -> -1L
+                }
                 // 对未知 Content-Length（chunked/raw）的 <1KB 极小埋点像素图在采样完成后二次过滤
-                if (resource.contentLength < 0L && sampledBytes != null && sampledBytes.size < 1024) {
+                if (resource.contentLength < 0L && actualBytes in 1L until 1024L) {
                     return
                 }
-                val finalRes = if (resource.contentLength < 0L && sampledBytes != null) {
-                    resource.copy(contentLength = sampledBytes.size.toLong())
+                val finalRes = if (resource.contentLength < 0L && actualBytes > 0L) {
+                    resource.copy(contentLength = actualBytes)
                 } else {
                     resource
                 }
                 runCatching { onResourceCaptured?.invoke(finalRes, sampledBytes) }
+            } else if (resource != null && completedCleanly && statusCode == 200 &&
+                resource.kind != SnifferResourceKind.LIVE && resource.contentLength <= 0L &&
+                (contentEncoding.isEmpty() || contentEncoding == "identity") && transferredBytes > 0L
+            ) {
+                runCatching { onResourceCaptured?.invoke(resource.copy(contentLength = transferredBytes), null) }
             }
         } finally {
             releaseSocket(upstream)
@@ -685,6 +705,14 @@ class ChannelsSnifferProxy(
     ) {
         fun header(name: String): String? =
             headers.firstOrNull { it.first.equals(name, ignoreCase = true) }?.second
+
+        fun cookieHeader(): String? =
+            headers.asSequence()
+                .filter { it.first.equals("cookie", ignoreCase = true) }
+                .map { it.second.trim().trimEnd(';') }
+                .filter { it.isNotEmpty() }
+                .joinToString("; ")
+                .ifEmpty { null }
     }
 
     private data class ResolvedTarget(
@@ -833,7 +861,12 @@ class ChannelsSnifferProxy(
     private fun parseStatusCode(statusLine: String): Int =
         statusLine.split(' ').getOrNull(1)?.toIntOrNull() ?: 0
 
-    private fun copyRaw(input: InputStream, output: OutputStream, tee: BoundedTeeBuffer? = null) {
+    private fun copyRaw(
+        input: InputStream,
+        output: OutputStream,
+        tee: BoundedTeeBuffer? = null,
+        counter: LongArray? = null,
+    ) {
         val buf = ByteArray(BUFFER_SIZE)
         while (true) {
             val n = input.read(buf)
@@ -841,6 +874,7 @@ class ChannelsSnifferProxy(
             output.write(buf, 0, n)
             if (input.available() == 0) output.flush()
             tee?.write(buf, 0, n)
+            if (counter != null) counter[0] += n
         }
         output.flush()
     }
@@ -850,6 +884,7 @@ class ChannelsSnifferProxy(
         output: OutputStream,
         totalBytes: Long,
         tee: BoundedTeeBuffer? = null,
+        counter: LongArray? = null,
     ): Boolean {
         val buf = ByteArray(BUFFER_SIZE)
         var remaining = totalBytes
@@ -863,6 +898,7 @@ class ChannelsSnifferProxy(
             output.write(buf, 0, n)
             if (input.available() == 0) output.flush()
             tee?.write(buf, 0, n)
+            if (counter != null) counter[0] += n
             remaining -= n
         }
         output.flush()
@@ -873,6 +909,7 @@ class ChannelsSnifferProxy(
         input: InputStream,
         output: OutputStream,
         tee: BoundedTeeBuffer? = null,
+        counter: LongArray? = null,
     ): Boolean {
         val buf = ByteArray(BUFFER_SIZE)
         while (true) {
@@ -896,6 +933,7 @@ class ChannelsSnifferProxy(
                 if (n <= 0) return false
                 output.write(buf, 0, n)
                 tee?.write(buf, 0, n)
+                if (counter != null) counter[0] += n
                 remaining -= n
             }
             val crlf = readAsciiLine(input) ?: return false

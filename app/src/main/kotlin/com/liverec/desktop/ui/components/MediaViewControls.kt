@@ -1,6 +1,7 @@
 package com.liverec.desktop.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.liverec.desktop.ui.i18n.AppLanguage
@@ -58,44 +60,83 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 @Composable
 internal fun CompactViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) -> Unit) {
     val labels = LocalAppStrings.current.library
-    Row(
-        modifier = Modifier
-            .clip(AppDimens.RadiusControl)
-            .background(AppleColors.SurfaceElevated)
-            .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
-            .padding(3.dp),
-    ) {
-        MediaViewMode.entries.forEach { option ->
-            val active = mode == option
-            val interaction = remember { MutableInteractionSource() }
-            val hovered by interaction.collectIsHoveredAsState()
-            val focused by interaction.collectIsFocusedAsState()
-            val grid = option == MediaViewMode.Grid
-            val label = if (grid) labels.viewGrid else labels.viewList
-            val shape = RoundedCornerShape(6.dp)
-            AppTooltip(label) {
-                Box(
-                    modifier = Modifier
-                        .size(33.dp, 28.dp)
-                        .testTag("view-mode:${option.name}")
-                        .clip(shape)
-                        .background(when {
-                            active -> AppleColors.CardBackground
-                            hovered -> AppleColors.SurfaceHover
-                            else -> Color.Transparent
-                        })
-                        .keyboardFocusRing(focused, shape)
-                        .pointerHoverIcon(PointerIcon.Hand)
-                        .semantics { selected = active }
-                        .clickable(interaction, indication = null, role = Role.Tab) { onChange(option) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        if (grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
-                        contentDescription = label,
-                        tint = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
-                        modifier = Modifier.size(17.dp),
+    val entries = MediaViewMode.entries
+    val slotWidth = 33.dp
+    val selectedIndex = resolveSegmentedIndex(entries.size, entries.indexOf(mode))
+    val indicatorOffsetState = animateDpAsState(
+        targetValue = slotWidth * selectedIndex,
+        animationSpec = AppMotion.ControlSpring,
+        label = "compact_view_indicator",
+    )
+    val shape = RoundedCornerShape(6.dp)
+    DockScope(preset = DockPreset.CompactToolbar) { viewDock ->
+        Box(
+            modifier = Modifier
+                .clip(AppDimens.RadiusControl)
+                .background(AppleColors.SurfaceElevated)
+                .border(0.8.dp, AppleColors.HairlineBorder, AppDimens.RadiusControl)
+                .padding(3.dp)
+                .dockPointerTrack(viewDock),
+        ) {
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
+                    .size(slotWidth, 28.dp)
+                    .clip(shape)
+                    .background(AppleColors.CardBackground)
+                    .border(0.6.dp, AppleColors.HairlineBorder, shape),
+            )
+            Row {
+                entries.forEach { option ->
+                    val active = mode == option
+                    val interaction = remember { MutableInteractionSource() }
+                    val hovered by interaction.collectIsHoveredAsState()
+                    val focused by interaction.collectIsFocusedAsState()
+                    val grid = option == MediaViewMode.Grid
+                    val label = if (grid) labels.viewGrid else labels.viewList
+                    val iconTint by animateColorAsState(
+                        targetValue = when {
+                            active -> AppleColors.Accent
+                            hovered -> AppleColors.LabelPrimary
+                            else -> AppleColors.LabelSecondary
+                        },
+                        animationSpec = AppMotion.quickTween(),
+                        label = "compact_view_tint_${option.name}",
                     )
+                    AppTooltip(label) {
+                        Box(
+                            modifier = Modifier
+                                .size(slotWidth, 28.dp)
+                                .testTag("view-mode:${option.name}")
+                                .desktopFluidScale(
+                                    interaction,
+                                    hoverScale = 1.12f,
+                                    pressScale = 0.92f,
+                                    liftDp = 0.dp,
+                                    dockScaleCap = 1.14f,
+                                )
+                                .clip(shape)
+                                .background(
+                                    animateHoverWash(
+                                        hovered = hovered && !active,
+                                        lightAlpha = 0.04f,
+                                        darkAlpha = 0.06f,
+                                    ),
+                                )
+                                .keyboardFocusRing(focused, shape)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .semantics { selected = active }
+                                .clickable(interaction, indication = null, role = Role.Tab) { onChange(option) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (grid) Icons.Outlined.GridView else Icons.AutoMirrored.Outlined.ViewList,
+                                contentDescription = label,
+                                tint = iconTint,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
                 }
             }
         }

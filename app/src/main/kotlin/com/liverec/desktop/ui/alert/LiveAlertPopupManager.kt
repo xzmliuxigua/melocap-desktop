@@ -1932,11 +1932,7 @@ private fun AlertCompactActionButton(
         label = "alert_action_secondary_alpha",
     )
     val primaryBg by animateColorAsState(
-        targetValue = when {
-            hovered && isDark -> Color(0xFF4AD96E)
-            hovered -> Color(0xFF0E5A1C)
-            else -> AppleColors.Accent
-        },
+        targetValue = if (hovered) AppleColors.AccentHover else AppleColors.Accent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "alert_action_primary_bg",
     )
@@ -1946,7 +1942,7 @@ private fun AlertCompactActionButton(
         (if (isDark) Color.White else Color.Black).copy(alpha = secondaryAlpha)
     }
     val contentColor = if (primary) {
-        if (isDark) Color(0xFF051C0B) else Color.White
+        if (isDark) Color(0xFF042216) else Color.White
     } else {
         AppleColors.LabelPrimary
     }

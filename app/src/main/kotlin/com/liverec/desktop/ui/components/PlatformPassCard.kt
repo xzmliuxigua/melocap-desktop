@@ -151,7 +151,7 @@ private val PassCardShape = RoundedCornerShape(AppDimens.RoomCardRadius)
 private val MiniPassCardShape = RoundedCornerShape(12.dp)
 internal val PassCardHeight = 174.dp
 internal val MiniPassCardHeight = 104.dp
-private val PassCardHoverSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 290f)
+private val PassCardHoverSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 260f)
 
 /**
  * 卡片绘制期悬停/指针状态容器：
@@ -198,96 +198,91 @@ internal fun roomCardBackdrop(
     simplified: Boolean = false,
 ): List<Brush> {
     val tone = if (dark) avatarColor else pastelLightCardTint(avatarColor, endColor)
-    val bridge = lerp(tone, endColor, 0.48f)
+    val bridge = lerp(tone, endColor, 0.44f)
     if (dark) {
-        val boost = if (selected) 0.08f else 0f
+        val boost = if (selected) 0.05f else 0f
+        // 深空黑曜光学玻璃基底：左半侧由头像主色丝滑内透，右半信息区收敛为纯净沉稳黑曜底
         val primaryBrush = Brush.linearGradient(
-            0f to tone.copy(alpha = 0.36f + boost),
-            0.34f to tone.copy(alpha = 0.26f + boost),
-            0.56f to bridge.copy(alpha = 0.22f + boost),
-            0.80f to endColor.copy(alpha = 0.25f + boost),
-            1f to platformAccent.copy(alpha = 0.34f + boost),
-            start = Offset(0f, size.height * 0.15f),
+            0.00f to tone.copy(alpha = 0.22f + boost),
+            0.34f to tone.copy(alpha = 0.13f + boost),
+            0.58f to bridge.copy(alpha = 0.055f + boost * 0.6f),
+            0.84f to endColor.copy(alpha = 0.045f + boost * 0.6f),
+            1.00f to platformAccent.copy(alpha = 0.085f + boost),
+            start = Offset(0f, size.height * 0.18f),
             end = Offset(size.width, size.height * 0.85f),
         )
         if (simplified) return listOf(primaryBrush)
-        val luminousTone = lerp(tone, Color.White, 0.14f)
-        val luminousAccent = lerp(platformAccent, Color.White, 0.12f)
-        val luminousEnd = lerp(endColor, Color.White, 0.10f)
+        val luminousTone = lerp(tone, Color.White, 0.10f)
+        val luminousAccent = lerp(platformAccent, Color.White, 0.10f)
         return listOf(
-            // 1. 全卡通透斜向炫彩底色（告别死灰黑底，深色下头像色与平台色清晰流淌）
             primaryBrush,
-            // 2. 头像接缝处发光柔雾光团
+            // 头像过渡沿柔和内透雾光（让真实头像自然溶进黑曜玻璃）
             Brush.radialGradient(
-                0f to luminousTone.copy(alpha = 0.28f + boost * 0.5f),
-                0.48f to bridge.copy(alpha = 0.13f),
-                1f to Color.Transparent,
-                center = Offset(avatarWidth * 0.88f, size.height * 0.48f),
-                radius = (size.width * 0.50f).coerceAtLeast(1f),
-            ),
-            // 3. 右上角平台主色晶莹光晕球
-            Brush.radialGradient(
-                0f to luminousAccent.copy(alpha = 0.36f + boost),
-                0.44f to platformAccent.copy(alpha = 0.16f + boost * 0.5f),
-                1f to Color.Transparent,
-                center = Offset(size.width * 0.92f, size.height * 0.12f),
-                radius = (size.width * 0.48f).coerceAtLeast(1f),
-            ),
-            // 4. 右下角次级霓虹补光（抖音蓝青+霓红双色层次、其他平台柔光收尾）
-            Brush.radialGradient(
-                0f to luminousEnd.copy(alpha = 0.24f + boost * 0.5f),
-                0.52f to endColor.copy(alpha = 0.08f),
-                1f to Color.Transparent,
-                center = Offset(size.width * 0.78f, size.height * 0.96f),
+                0.00f to luminousTone.copy(alpha = 0.15f + boost * 0.5f),
+                0.52f to bridge.copy(alpha = 0.05f),
+                1.00f to Color.Transparent,
+                center = Offset(avatarWidth * 0.82f, size.height * 0.50f),
                 radius = (size.width * 0.44f).coerceAtLeast(1f),
             ),
-            // 5. 3D 亚克力玻璃顶光与底部厚重感暗角
+            // 右上角极克制平台主色环境边光
+            Brush.radialGradient(
+                0.00f to luminousAccent.copy(alpha = 0.14f + boost),
+                0.50f to platformAccent.copy(alpha = 0.05f + boost * 0.4f),
+                1.00f to Color.Transparent,
+                center = Offset(size.width * 0.96f, size.height * 0.08f),
+                radius = (size.width * 0.44f).coerceAtLeast(1f),
+            ),
+            // 右下角极轻次级光晕（保留抖音蓝青+霓红等双色平台的细腻层次）
+            Brush.radialGradient(
+                0.00f to lerp(endColor, Color.White, 0.08f).copy(alpha = 0.075f + boost * 0.4f),
+                0.52f to endColor.copy(alpha = 0.025f),
+                1.00f to Color.Transparent,
+                center = Offset(size.width * 0.80f, size.height * 0.96f),
+                radius = (size.width * 0.40f).coerceAtLeast(1f),
+            ),
+            // 顶部极轻工作室受光（无发脏暗底带）
             Brush.verticalGradient(
-                0.00f to Color.White.copy(alpha = 0.09f),
-                0.34f to Color.Transparent,
-                0.72f to Color.Transparent,
-                1.00f to Color.Black.copy(alpha = 0.24f),
+                0.00f to Color.White.copy(alpha = 0.048f),
+                0.28f to Color.Transparent,
+                1.00f to Color.Transparent,
             ),
         )
     }
 
-    val boost = if (selected) 0.04f else 0f
+    val boost = if (selected) 0.035f else 0f
+    // 浅色丝绒瓷白柔彩玻璃：清透细腻、零浑浊，保证右栏极高文字对比度与柔彩识别
     val primaryBrush = Brush.linearGradient(
-        0f to tone.copy(alpha = 0.20f + boost),
-        0.36f to tone.copy(alpha = 0.15f + boost),
-        0.60f to bridge.copy(alpha = 0.13f + boost),
-        0.82f to endColor.copy(alpha = 0.15f + boost),
-        1f to platformAccent.copy(alpha = 0.20f + boost),
+        0.00f to tone.copy(alpha = 0.13f + boost),
+        0.38f to tone.copy(alpha = 0.075f + boost),
+        0.66f to bridge.copy(alpha = 0.048f + boost * 0.5f),
+        0.88f to endColor.copy(alpha = 0.055f + boost * 0.5f),
+        1.00f to platformAccent.copy(alpha = 0.095f + boost),
         start = Offset(0f, size.height * 0.10f),
         end = Offset(size.width, size.height * 0.88f),
     )
     if (simplified) return listOf(primaryBrush)
     return listOf(
-        // 1. 浅色晶莹珠光底色：清晰透出头像色与平台色，同时保持右侧高可读亮面
         primaryBrush,
-        // 2. 头像接缝柔彩漫射光
         Brush.radialGradient(
-            0f to tone.copy(alpha = 0.13f + boost * 0.5f),
-            0.55f to bridge.copy(alpha = 0.06f),
-            1f to Color.Transparent,
-            center = Offset(avatarWidth * 0.90f, size.height * 0.50f),
-            radius = (size.width * 0.44f).coerceAtLeast(1f),
+            0.00f to tone.copy(alpha = 0.085f + boost * 0.4f),
+            0.55f to bridge.copy(alpha = 0.03f),
+            1.00f to Color.Transparent,
+            center = Offset(avatarWidth * 0.86f, size.height * 0.50f),
+            radius = (size.width * 0.40f).coerceAtLeast(1f),
         ),
-        // 3. 右上角平台彩色光晕
         Brush.radialGradient(
-            0f to platformAccent.copy(alpha = 0.22f + boost),
-            0.46f to platformAccent.copy(alpha = 0.09f),
-            1f to Color.Transparent,
-            center = Offset(size.width * 0.94f, size.height * 0.08f),
+            0.00f to platformAccent.copy(alpha = 0.125f + boost),
+            0.50f to platformAccent.copy(alpha = 0.042f),
+            1.00f to Color.Transparent,
+            center = Offset(size.width * 0.96f, size.height * 0.08f),
             radius = (size.width * 0.42f).coerceAtLeast(1f),
         ),
-        // 4. 右下角晶莹霓彩补光
         Brush.radialGradient(
-            0f to endColor.copy(alpha = 0.17f + boost * 0.5f),
-            0.52f to endColor.copy(alpha = 0.06f),
-            1f to Color.Transparent,
-            center = Offset(size.width * 0.80f, size.height * 0.96f),
-            radius = (size.width * 0.38f).coerceAtLeast(1f),
+            0.00f to endColor.copy(alpha = 0.075f + boost * 0.4f),
+            0.54f to endColor.copy(alpha = 0.024f),
+            1.00f to Color.Transparent,
+            center = Offset(size.width * 0.82f, size.height * 0.96f),
+            radius = (size.width * 0.36f).coerceAtLeast(1f),
         ),
     )
 }
@@ -298,15 +293,15 @@ private fun computePassCardSplitPx(
     isDark: Boolean,
 ): Pair<Int, Int> = with(density) {
     val maxWidthDp = cardWidthPx.toDp()
-    // 先限定头像 [112, 220]dp，再让右栏至少保住 196dp 操作区（窄卡双列时头像让位，最小保留 72dp）
-    val avatarWidthDp = (maxWidthDp * 0.46f)
-        .coerceIn(112.dp, 220.dp)
+    // 黄金比例收窄左头像至 43%（440dp 下右栏起点 44.8%），为右侧核心信息与按钮留足呼吸空间
+    val avatarWidthDp = (maxWidthDp * 0.43f)
+        .coerceIn(108.dp, 200.dp)
         .coerceAtMost((maxWidthDp - 196.dp).coerceAtLeast(72.dp))
     val avatarBleedWidthDp = if (isDark) {
-        (avatarWidthDp + 58.dp).coerceAtMost(maxWidthDp * 0.72f)
+        (avatarWidthDp + 52.dp).coerceAtMost(maxWidthDp * 0.68f)
     } else {
         // 浅色实体头像于右栏正文起笔（avatarWidthDp + 8dp）近旁完成溶出，窄双列卡下也不把暗头像渗到文本底下；整体柔彩由底层 1A 渐变渲染保证
-        (avatarWidthDp + 10.dp).coerceAtMost(maxWidthDp * 0.62f)
+        (avatarWidthDp + 10.dp).coerceAtMost(maxWidthDp * 0.58f)
     }
     avatarWidthDp.roundToPx() to avatarBleedWidthDp.roundToPx()
 }
@@ -525,12 +520,12 @@ internal fun PlatformPassCard(
                         Modifier.graphicsLayer {
                             val g = hoverState.hoverAlpha.value
                             if (g > 0.002f) {
-                                rotationX = -hoverState.normY() * 7.5f * g
-                                rotationY = hoverState.normX() * 9.5f * g
-                                translationY = -g * 5.dp.toPx()
-                                scaleX = 1f + 0.022f * g
-                                scaleY = 1f + 0.022f * g
-                                cameraDistance = 8.5f * density
+                                rotationX = -hoverState.normY() * 3.4f * g
+                                rotationY = hoverState.normX() * 4.4f * g
+                                translationY = -g * 3.dp.toPx()
+                                scaleX = 1f + 0.012f * g
+                                scaleY = 1f + 0.012f * g
+                                cameraDistance = 12.5f * density
                             }
                         }
                     },
@@ -541,34 +536,34 @@ internal fun PlatformPassCard(
                         isWindowResizing -> mod.lightweightCardShadow(
                             shape = PassCardShape,
                             contactColor = if (isDark) {
-                                Color.Black.copy(alpha = 0.76f)
+                                Color.Black.copy(alpha = 0.66f)
                             } else {
-                                lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.18f)
+                                Color(0xFF0F172A).copy(alpha = 0.12f)
                             },
                             offsetY = 2.dp,
                         )
                         isDark -> {
-                            val darkGlow = lerp(haloColor, avatarColor, 0.25f)
+                            val causticTint = lerp(Color.Black, lerp(haloColor, avatarColor, 0.30f), if (selected || row.activeRecording) 0.28f else 0.14f)
                             mod.softCardShadow(
                                 shape = PassCardShape,
-                                ambientColor = darkGlow.copy(alpha = if (selected || row.activeRecording) 0.48f else 0.30f),
-                                ambientBlur = 14.dp,
-                                ambientOffsetY = 5.5.dp,
-                                contactColor = Color.Black.copy(alpha = 0.76f),
-                                contactBlur = 5.2.dp,
-                                contactOffsetY = 5.0.dp,
+                                ambientColor = causticTint.copy(alpha = if (selected || row.activeRecording) 0.64f else 0.52f),
+                                ambientBlur = 18.dp,
+                                ambientOffsetY = 8.dp,
+                                contactColor = Color.Black.copy(alpha = 0.70f),
+                                contactBlur = 4.5.dp,
+                                contactOffsetY = 3.5.dp,
                             )
                         }
                         else -> {
-                            val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.56f)
+                            val shadowTone = lerp(Color(0xFF0F172A), haloColor, if (selected || row.activeRecording) 0.24f else 0.12f)
                             mod.softCardShadow(
                                 shape = PassCardShape,
-                                ambientColor = shadowAccent.copy(alpha = if (selected || row.activeRecording) 0.28f else 0.19f),
-                                ambientBlur = 13.dp,
-                                ambientOffsetY = 7.0.dp,
-                                contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.15f),
-                                contactBlur = 2.6.dp,
-                                contactOffsetY = 2.6.dp,
+                                ambientColor = shadowTone.copy(alpha = if (selected || row.activeRecording) 0.19f else 0.12f),
+                                ambientBlur = 16.dp,
+                                ambientOffsetY = 8.dp,
+                                contactColor = Color(0xFF0F172A).copy(alpha = if (selected || row.activeRecording) 0.11f else 0.075f),
+                                contactBlur = 2.4.dp,
+                                contactOffsetY = 2.dp,
                             )
                         }
                     }
@@ -580,57 +575,58 @@ internal fun PlatformPassCard(
                     if (isWindowResizing) {
                         val borderColor = if (isDark) {
                             when {
-                                selected -> lerp(Color.White, platformAccent, 0.45f).copy(alpha = 0.72f)
-                                row.activeRecording -> StatusColors.Recording.copy(alpha = 0.72f)
-                                else -> lerp(avatarColor, platformAccent, 0.52f).copy(alpha = 0.42f)
+                                selected -> lerp(Color.White, platformAccent, 0.45f).copy(alpha = 0.62f)
+                                row.activeRecording -> StatusColors.Recording.copy(alpha = 0.58f)
+                                else -> hairlineBorder
                             }
                         } else {
                             val edgeAccent = if (row.activeRecording) StatusColors.Recording else platformAccent
                             when {
-                                selected -> edgeAccent.copy(alpha = 0.78f)
-                                row.activeRecording -> StatusColors.Recording.copy(alpha = 0.62f)
-                                else -> lerp(Color(0xFFA8B7CE), edgeAccent, 0.36f)
+                                selected -> edgeAccent.copy(alpha = 0.68f)
+                                row.activeRecording -> StatusColors.Recording.copy(alpha = 0.52f)
+                                else -> lerp(Color(0xFFCBD4E1), edgeAccent, 0.16f)
                             }
                         }
                         Modifier.border(
-                            width = if (selected || row.activeRecording) 1.35.dp else 1.05.dp,
+                            width = if (selected || row.activeRecording) 1.25.dp else 0.95.dp,
                             color = borderColor,
                             shape = PassCardShape,
                         )
                     } else {
                         Modifier.border(
-                            width = if (isDark) {
-                                if (selected || row.activeRecording) 1.35.dp else 1.05.dp
-                            } else {
-                                if (selected || row.activeRecording) 1.35.dp else 1.05.dp
-                            },
+                            width = if (selected || row.activeRecording) 1.25.dp else 0.95.dp,
                             brush = if (isDark) {
                                 val rimLead = when {
-                                    selected -> lerp(Color.White, platformAccent, 0.45f).copy(alpha = 0.88f)
-                                    row.activeRecording -> lerp(Color.White, StatusColors.Recording, 0.55f).copy(alpha = 0.82f)
-                                    else -> lerp(Color.White, avatarColor, 0.38f).copy(alpha = 0.46f)
+                                    selected -> lerp(Color.White, platformAccent, 0.42f).copy(alpha = 0.72f)
+                                    row.activeRecording -> lerp(Color.White, StatusColors.Recording, 0.48f).copy(alpha = 0.68f)
+                                    else -> Color.White.copy(alpha = 0.16f)
+                                }
+                                val rimMid = when {
+                                    selected -> platformAccent.copy(alpha = 0.36f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.34f)
+                                    else -> Color.White.copy(alpha = 0.06f)
                                 }
                                 val rimTail = when {
-                                    selected -> (platformSecondary ?: platformAccent).copy(alpha = 0.84f)
-                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
-                                    else -> (platformSecondary ?: platformAccent).copy(alpha = 0.54f)
+                                    selected -> (platformSecondary ?: platformAccent).copy(alpha = 0.58f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.46f)
+                                    else -> lerp(hairlineBorder, platformSecondary ?: platformAccent, 0.28f)
                                 }
                                 Brush.linearGradient(
                                     0.0f to rimLead,
-                                    0.45f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = if (selected || row.activeRecording) 0.56f else 0.30f),
+                                    0.48f to rimMid,
                                     1.0f to rimTail,
                                 )
                             } else {
                                 val edgeAccent = if (row.activeRecording) StatusColors.Recording else platformAccent
                                 val topEdge = when {
-                                    selected -> edgeAccent.copy(alpha = 0.82f)
-                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
-                                    else -> lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
+                                    selected -> edgeAccent.copy(alpha = 0.68f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.54f)
+                                    else -> lerp(Color(0xFFC5D0E0), edgeAccent, 0.16f)
                                 }
                                 val bottomEdge = when {
-                                    selected -> (platformSecondary ?: edgeAccent).copy(alpha = 0.78f)
-                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.58f)
-                                    else -> lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.44f)
+                                    selected -> (platformSecondary ?: edgeAccent).copy(alpha = 0.62f)
+                                    row.activeRecording -> StatusColors.Recording.copy(alpha = 0.44f)
+                                    else -> lerp(Color(0xFFC9D4E3), platformSecondary ?: edgeAccent, 0.22f)
                                 }
                                 Brush.linearGradient(
                                     0.0f to topEdge,
@@ -679,9 +675,9 @@ internal fun PlatformPassCard(
                                                 }
                                             }
                                         } else {
-                                            val hoverRadius = (if (isDark) 260.dp else 235.dp).toPx()
-                                            val hoverTint = if (isDark) lerp(endColor, Color.White, 0.15f) else lerp(avatarColor, endColor, 0.52f)
-                                            val hoverPeakAlpha = if (isDark) 0.24f else 0.14f
+                                            val hoverRadius = (if (isDark) 240.dp else 210.dp).toPx()
+                                            val hoverTint = if (isDark) lerp(endColor, Color.White, 0.14f) else lerp(avatarColor, endColor, 0.48f)
+                                            val hoverPeakAlpha = if (isDark) 0.12f else 0.085f
                                             onDrawBehind {
                                                 for (brush in staticBrushes) {
                                                     drawRect(brush = brush)
@@ -721,38 +717,35 @@ internal fun PlatformPassCard(
                                     isFastResize = isWindowResizing,
                                 )
 
-                                // 1C + 1D + 1E. 3D 晶莹玻璃扫光 + 平台品牌水印 + 立体高光倒角、微星闪耀与追光流光边框
+                                // 1C + 1D + 1E. 光学玻璃微倒角高光 + 隐约蚀刻品牌暗纹 + 阻尼悬停镜面掠光
                                 Box(
                                     modifier = if (isWindowResizing) {
                                         Modifier
                                     } else {
                                         Modifier.drawWithCache {
                                         val cornerPx = AppDimens.RoomCardRadius.toPx()
-                                        val outerBorderPx = (if (selected || row.activeRecording) 1.35.dp else 1.05.dp).toPx()
+                                        val outerBorderPx = (if (selected || row.activeRecording) 1.25.dp else 0.95.dp).toPx()
                                         val rightTint = platformSecondary ?: platformAccent
                                         val topRimBrush = Brush.linearGradient(
-                                            0.00f to Color.White.copy(alpha = if (isDark) 0.40f else 0.90f),
-                                            0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.24f else 0.45f),
-                                            0.62f to Color.Transparent,
-                                            1.00f to rightTint.copy(alpha = if (isDark) 0.28f else 0.22f),
+                                            0.00f to Color.White.copy(alpha = if (isDark) 0.16f else 0.78f),
+                                            0.38f to Color.White.copy(alpha = if (isDark) 0.06f else 0.28f),
+                                            0.68f to Color.Transparent,
+                                            1.00f to rightTint.copy(alpha = if (isDark) 0.10f else 0.08f),
                                             start = Offset(size.width * 0.15f, 0f),
                                             end = Offset(size.width * 0.85f, size.height),
                                         )
-                                        // 静态斜向玻璃反光带：起自右半区过渡沿，保证左侧头像边缘锐利无白雾，同时呈现 3D 透明亚克力卡片光泽
+                                        // 极轻光学斜切漫反光（严格避开左侧头像边缘）
                                         val staticGlassSheen = Brush.linearGradient(
                                             0.00f to Color.Transparent,
-                                            0.34f to Color.Transparent,
-                                            0.48f to Color.White.copy(alpha = if (isDark) 0.085f else 0.28f),
-                                            0.56f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = if (isDark) 0.065f else 0.12f),
-                                            0.68f to Color.Transparent,
-                                            0.84f to rightTint.copy(alpha = if (isDark) 0.07f else 0.06f),
+                                            0.38f to Color.Transparent,
+                                            0.52f to Color.White.copy(alpha = if (isDark) 0.035f else 0.10f),
+                                            0.66f to Color.Transparent,
                                             1.00f to Color.Transparent,
-                                            start = Offset(size.width * 0.24f, 0f),
-                                            end = Offset(size.width * 1.02f, size.height),
+                                            start = Offset(size.width * 0.28f, 0f),
+                                            end = Offset(size.width * 1.00f, size.height),
                                         )
-                                        val stroke1 = Stroke(width = 1.1.dp.toPx())
-                                        val strokeGlow = Stroke(width = (if (isDark) 2.0.dp else 1.65.dp).toPx())
-                                        val strokeAura = Stroke(width = (if (isDark) 4.4.dp else 3.4.dp).toPx())
+                                        val stroke1 = Stroke(width = 0.95.dp.toPx())
+                                        val strokeGlow = Stroke(width = 1.45.dp.toPx())
                                         val innerInset = outerBorderPx + stroke1.width * 0.5f
                                         val innerTopLeft = Offset(innerInset, innerInset)
                                         val innerSize = Size(
@@ -773,91 +766,54 @@ internal fun PlatformPassCard(
                                             (cornerPx - glowInset).coerceAtLeast(1f),
                                             (cornerPx - glowInset).coerceAtLeast(1f),
                                         )
-                                        val sheenRadius = 215.dp.toPx()
-                                        val lightBorderRadius = 205.dp.toPx()
+                                        val sheenRadius = 195.dp.toPx()
+                                        val lightBorderRadius = 185.dp.toPx()
                                         val rimY = innerInset
-                                        val bevelStripH = 2.6.dp.toPx()
                                         val sheenBandLeft = size.width * 0.44f
                                         val sheenBandRight = (size.width - cornerPx * 0.7f).coerceAtLeast(sheenBandLeft + 24f)
                                         val topGlassRibbonBrush = Brush.horizontalGradient(
                                             0.00f to Color.Transparent,
-                                            0.28f to Color.White.copy(alpha = if (isDark) 0.24f else 0.52f),
-                                            0.58f to Color.White.copy(alpha = if (isDark) 0.78f else 0.96f),
-                                            0.78f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.48f else 0.62f),
+                                            0.24f to Color.White.copy(alpha = if (isDark) 0.20f else 0.46f),
+                                            0.56f to Color.White.copy(alpha = if (isDark) 0.56f else 0.82f),
+                                            0.80f to lerp(Color.White, platformAccent, 0.24f).copy(alpha = if (isDark) 0.28f else 0.42f),
                                             1.00f to Color.Transparent,
                                             startX = sheenBandLeft,
                                             endX = sheenBandRight,
-                                        )
-                                        val topSoftGlowBrush = Brush.horizontalGradient(
-                                            0.00f to Color.Transparent,
-                                            0.26f to Color.White.copy(alpha = if (isDark) 0.14f else 0.30f),
-                                            0.60f to lerp(Color.White, platformAccent, 0.28f).copy(alpha = if (isDark) 0.24f else 0.42f),
-                                            0.84f to platformAccent.copy(alpha = if (isDark) 0.14f else 0.18f),
-                                            1.00f to Color.Transparent,
-                                            startX = sheenBandLeft,
-                                            endX = sheenBandRight,
-                                        )
-                                        val bottomThicknessBrush = Brush.verticalGradient(
-                                            0.0f to Color.Transparent,
-                                            0.82f to Color.Transparent,
-                                            0.96f to if (isDark) Color.Black.copy(alpha = 0.42f) else lerp(Color(0xFF0F172A), platformAccent, 0.30f).copy(alpha = 0.10f),
-                                            1.0f to if (isDark) Color.Black.copy(alpha = 0.60f) else lerp(Color(0xFF0F172A), platformAccent, 0.35f).copy(alpha = 0.16f),
-                                        )
-                                        // 精致右上角微星芒（极细 4 角钻石折射，绝非大圆白点）
-                                        val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
-                                        val starY = rimY + 0.6.dp.toPx()
-                                        val starCoreR = 4.2.dp.toPx()
-                                        val starArmH = 9.5.dp.toPx()
-                                        val starArmV = 5.2.dp.toPx()
-                                        val starStrokePx = 1.05.dp.toPx()
-                                        val starCoreBrush = Brush.radialGradient(
-                                            0.0f to Color.White.copy(alpha = if (isDark) 0.96f else 0.98f),
-                                            0.45f to lerp(Color.White, platformAccent, 0.40f).copy(alpha = if (isDark) 0.42f else 0.34f),
-                                            1.0f to Color.Transparent,
-                                            center = Offset(starX, starY),
-                                            radius = starCoreR,
                                         )
                                         onDrawWithContent {
                                             val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
-                                            // 1C-0. 常驻 3D 晶莹玻璃斜切反光带 + 底部 3D 厚度折影
                                             drawRect(brush = staticGlassSheen)
-                                            drawRect(brush = bottomThicknessBrush)
-                                            // 1C-1. 悬停全息炫彩扫光 + 实时鼠标晶莹聚光
+                                            // 悬停光学镜面掠光 + 细腻光标受光
                                             if (g > 0.01f) {
                                                 val nx = hoverState.normX()
                                                 val ny = hoverState.normY()
-                                                val bandShift = nx * size.width * 0.28f + ny * size.height * 0.12f
-                                                val holoStartX = size.width * 0.18f + bandShift
-                                                val holoEndX = size.width * 0.86f + bandShift
+                                                val bandShift = nx * size.width * 0.24f + ny * size.height * 0.10f
+                                                val holoStartX = size.width * 0.20f + bandShift
+                                                val holoEndX = size.width * 0.84f + bandShift
                                                 drawRect(
                                                     brush = Brush.linearGradient(
                                                         0.00f to Color.Transparent,
-                                                        0.28f to avatarColor.copy(alpha = (if (isDark) 0.13f else 0.08f) * g),
-                                                        0.46f to Color.White.copy(alpha = (if (isDark) 0.22f else 0.42f) * g),
-                                                        0.62f to rightTint.copy(alpha = (if (isDark) 0.18f else 0.11f) * g),
-                                                        0.80f to platformAccent.copy(alpha = (if (isDark) 0.11f else 0.06f) * g),
+                                                        0.30f to avatarColor.copy(alpha = (if (isDark) 0.055f else 0.035f) * g),
+                                                        0.48f to Color.White.copy(alpha = (if (isDark) 0.10f else 0.24f) * g),
+                                                        0.66f to rightTint.copy(alpha = (if (isDark) 0.065f else 0.045f) * g),
                                                         1.00f to Color.Transparent,
                                                         start = Offset(holoStartX, 0f),
                                                         end = Offset(holoEndX, size.height),
                                                     ),
                                                 )
-                                                val sheenColor = if (isDark) Color.White.copy(alpha = 0.24f * g) else Color.White.copy(alpha = 0.48f * g)
-                                                val haloColor = platformAccent.copy(alpha = (if (isDark) 0.26f else 0.12f) * g)
-                                                val outerHaloColor = rightTint.copy(alpha = (if (isDark) 0.12f else 0.06f) * g)
                                                 drawRect(
                                                     brush = Brush.radialGradient(
-                                                        0.00f to sheenColor,
-                                                        0.34f to haloColor,
-                                                        0.68f to outerHaloColor,
+                                                        0.00f to Color.White.copy(alpha = (if (isDark) 0.095f else 0.22f) * g),
+                                                        0.42f to platformAccent.copy(alpha = (if (isDark) 0.09f else 0.055f) * g),
                                                         1.00f to Color.Transparent,
                                                         center = Offset(hoverState.pointerX, hoverState.pointerY),
                                                         radius = sheenRadius,
                                                     ),
                                                 )
                                             }
-                                            // 1D. 品牌水印层
+                                            // 1D. 品牌蚀刻暗纹层
                                             drawContent()
-                                            // 1E. 3D 立体倒角亮边、拉丝玻璃顶沿反光与右上角微星芒
+                                            // 1E. 光学玻璃微倒角细亮边
                                             drawRoundRect(
                                                 brush = topRimBrush,
                                                 topLeft = innerTopLeft,
@@ -865,23 +821,13 @@ internal fun PlatformPassCard(
                                                 cornerRadius = innerRadius,
                                                 style = stroke1,
                                             )
-                                            // 顶部倒角柔和漫反射流光带（左右两端渐隐至透明，零硬边截断，且绝不泛白左头像）
-                                            drawLine(
-                                                brush = topSoftGlowBrush,
-                                                start = Offset(sheenBandLeft, rimY + 2.2.dp.toPx()),
-                                                end = Offset(sheenBandRight, rimY + 2.2.dp.toPx()),
-                                                strokeWidth = 5.2.dp.toPx(),
-                                                cap = StrokeCap.Round,
-                                            )
-                                            // 顶沿细长镜面高光线（真实 3D 玻璃倒角切光）
                                             drawLine(
                                                 brush = topGlassRibbonBrush,
                                                 start = Offset(sheenBandLeft, rimY),
                                                 end = Offset(sheenBandRight, rimY),
-                                                strokeWidth = bevelStripH * 0.58f,
+                                                strokeWidth = 1.1.dp.toPx(),
                                                 cap = StrokeCap.Round,
                                             )
-                                            // 精致右上角 4 角钻石微星芒 + 静止态流光绕边与顶沿斜光游走
                                             if (motionEnabled && (ambientAnimating?.value != false)) {
                                                 drawAmbientCrystalMotion(
                                                     rawPhase = ambientPhase.value,
@@ -894,107 +840,27 @@ internal fun PlatformPassCard(
                                                     rimSize = glowSize,
                                                     rimCornerRadius = glowRadius,
                                                     rimStroke = strokeGlow,
-                                                    auraStroke = strokeAura,
                                                     bevelStartX = sheenBandLeft,
                                                     bevelEndX = sheenBandRight,
                                                     bevelY = rimY,
-                                                    starCenter = Offset(starX, starY),
-                                                    starCoreR = starCoreR,
-                                                    starArmH = starArmH,
-                                                    starArmV = starArmV,
-                                                    starStrokePx = starStrokePx,
-                                                )
-                                            } else {
-                                                drawCircle(
-                                                    brush = starCoreBrush,
-                                                    radius = starCoreR,
-                                                    center = Offset(starX, starY),
-                                                )
-                                                drawLine(
-                                                    brush = Brush.horizontalGradient(
-                                                        0f to Color.Transparent,
-                                                        0.5f to Color.White.copy(alpha = if (isDark) 0.88f else 0.94f),
-                                                        1f to Color.Transparent,
-                                                        startX = starX - starArmH,
-                                                        endX = starX + starArmH,
-                                                    ),
-                                                    start = Offset(starX - starArmH, starY),
-                                                    end = Offset(starX + starArmH, starY),
-                                                    strokeWidth = starStrokePx,
-                                                    cap = StrokeCap.Round,
-                                                )
-                                                drawLine(
-                                                    brush = Brush.verticalGradient(
-                                                        0f to Color.Transparent,
-                                                        0.5f to Color.White.copy(alpha = if (isDark) 0.72f else 0.80f),
-                                                        1f to Color.Transparent,
-                                                        startY = starY - starArmV * 0.55f,
-                                                        endY = starY + starArmV,
-                                                    ),
-                                                    start = Offset(starX, starY - starArmV * 0.55f),
-                                                    end = Offset(starX, starY + starArmV),
-                                                    strokeWidth = starStrokePx * 0.85f,
-                                                    cap = StrokeCap.Round,
                                                 )
                                             }
                                             if (g > 0.01f) {
-                                                // 悬停追光柔雾内晕边框 + 锐利流光描边
                                                 drawRoundRect(
                                                     brush = Brush.radialGradient(
-                                                        0.0f to lerp(Color.White, platformAccent, 0.35f).copy(alpha = (if (isDark) 0.44f else 0.28f) * g),
-                                                        0.55f to rightTint.copy(alpha = (if (isDark) 0.24f else 0.14f) * g),
+                                                        0.0f to Color.White.copy(alpha = (if (isDark) 0.62f else 0.72f) * g),
+                                                        0.34f to lerp(Color.White, platformAccent, 0.55f).copy(alpha = (if (isDark) 0.48f else 0.42f) * g),
+                                                        0.70f to rightTint.copy(alpha = (if (isDark) 0.24f else 0.20f) * g),
                                                         1.0f to Color.Transparent,
                                                         center = Offset(hoverState.pointerX, hoverState.pointerY),
-                                                        radius = sheenRadius,
+                                                        radius = if (isDark) sheenRadius else lightBorderRadius,
                                                     ),
                                                     topLeft = glowTopLeft,
                                                     size = glowSize,
                                                     cornerRadius = glowRadius,
-                                                    style = strokeAura,
+                                                    style = strokeGlow,
                                                 )
-                                                if (isDark) {
-                                                    drawRoundRect(
-                                                        brush = Brush.radialGradient(
-                                                            0.0f to Color.White.copy(alpha = 0.96f * g),
-                                                            0.26f to avatarColor.copy(alpha = 0.95f * g),
-                                                            0.56f to rightTint.copy(alpha = 0.92f * g),
-                                                            0.84f to platformAccent.copy(alpha = 0.55f * g),
-                                                            1.0f to Color.Transparent,
-                                                            center = Offset(hoverState.pointerX, hoverState.pointerY),
-                                                            radius = sheenRadius,
-                                                        ),
-                                                        topLeft = glowTopLeft,
-                                                        size = glowSize,
-                                                        cornerRadius = glowRadius,
-                                                        style = strokeGlow,
-                                                    )
-                                                } else {
-                                                    if (!selected && !row.activeRecording) {
-                                                        drawRoundRect(
-                                                            color = platformAccent.copy(alpha = 0.30f * g),
-                                                            topLeft = innerTopLeft,
-                                                            size = innerSize,
-                                                            cornerRadius = innerRadius,
-                                                            style = stroke1,
-                                                        )
-                                                    }
-                                                    drawRoundRect(
-                                                        brush = Brush.radialGradient(
-                                                            0.0f to Color.White.copy(alpha = 0.90f * g),
-                                                            0.25f to platformAccent.copy(alpha = 0.78f * g),
-                                                            0.58f to rightTint.copy(alpha = 0.42f * g),
-                                                            1.0f to Color.Transparent,
-                                                            center = Offset(hoverState.pointerX, hoverState.pointerY),
-                                                            radius = lightBorderRadius,
-                                                        ),
-                                                        topLeft = glowTopLeft,
-                                                        size = glowSize,
-                                                        cornerRadius = glowRadius,
-                                                        style = strokeGlow,
-                                                    )
-                                                }
-                                                // 悬停时沿顶沿滑动的细长流光高光带（替代圆点，自然贴合玻璃倒角）
-                                                val trackSpan = 56.dp.toPx()
+                                                val trackSpan = 52.dp.toPx()
                                                 val trackX = hoverState.pointerX.coerceIn(cornerPx, (size.width - cornerPx).coerceAtLeast(cornerPx))
                                                 val tStart = (trackX - trackSpan).coerceAtLeast(cornerPx * 0.5f)
                                                 val tEnd = (trackX + trackSpan).coerceAtMost(size.width - cornerPx * 0.5f)
@@ -1002,16 +868,16 @@ internal fun PlatformPassCard(
                                                     drawLine(
                                                         brush = Brush.horizontalGradient(
                                                             0.0f to Color.Transparent,
-                                                            0.35f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = 0.55f * g),
-                                                            0.50f to Color.White.copy(alpha = 0.96f * g),
-                                                            0.65f to lerp(Color.White, rightTint, 0.30f).copy(alpha = 0.55f * g),
+                                                            0.35f to lerp(Color.White, platformAccent, 0.28f).copy(alpha = 0.36f * g),
+                                                            0.50f to Color.White.copy(alpha = 0.76f * g),
+                                                            0.65f to lerp(Color.White, rightTint, 0.28f).copy(alpha = 0.36f * g),
                                                             1.0f to Color.Transparent,
                                                             startX = tStart,
                                                             endX = tEnd,
                                                         ),
                                                         start = Offset(tStart, rimY),
                                                         end = Offset(tEnd, rimY),
-                                                        strokeWidth = 2.0.dp.toPx(),
+                                                        strokeWidth = 1.4.dp.toPx(),
                                                         cap = StrokeCap.Round,
                                                     )
                                                 }
@@ -1033,14 +899,14 @@ internal fun PlatformPassCard(
                                             platformSecondary?.let { lerp(it, Color(0xFF007878), 0.30f) }
                                         }
                                         val wordColor = if (isDark) {
-                                            lerp(platformAccent, Color.White, 0.18f).copy(alpha = 0.17f)
+                                            lerp(platformAccent, Color.White, 0.22f).copy(alpha = 0.095f)
                                         } else {
                                             val baseWord = if (streamer.platform == PlatformId.DOUYIN) {
-                                                lerp(Color(0xFF181C29), platformAccent, 0.36f)
+                                                lerp(Color(0xFF181C29), platformAccent, 0.32f)
                                             } else {
                                                 lerp(platformAccent, lightBadgeInk, 0.28f)
                                             }
-                                            baseWord.copy(alpha = 0.16f)
+                                            baseWord.copy(alpha = 0.085f)
                                         }
                                         Row(
                                             modifier = Modifier
@@ -1052,27 +918,27 @@ internal fun PlatformPassCard(
                                                     } else {
                                                         Modifier.graphicsLayer {
                                                             val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
-                                                            alpha = if (isDark) (0.86f + g * 0.14f) else (0.90f + g * 0.10f)
+                                                            alpha = if (isDark) (0.78f + g * 0.22f) else (0.82f + g * 0.18f)
                                                             if (g > 0.002f) {
-                                                                translationX = hoverState.normX() * 9.dp.toPx() * g
-                                                                translationY = hoverState.normY() * 4.5.dp.toPx() * g
+                                                                translationX = hoverState.normX() * 5.dp.toPx() * g
+                                                                translationY = hoverState.normY() * 2.8.dp.toPx() * g
                                                             }
                                                         }
                                                     },
                                                 ),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         ) {
                                             PlatformBrandMotif(
                                                 platform = streamer.platform,
                                                 color = motifPrimary,
                                                 secondaryColor = motifSecondary,
-                                                size = 21.dp,
-                                                alpha = 0.22f,
+                                                size = 18.dp,
+                                                alpha = 0.13f,
                                             )
                                             Text(
                                                 text = platformWord,
-                                                fontSize = 18.sp,
+                                                fontSize = 16.sp,
                                                 fontWeight = FontWeight.ExtraBold,
                                                 fontFamily = if (streamer.platform == PlatformId.MISSEVAN) FontFamily.Serif else MaterialTheme.typography.titleMedium.fontFamily,
                                                 fontStyle = if (streamer.platform == PlatformId.HUYA || streamer.platform == PlatformId.MISSEVAN) FontStyle.Italic else FontStyle.Normal,
@@ -1108,13 +974,13 @@ internal fun PlatformPassCard(
                                         Modifier.graphicsLayer {
                                             val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
                                             if (g > 0.002f) {
-                                                translationX = hoverState.normX() * 2.2.dp.toPx() * g
-                                                translationY = hoverState.normY() * 1.4.dp.toPx() * g
+                                                translationX = hoverState.normX() * 1.6.dp.toPx() * g
+                                                translationY = hoverState.normY() * 1.1.dp.toPx() * g
                                             }
                                         }
                                     },
                                 )
-                                .padding(end = 12.dp, top = 11.dp, bottom = 9.dp),
+                                .padding(end = 14.dp, top = 12.dp, bottom = 10.dp),
                             verticalArrangement = Arrangement.SpaceBetween,
                         ) {
                             // 顶行：平台色条 + 平台角标 + 房间号 + 右侧弹性让位插槽（如打点胶囊）
@@ -1513,12 +1379,12 @@ internal fun MiniPlatformPassCard(
                 Modifier.graphicsLayer {
                     val g = hoverState.hoverAlpha.value
                     if (g > 0.002f) {
-                        rotationX = -hoverState.normY() * 4.8f * g
-                        rotationY = hoverState.normX() * 6.0f * g
-                        translationY = -g * 2.4.dp.toPx()
-                        scaleX = 1f + 0.014f * g
-                        scaleY = 1f + 0.014f * g
-                        cameraDistance = 9.0f * density
+                        rotationX = -hoverState.normY() * 2.6f * g
+                        rotationY = hoverState.normX() * 3.4f * g
+                        translationY = -g * 2.dp.toPx()
+                        scaleX = 1f + 0.010f * g
+                        scaleY = 1f + 0.010f * g
+                        cameraDistance = 12.5f * density
                     }
                 }
             },
@@ -1528,31 +1394,31 @@ internal fun MiniPlatformPassCard(
             when {
                 isWindowResizing -> mod.lightweightCardShadow(
                     shape = MiniPassCardShape,
-                    contactColor = if (isDark) Color.Black.copy(alpha = 0.68f) else Color(0xFF0F172A).copy(alpha = 0.14f),
+                    contactColor = if (isDark) Color.Black.copy(alpha = 0.62f) else Color(0xFF0F172A).copy(alpha = 0.11f),
                     offsetY = 1.5.dp,
                 )
                 isDark -> {
-                    val darkGlow = lerp(haloColor, avatarColor, 0.22f)
+                    val causticTint = lerp(Color.Black, lerp(haloColor, avatarColor, 0.25f), if (highlighted) 0.26f else 0.12f)
                     mod.softCardShadow(
                         shape = MiniPassCardShape,
-                        ambientColor = darkGlow.copy(alpha = if (highlighted) 0.44f else 0.26f),
-                        ambientBlur = 10.dp,
-                        ambientOffsetY = 3.5.dp,
-                        contactColor = Color.Black.copy(alpha = 0.68f),
-                        contactBlur = 4.dp,
-                        contactOffsetY = 3.dp,
+                        ambientColor = causticTint.copy(alpha = if (highlighted) 0.56f else 0.44f),
+                        ambientBlur = 12.dp,
+                        ambientOffsetY = 5.dp,
+                        contactColor = Color.Black.copy(alpha = 0.64f),
+                        contactBlur = 3.5.dp,
+                        contactOffsetY = 2.5.dp,
                     )
                 }
                 else -> {
-                    val shadowAccent = lerp(Color(0xFF1E293B), haloColor, 0.52f)
+                    val shadowAccent = lerp(Color(0xFF0F172A), haloColor, if (highlighted) 0.22f else 0.10f)
                     mod.softCardShadow(
                         shape = MiniPassCardShape,
-                        ambientColor = shadowAccent.copy(alpha = if (highlighted) 0.24f else 0.16f),
-                        ambientBlur = 9.dp,
+                        ambientColor = shadowAccent.copy(alpha = if (highlighted) 0.16f else 0.10f),
+                        ambientBlur = 10.dp,
                         ambientOffsetY = 4.5.dp,
-                        contactColor = lerp(Color(0xFF0F172A), haloColor, 0.22f).copy(alpha = 0.12f),
+                        contactColor = Color(0xFF0F172A).copy(alpha = 0.07f),
                         contactBlur = 2.dp,
-                        contactOffsetY = 2.dp,
+                        contactOffsetY = 1.6.dp,
                     )
                 }
             }
@@ -1562,33 +1428,33 @@ internal fun MiniPlatformPassCard(
         .then(
             if (isWindowResizing) {
                 val simpleBorder = when {
-                    selected -> AppleColors.Accent.copy(alpha = 0.78f)
-                    activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
-                    isDark -> lerp(avatarColor, platformAccent, 0.52f).copy(alpha = 0.42f)
-                    else -> lerp(Color(0xFFA8B7CE), platformAccent, 0.36f)
+                    selected -> AppleColors.Accent.copy(alpha = 0.68f)
+                    activeRecording -> StatusColors.Recording.copy(alpha = 0.58f)
+                    isDark -> AppleColors.HairlineBorder
+                    else -> lerp(Color(0xFFCBD4E1), platformAccent, 0.16f)
                 }
                 Modifier.border(
-                    width = if (highlighted) 1.35.dp else 0.95.dp,
+                    width = if (highlighted) 1.25.dp else 0.9.dp,
                     color = simpleBorder,
                     shape = MiniPassCardShape,
                 )
             } else {
                 Modifier.border(
-                    width = if (highlighted) 1.35.dp else 0.95.dp,
+                    width = if (highlighted) 1.25.dp else 0.9.dp,
                     brush = if (isDark) {
                         val rimLead = when {
-                            selected -> lerp(Color.White, AppleColors.Accent, 0.45f).copy(alpha = 0.90f)
-                            activeRecording -> lerp(Color.White, StatusColors.Recording, 0.55f).copy(alpha = 0.84f)
-                            else -> lerp(Color.White, avatarColor, 0.36f).copy(alpha = 0.44f)
+                            selected -> lerp(Color.White, AppleColors.Accent, 0.42f).copy(alpha = 0.72f)
+                            activeRecording -> lerp(Color.White, StatusColors.Recording, 0.48f).copy(alpha = 0.68f)
+                            else -> Color.White.copy(alpha = 0.14f)
                         }
                         val rimTail = when {
-                            selected -> AppleColors.Accent.copy(alpha = 0.82f)
-                            activeRecording -> StatusColors.Recording.copy(alpha = 0.68f)
-                            else -> (platformSecondary ?: platformAccent).copy(alpha = 0.52f)
+                            selected -> AppleColors.Accent.copy(alpha = 0.60f)
+                            activeRecording -> StatusColors.Recording.copy(alpha = 0.48f)
+                            else -> lerp(AppleColors.HairlineBorder, platformSecondary ?: platformAccent, 0.24f)
                         }
                         Brush.linearGradient(
                             0.0f to rimLead,
-                            0.48f to lerp(avatarColor, platformAccent, 0.52f).copy(alpha = if (highlighted) 0.54f else 0.28f),
+                            0.48f to if (highlighted) rimTail.copy(alpha = 0.36f) else Color.White.copy(alpha = 0.05f),
                             1.0f to rimTail,
                         )
                     } else {
@@ -1597,8 +1463,8 @@ internal fun MiniPlatformPassCard(
                             activeRecording -> StatusColors.Recording
                             else -> platformAccent
                         }
-                        val topEdge = if (highlighted) edgeAccent.copy(alpha = 0.82f) else lerp(Color(0xFFA8B7CE), edgeAccent, 0.34f)
-                        val bottomEdge = if (highlighted) edgeAccent.copy(alpha = 0.72f) else lerp(Color(0xFFB5C3D9), platformSecondary ?: edgeAccent, 0.42f)
+                        val topEdge = if (highlighted) edgeAccent.copy(alpha = 0.68f) else lerp(Color(0xFFC5D0E0), edgeAccent, 0.16f)
+                        val bottomEdge = if (highlighted) edgeAccent.copy(alpha = 0.58f) else lerp(Color(0xFFC9D4E3), platformSecondary ?: edgeAccent, 0.22f)
                         Brush.linearGradient(0.0f to topEdge, 1.0f to bottomEdge)
                     },
                     shape = MiniPassCardShape,
@@ -1684,11 +1550,10 @@ internal fun MiniPlatformPassCard(
                             } else {
                                 Modifier.drawWithCache {
                                     val cornerPx = 12.dp.toPx()
-                                    val outerBorderPx = (if (highlighted) 1.35.dp else 0.95.dp).toPx()
+                                    val outerBorderPx = (if (highlighted) 1.25.dp else 0.9.dp).toPx()
                                     val rightTint = platformSecondary ?: platformAccent
-                                    val stroke1 = Stroke(width = 1.0.dp.toPx())
-                                    val strokeGlow = Stroke(width = (if (isDark) 1.8.dp else 1.45.dp).toPx())
-                                    val strokeAura = Stroke(width = (if (isDark) 3.6.dp else 2.8.dp).toPx())
+                                    val stroke1 = Stroke(width = 0.9.dp.toPx())
+                                    val strokeGlow = Stroke(width = 1.35.dp.toPx())
                                     val innerInset = outerBorderPx + stroke1.width * 0.5f
                                     val innerTopLeft = Offset(innerInset, innerInset)
                                     val innerSize = Size(
@@ -1703,50 +1568,44 @@ internal fun MiniPlatformPassCard(
                                         (size.height - glowInset * 2f).coerceAtLeast(1f),
                                     )
                                     val glowRadius = CornerRadius((cornerPx - glowInset).coerceAtLeast(1f))
-                                    val sheenRadius = 150.dp.toPx()
+                                    val sheenRadius = 140.dp.toPx()
                                     val rimY = innerInset
                                     val sheenBandLeft = size.width * 0.36f
                                     val sheenBandRight = (size.width - cornerPx * 0.7f).coerceAtLeast(sheenBandLeft + 20f)
                                     val topRimBrush = Brush.linearGradient(
-                                        0.00f to Color.White.copy(alpha = if (isDark) 0.36f else 0.86f),
-                                        0.40f to lerp(Color.White, platformAccent, 0.30f).copy(alpha = if (isDark) 0.20f else 0.40f),
-                                        0.68f to Color.Transparent,
-                                        1.00f to rightTint.copy(alpha = if (isDark) 0.24f else 0.20f),
+                                        0.00f to Color.White.copy(alpha = if (isDark) 0.14f else 0.74f),
+                                        0.42f to Color.White.copy(alpha = if (isDark) 0.05f else 0.24f),
+                                        0.72f to Color.Transparent,
+                                        1.00f to rightTint.copy(alpha = if (isDark) 0.10f else 0.08f),
                                         start = Offset(size.width * 0.15f, 0f),
                                         end = Offset(size.width * 0.85f, size.height),
                                     )
                                     val staticGlassSheen = Brush.linearGradient(
                                         0.00f to Color.Transparent,
-                                        0.32f to Color.Transparent,
-                                        0.50f to Color.White.copy(alpha = if (isDark) 0.075f else 0.24f),
-                                        0.62f to Color.Transparent,
+                                        0.36f to Color.Transparent,
+                                        0.52f to Color.White.copy(alpha = if (isDark) 0.03f else 0.09f),
+                                        0.66f to Color.Transparent,
                                         1.00f to Color.Transparent,
-                                        start = Offset(size.width * 0.22f, 0f),
+                                        start = Offset(size.width * 0.24f, 0f),
                                         end = Offset(size.width * 1.0f, size.height),
                                     )
                                     val topGlassRibbonBrush = Brush.horizontalGradient(
                                         0.00f to Color.Transparent,
-                                        0.30f to Color.White.copy(alpha = if (isDark) 0.22f else 0.48f),
-                                        0.60f to Color.White.copy(alpha = if (isDark) 0.72f else 0.92f),
-                                        0.82f to lerp(Color.White, platformAccent, 0.32f).copy(alpha = if (isDark) 0.42f else 0.56f),
+                                        0.30f to Color.White.copy(alpha = if (isDark) 0.12f else 0.38f),
+                                        0.60f to Color.White.copy(alpha = if (isDark) 0.30f else 0.72f),
+                                        0.82f to lerp(Color.White, platformAccent, 0.25f).copy(alpha = if (isDark) 0.16f else 0.34f),
                                         1.00f to Color.Transparent,
                                         startX = sheenBandLeft,
                                         endX = sheenBandRight,
                                     )
-                                    val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
-                                    val starY = rimY + 0.5.dp.toPx()
-                                    val starCoreR = 3.2.dp.toPx()
-                                    val starArmH = 7.2.dp.toPx()
-                                    val starArmV = 4.0.dp.toPx()
-                                    val starStrokePx = 0.95.dp.toPx()
                                     onDrawWithContent {
                                         val g = if (motionEnabled) hoverState.hoverAlpha.value else 0f
                                         drawRect(brush = staticGlassSheen)
                                         if (g > 0.01f) {
                                             drawRect(
                                                 brush = Brush.radialGradient(
-                                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.20f else 0.40f) * g),
-                                                    0.42f to platformAccent.copy(alpha = (if (isDark) 0.22f else 0.11f) * g),
+                                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.09f else 0.20f) * g),
+                                                    0.45f to platformAccent.copy(alpha = (if (isDark) 0.08f else 0.05f) * g),
                                                     1.00f to Color.Transparent,
                                                     center = Offset(hoverState.pointerX, hoverState.pointerY),
                                                     radius = sheenRadius,
@@ -1765,7 +1624,7 @@ internal fun MiniPlatformPassCard(
                                             brush = topGlassRibbonBrush,
                                             start = Offset(sheenBandLeft, rimY),
                                             end = Offset(sheenBandRight, rimY),
-                                            strokeWidth = 1.4.dp.toPx(),
+                                            strokeWidth = 1.05.dp.toPx(),
                                             cap = StrokeCap.Round,
                                         )
                                         if (idleAmbientEnabled && (ambientAnimating?.value != false)) {
@@ -1780,23 +1639,17 @@ internal fun MiniPlatformPassCard(
                                                 rimSize = glowSize,
                                                 rimCornerRadius = glowRadius,
                                                 rimStroke = strokeGlow,
-                                                auraStroke = strokeAura,
                                                 bevelStartX = sheenBandLeft,
                                                 bevelEndX = sheenBandRight,
                                                 bevelY = rimY,
-                                                starCenter = Offset(starX, starY),
-                                                starCoreR = starCoreR,
-                                                starArmH = starArmH,
-                                                starArmV = starArmV,
-                                                starStrokePx = starStrokePx,
                                             )
                                         }
                                         if (g > 0.01f) {
                                             drawRoundRect(
                                                 brush = Brush.radialGradient(
-                                                    0.0f to Color.White.copy(alpha = 0.90f * g),
-                                                    0.35f to platformAccent.copy(alpha = 0.80f * g),
-                                                    0.72f to rightTint.copy(alpha = 0.50f * g),
+                                                    0.0f to Color.White.copy(alpha = 0.62f * g),
+                                                    0.38f to platformAccent.copy(alpha = 0.44f * g),
+                                                    0.74f to rightTint.copy(alpha = 0.22f * g),
                                                     1.0f to Color.Transparent,
                                                     center = Offset(hoverState.pointerX, hoverState.pointerY),
                                                     radius = sheenRadius,
@@ -2162,30 +2015,22 @@ private fun LightPassStatusBadge(
         )
     }
     val numberStyle = LocalTextStyle.current.merge(TabularNumberStyle)
-    val badgeShape = RoundedCornerShape(10.dp)
+    val badgeShape = CircleShape
     Row(
         modifier = modifier
             .clip(badgeShape)
             .background(palette.background)
-            .border(0.9.dp, palette.border, badgeShape)
+            .border(0.8.dp, palette.border, badgeShape)
             .padding(horizontal = 8.dp, vertical = 3.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(16.dp)
-                .clip(CircleShape)
-                .background(palette.iconBg),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = status.icon,
-                contentDescription = null,
-                tint = palette.iconTint,
-                modifier = Modifier.size(11.dp),
-            )
-        }
+        Icon(
+            imageVector = status.icon,
+            contentDescription = null,
+            tint = palette.iconTint,
+            modifier = Modifier.size(12.dp),
+        )
         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
             Text(
                 text = status.label,
@@ -2257,11 +2102,11 @@ private fun LightPassCardButton(
     val contentColor by animateColorAsState(
         targetValue = when {
             danger && ghost && hovered -> AppleColors.DangerText
-            danger && ghost -> Color(0xFF4A5060)
+            danger && ghost -> Color(0xFF394152)
             tonal && danger && hovered -> Color(0xFFB42318)
             danger -> AppleColors.DangerText
             ghost && hovered -> Color(0xFF141824)
-            ghost -> Color(0xFF4A5060)
+            ghost -> Color(0xFF394152)
             else -> Color(0xFF141824)
         },
         animationSpec = tween(AppMotion.QuickDurationMs),
@@ -3004,19 +2849,67 @@ private fun PassAvatarBleedCore(
     val bmp = visual.bitmap
     val baseColor = visual.dominantColor
     if (bmp == null && splitMode) {
+        // 无真实头像时的丝绒光学玻璃徽章占位（柔彩漫反射底 + 精致受光倒角玻璃圆章）
+        val accentTint = platformAccent ?: baseColor
+        val satinTop = lerp(baseColor, Color.White, if (isDark) 0.20f else 0.16f)
+        val satinBottom = lerp(baseColor, accentTint, 0.32f).let { lerp(it, Color.Black, if (isDark) 0.26f else 0.12f) }
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
             Layout(content = {
                 Box(
-                    Modifier.fillMaxSize().clip(CircleShape).background(baseColor.copy(alpha = 0.11f)).padding(6.dp)
-                        .clip(CircleShape).background(baseColor),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawWithCache {
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val auraBrush = Brush.radialGradient(
+                                0.00f to baseColor.copy(alpha = if (isDark) 0.28f else 0.18f),
+                                0.62f to accentTint.copy(alpha = if (isDark) 0.09f else 0.06f),
+                                1.00f to Color.Transparent,
+                                center = center,
+                                radius = (size.minDimension * 0.66f).coerceAtLeast(1f),
+                            )
+                            val ringStroke = Stroke(width = 1.dp.toPx())
+                            onDrawBehind {
+                                drawCircle(brush = auraBrush, radius = size.minDimension * 0.66f, center = center)
+                                drawCircle(
+                                    color = (if (isDark) Color.White else baseColor).copy(alpha = if (isDark) 0.11f else 0.14f),
+                                    radius = size.minDimension * 0.48f,
+                                    center = center,
+                                    style = ringStroke,
+                                )
+                            }
+                        }
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                0.0f to satinTop,
+                                0.55f to baseColor,
+                                1.0f to satinBottom,
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                0.0f to Color.White.copy(alpha = if (isDark) 0.42f else 0.62f),
+                                0.5f to Color.White.copy(alpha = 0.08f),
+                                1.0f to Color.Black.copy(alpha = if (isDark) 0.26f else 0.10f),
+                            ),
+                            shape = CircleShape,
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(visual.glyph, fontSize = 23.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(
+                        text = visual.glyph,
+                        fontSize = 22.sp,
+                        lineHeight = 26.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.96f),
+                    )
                 }
             }) { children, constraints ->
                 val slot = (focalWidthPxProvider?.invoke()?.roundToInt() ?: focalWidth?.roundToPx() ?: constraints.maxWidth)
                     .coerceIn(0, constraints.maxWidth)
-                val diameter = minOf(80.dp.roundToPx(), (slot * 0.78f).roundToInt(), constraints.maxHeight)
+                val diameter = minOf(78.dp.roundToPx(), (slot * 0.72f).roundToInt(), constraints.maxHeight)
                 val avatar = children.single().measure(Constraints.fixed(diameter, diameter))
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     avatar.placeRelative((slot - diameter) / 2, (constraints.maxHeight - diameter) / 2)

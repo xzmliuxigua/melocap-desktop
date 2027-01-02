@@ -66,8 +66,11 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.onPointerEvent
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -2009,50 +2012,46 @@ private fun BroadcastToolbar(
             .fillMaxWidth()
             .background(AppleColors.SidebarBackground.copy(alpha = if (isFullscreen) 0.94f else 1f)),
     ) {
-        // 主窗口非全屏模式：顶部独立 38dp 专属标题拖动条（整片空白随便拖动/双击最大化 + 独立窗与原生窗控键），
-        // 彻底避免功能按钮挤占拖动区。
+        // 主窗口非全屏模式：顶部 56dp 专属标题拖动条（与侧栏及全站 DesktopTopBar 严格齐平，彻底消除 18dp 台阶错位）。
         if (showTitleDragBar) {
+            val titleBarBg = if (AppleColors.isDark) AppleColors.SidebarBackground else Color(0xFFFAFBFD)
             WindowDragHandleArea(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .background(AppleColors.CardBackground)
+                    .height(56.dp)
+                    .background(titleBarBg)
                     .testTag("multiview-window-drag-bar"),
                 onDoubleClick = chromeActions?.onToggleMaximize,
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(start = 16.dp, end = titleEndPadding),
+                        .padding(start = 24.dp, end = titleEndPadding),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (assignedCount > 0) AppleColors.Accent else AppleColors.LabelQuaternary),
-                        )
                         Text(
                             text = tr("多画面监控室"),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 18.sp,
+                            lineHeight = 26.sp,
+                            fontWeight = FontWeight.Bold,
                             color = AppleColors.LabelPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                         Box(
                             modifier = Modifier
-                                .width(0.8.dp)
-                                .height(11.dp)
-                                .background(AppleColors.HairlineBorderLight.copy(alpha = 0.65f)),
+                                .width(1.5.dp)
+                                .height(12.dp)
+                                .clip(CircleShape)
+                                .background(AppleColors.HairlineBorderLight),
                         )
                         Text(
                             text = "$assignedCount/${mvState.layout.slotCount}",
-                            fontSize = 11.sp,
+                            fontSize = 12.sp,
                             style = TabularNumberStyle,
                             color = AppleColors.LabelTertiary,
                             maxLines = 1,
@@ -2081,7 +2080,7 @@ private fun BroadcastToolbar(
                         if (chromeActions != null) {
                             Box(
                                 modifier = Modifier
-                                    .padding(horizontal = 4.dp)
+                                    .padding(horizontal = 2.dp)
                                     .width(0.8.dp)
                                     .height(15.dp)
                                     .background(AppleColors.HairlineBorderLight.copy(alpha = 0.55f)),
@@ -2091,7 +2090,7 @@ private fun BroadcastToolbar(
                     }
                 }
             }
-            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.55f), thickness = 0.7.dp)
+            HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.82f), thickness = 0.7.dp)
         }
 
         BoxWithConstraints(
@@ -2141,19 +2140,32 @@ private fun BroadcastToolbar(
                         }
                     }
 
-                    // 图形化微缩布局切换组（6 种网格 + 自由窗口模式）
+                    // 图形化微缩布局切换组（8 种网格/竖屏联排 + 自由窗口模式，Dock 波浪放大）
+                    DockScope(preset = DockPreset.CompactToolbar) { layoutDock ->
                     Row(
                         modifier = Modifier
                             .guideAnchor(GuideAnchorId.MULTIVIEW_LAYOUT_PICKER)
                             .clip(RoundedCornerShape(7.dp))
                             .background(AppleColors.SubPanelBackground)
                             .border(0.6.dp, AppleColors.HairlineBorder.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
-                            .padding(2.dp),
+                            .padding(2.dp)
+                            .dockPointerTrack(layoutDock),
                         horizontalArrangement = Arrangement.spacedBy(1.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         MultiViewLayout.entries.forEach { preset ->
                             val selected = preset == mvState.layout && mvState.focusedSlotIndex == null
+                            val presetInteraction = remember(preset) { MutableInteractionSource() }
+                            val presetHovered by presetInteraction.collectIsHoveredAsState()
+                            val presetBg by animateColorAsState(
+                                targetValue = when {
+                                    selected -> AppleColors.Accent
+                                    presetHovered -> AppleColors.SurfaceHover
+                                    else -> Color.Transparent
+                                },
+                                animationSpec = AppMotion.quickTween(),
+                                label = "mv_layout_bg_${preset.name}",
+                            )
                             val tip = when (preset) {
                                 MultiViewLayout.SINGLE -> "1"
                                 MultiViewLayout.DUAL -> "1×2"
@@ -2165,18 +2177,25 @@ private fun BroadcastToolbar(
                                 MultiViewLayout.STRIP_1X4 -> tr("竖屏 4 联（1×4）")
                                 MultiViewLayout.FREEFORM -> tr("自由窗口（任意拖动与调节大小）")
                             }
-                            val btnBg by animateColorAsState(
-                                targetValue = if (selected) AppleColors.Accent else Color.Transparent,
-                                animationSpec = tween(140, easing = AppMotion.EaseOutFluid),
-                                label = "layout_pill_bg",
-                            )
                             AppTooltip(tip) {
                                 Box(
                                     modifier = Modifier
-                                        .size(width = 21.dp, height = 22.dp)
+                                        .size(width = 22.dp, height = 22.dp)
+                                        .desktopFluidScale(
+                                            presetInteraction,
+                                            hoverScale = 1.14f,
+                                            pressScale = 0.92f,
+                                            liftDp = 0.dp,
+                                            dockScaleCap = 1.16f,
+                                        )
                                         .clip(RoundedCornerShape(5.dp))
-                                        .background(btnBg)
-                                        .clickable {
+                                        .background(presetBg)
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(
+                                            interactionSource = presetInteraction,
+                                            indication = null,
+                                            role = Role.Tab,
+                                        ) {
                                             if (mvState.focusedSlotIndex != null) onExitFocus()
                                             onSelectLayout(preset)
                                         },
@@ -2184,12 +2203,13 @@ private fun BroadcastToolbar(
                                 ) {
                                     LayoutMiniGlyph(
                                         layout = preset,
-                                        color = if (selected) Color.White else AppleColors.LabelSecondary,
-                                        modifier = Modifier.size(14.dp, 10.5.dp),
+                                        color = if (selected) Color.White else if (presetHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                                        modifier = Modifier.size(14.5.dp, 10.5.dp),
                                     )
                                 }
                             }
                         }
+                    }
                     }
 
                     if (mvState.layout == MultiViewLayout.FREEFORM) {
@@ -2628,9 +2648,12 @@ private fun BroadcastToolbar(
                     }
                 }
 
-                // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切）
+                // 右侧音频与窗口控制集群（固定贴右，窄窗下亦永不裁切，接入 Dock 波浪放大）
+                DockScope(preset = DockPreset.CompactToolbar) { rightControlsDock ->
                 Row(
-                    modifier = Modifier.guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS),
+                    modifier = Modifier
+                        .guideAnchor(GuideAnchorId.MULTIVIEW_AUDIO_CONTROLS)
+                        .dockPointerTrack(rightControlsDock),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -2699,6 +2722,7 @@ private fun BroadcastToolbar(
                         )
                     }
                 }
+                }
             }
         }
         HorizontalDivider(color = AppleColors.HairlineBorder.copy(alpha = 0.7f), thickness = 0.7.dp)
@@ -2731,24 +2755,29 @@ private fun ToolbarCompactChip(
             hovered -> AppleColors.SurfaceHover.copy(alpha = 0.85f)
             else -> Color.Transparent
         },
-        animationSpec = tween(130, easing = AppMotion.EaseOutFluid),
-        label = "toolbar_chip_bg",
+        animationSpec = AppMotion.quickTween(),
+        label = "mv_chip_bg",
     )
     Row(
         modifier = Modifier
             .height(26.dp)
-            .desktopPressScale(interaction)
+            .desktopFluidScale(
+                interaction,
+                hoverScale = 1.05f,
+                pressScale = 0.95f,
+                dockScaleCap = 1.07f,
+            )
             .clip(RoundedCornerShape(6.dp))
             .background(bg)
             .then(
                 if (active) {
-                    Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
+                    Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
                 } else {
                     Modifier
                 },
             )
-            .hoverable(interaction)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2757,7 +2786,7 @@ private fun ToolbarCompactChip(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (active) AppleColors.Accent else AppleColors.LabelSecondary,
+                tint = if (active) AppleColors.Accent else if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                 modifier = Modifier.size(13.dp),
             )
         }
@@ -2787,25 +2816,30 @@ private fun ToolbarCompactIconButton(
             hovered -> AppleColors.SurfaceHover.copy(alpha = 0.85f)
             else -> Color.Transparent
         },
-        animationSpec = tween(130, easing = AppMotion.EaseOutFluid),
-        label = "toolbar_icon_bg",
+        animationSpec = AppMotion.quickTween(),
+        label = "mv_compact_icon_bg",
     )
     AppTooltip(tooltip) {
         Box(
             modifier = Modifier
                 .size(width = 27.dp, height = 26.dp)
-                .desktopPressScale(interaction)
+                .desktopFluidScale(
+                    interaction,
+                    hoverScale = 1.13f,
+                    pressScale = 0.92f,
+                    dockScaleCap = 1.16f,
+                )
                 .clip(RoundedCornerShape(6.dp))
                 .background(bg)
                 .then(
                     if (active) {
-                        Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.42f), RoundedCornerShape(6.dp))
+                        Modifier.border(0.6.dp, AppleColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
                     } else {
                         Modifier
                     },
                 )
-                .hoverable(interaction)
-                .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -2825,9 +2859,26 @@ private fun ToolbarIconAction(
     tint: Color,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val wash = animateHoverWash(hovered = hovered, lightAlpha = 0.06f, darkAlpha = 0.09f)
     AppTooltip(tooltip) {
-        IconButton(onClick = onClick, modifier = Modifier.size(27.dp)) {
-            Icon(imageVector = icon, contentDescription = tooltip, tint = tint, modifier = Modifier.size(15.5.dp))
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .desktopFluidScale(
+                    interaction,
+                    hoverScale = 1.15f,
+                    pressScale = 0.92f,
+                    dockScaleCap = 1.18f,
+                )
+                .clip(RoundedCornerShape(7.dp))
+                .background(wash)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(imageVector = icon, contentDescription = tooltip, tint = tint, modifier = Modifier.size(16.dp))
         }
     }
 }
@@ -3622,16 +3673,13 @@ private fun MultiViewTileCell(
                                         )
                                     },
                             ) {
-                                Slider(
+                                DesktopSlider(
                                     value = tile.volume,
                                     onValueChange = onVolumeChange,
                                     onValueChangeFinished = onVolumeCommit,
-                                    modifier = Modifier.width(56.dp).height(20.dp),
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = Color.White,
-                                        activeTrackColor = AppleColors.Accent,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
-                                    ),
+                                    modifier = Modifier.width(62.dp).height(20.dp),
+                                    activeTrackColor = AppleColors.Accent,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.25f),
                                 )
                             }
                         }

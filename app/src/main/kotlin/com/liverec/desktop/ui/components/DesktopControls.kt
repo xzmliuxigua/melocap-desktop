@@ -12,12 +12,15 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.ContextMenuRepresentation
 import androidx.compose.foundation.ContextMenuState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -43,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -65,6 +69,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -102,9 +107,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,6 +136,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
@@ -180,7 +189,13 @@ fun DesktopFilterPill(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.045f,
+                pressScale = 0.955f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .border(0.8.dp, border, AppDimens.RadiusControl)
@@ -273,58 +288,71 @@ fun <T> DesktopSegmentedControl(
                     .border(0.6.dp, AppleColors.HairlineBorder, innerShape),
             )
 
-            Row(modifier = Modifier.fillMaxSize()) {
-                options.forEachIndexed { idx, item ->
-                    val isSelected = idx == selectedIndex
-                    val interaction = remember(item) { MutableInteractionSource() }
-                    val hovered by interaction.collectIsHoveredAsState()
-                    val focused by interaction.collectIsFocusedAsState()
-                    val textColor by animateColorAsState(
-                        targetValue = when {
-                            isSelected -> AppleColors.Accent
-                            hovered -> AppleColors.LabelPrimary.copy(alpha = 0.85f)
-                            else -> AppleColors.LabelSecondary
-                        },
-                        animationSpec = AppMotion.quickTween(),
-                        label = "seg_text_$idx",
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .width(effectiveSlotWidth)
-                            .fillMaxHeight()
-                            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.98f)
-                            .clip(innerShape)
-                            .keyboardFocusRing(focused, innerShape)
-                            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
-                            .semantics { this.selected = isSelected }
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                enabled = enabled,
-                                role = Role.Tab,
-                                onClick = { onSelect(item) },
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        if (iconFor != null) {
-                            Icon(
-                                imageVector = iconFor(item),
-                                contentDescription = null,
-                                tint = textColor,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        Text(
-                            text = labelFor(item),
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = textColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            DockScope(preset = DockPreset.TabStrip) { segDock ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .dockPointerTrack(segDock, enabled = enabled),
+                ) {
+                    options.forEachIndexed { idx, item ->
+                        val isSelected = idx == selectedIndex
+                        val interaction = remember(item) { MutableInteractionSource() }
+                        val hovered by interaction.collectIsHoveredAsState()
+                        val focused by interaction.collectIsFocusedAsState()
+                        val textColor by animateColorAsState(
+                            targetValue = when {
+                                isSelected -> AppleColors.Accent
+                                hovered -> AppleColors.LabelPrimary.copy(alpha = 0.85f)
+                                else -> AppleColors.LabelSecondary
+                            },
+                            animationSpec = AppMotion.quickTween(),
+                            label = "seg_text_$idx",
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .width(effectiveSlotWidth)
+                                .fillMaxHeight()
+                                .desktopFluidScale(
+                                    interaction,
+                                    enabled = enabled,
+                                    hoverScale = 1.035f,
+                                    pressScale = 0.965f,
+                                    liftDp = 0.dp,
+                                    dockScaleCap = 1.045f,
+                                )
+                                .clip(innerShape)
+                                .keyboardFocusRing(focused, innerShape)
+                                .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+                                .semantics { this.selected = isSelected }
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = null,
+                                    enabled = enabled,
+                                    role = Role.Tab,
+                                    onClick = { onSelect(item) },
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            if (iconFor != null) {
+                                Icon(
+                                    imageVector = iconFor(item),
+                                    contentDescription = null,
+                                    tint = textColor,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = labelFor(item),
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = textColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -399,7 +427,13 @@ fun <T> DesktopDropdown(
                     }
                 }
                 .height(34.dp)
-                .desktopPressScale(interaction, enabled = dropdownEnabled, targetScale = 0.985f)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = dropdownEnabled,
+                    hoverScale = 1.015f,
+                    pressScale = 0.985f,
+                    joinDock = false,
+                )
                 .clip(AppDimens.RadiusControl)
                 .background(bgColor)
                 .keyboardFocusRing(focused, AppDimens.RadiusControl)
@@ -526,7 +560,7 @@ fun DesktopSwitch(
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
 
-    val accent = AppleColors.Accent
+    val accent = MaterialTheme.colorScheme.primary
     val trackColor by animateColorAsState(
         targetValue = when {
             checked -> accent
@@ -547,7 +581,13 @@ fun DesktopSwitch(
             .width(38.dp)
             .height(22.dp)
             .alpha(if (enabled) 1f else 0.48f)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.94f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.08f,
+                pressScale = 0.92f,
+                joinDock = false,
+            )
             .clip(CircleShape)
             .background(trackColor)
             .keyboardFocusRing(focused, CircleShape)
@@ -571,6 +611,263 @@ fun DesktopSwitch(
                 .clip(CircleShape)
                 .background(Color.White),
         )
+    }
+}
+
+/**
+ * 精密纤细桌面端滑块（替代触屏感过重的 Material 3 粗胖 Slider）：
+ * - 4dp 圆角细轨道 + 13dp 精致悬浮圆钮（悬停/拖拽平滑放大至 15dp 并亮起主色微光环）
+ * - 支持直接点击跳转、拖拽调节与离散 `steps` 吸附，暴露完整无障碍 `ProgressBarRangeInfo` 与 `setProgress`
+ */
+@Composable
+fun DesktopSlider(
+    value: Float,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+    steps: Int = 0,
+    onValueChangeFinished: (() -> Unit)? = null,
+    activeTrackColor: Color = AppleColors.Accent,
+    inactiveTrackColor: Color = AppleColors.SurfaceElevated,
+    thumbColor: Color = Color.White,
+) {
+    val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(1e-6f)
+    val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val fraction = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
+
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    var dragging by remember { mutableStateOf(false) }
+
+    val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestRange by rememberUpdatedState(valueRange)
+    val latestSteps by rememberUpdatedState(steps)
+    val latestEnabled by rememberUpdatedState(enabled)
+
+    fun quantize(rawFraction: Float): Float {
+        val f = rawFraction.coerceIn(0f, 1f)
+        val snapped = if (latestSteps > 0) {
+            val intervals = latestSteps + 1
+            (f * intervals).roundToInt().toFloat() / intervals.toFloat()
+        } else {
+            f
+        }
+        val r = latestRange
+        return (r.start + snapped * (r.endInclusive - r.start)).coerceIn(r.start, r.endInclusive)
+    }
+
+    val thumbRadiusDp by animateDpAsState(
+        targetValue = when {
+            !enabled -> 5.5.dp
+            dragging -> 7.5.dp
+            hovered -> 7.dp
+            else -> 6.dp
+        },
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+        label = "desktop_slider_thumb_r",
+    )
+    val ringAlpha by animateFloatAsState(
+        targetValue = when {
+            !enabled -> 0f
+            dragging -> 0.30f
+            hovered -> 0.16f
+            else -> 0f
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "desktop_slider_ring_a",
+    )
+    val isDark = AppleColors.isDark
+    val effectiveActive = if (enabled) activeTrackColor else activeTrackColor.copy(alpha = 0.42f)
+    val effectiveInactive = if (enabled) inactiveTrackColor else inactiveTrackColor.copy(alpha = 0.55f)
+    val effectiveThumb = if (enabled) thumbColor else thumbColor.copy(alpha = 0.72f)
+    val thumbBorder = if (dragging || hovered) {
+        effectiveActive.copy(alpha = 0.85f)
+    } else if (isDark) {
+        Color.Black.copy(alpha = 0.28f)
+    } else {
+        Color(0xFF0F172A).copy(alpha = 0.22f)
+    }
+
+    Box(
+        modifier = modifier
+            .height(24.dp)
+            .hoverable(interaction, enabled = enabled)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .semantics(mergeDescendants = true) {
+                progressBarRangeInfo = ProgressBarRangeInfo(clamped, valueRange, steps)
+                if (enabled) {
+                    setProgress { targetValue ->
+                        val next = quantize((targetValue - valueRange.start) / span)
+                        if (next == clamped) {
+                            false
+                        } else {
+                            latestOnChange(next)
+                            latestOnFinished?.invoke()
+                            true
+                        }
+                    }
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures { offset ->
+                    val pad = 7.dp.toPx()
+                    val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+                    val f = ((offset.x - pad) / usable).coerceIn(0f, 1f)
+                    latestOnChange(quantize(f))
+                    latestOnFinished?.invoke()
+                }
+            }
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        if (!latestEnabled) return@detectHorizontalDragGestures
+                        dragging = true
+                        val pad = 7.dp.toPx()
+                        val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+                        latestOnChange(quantize((offset.x - pad) / usable))
+                    },
+                    onDragEnd = {
+                        dragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onDragCancel = {
+                        dragging = false
+                        latestOnFinished?.invoke()
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        val pad = 7.dp.toPx()
+                        val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+                        latestOnChange(quantize((change.position.x - pad) / usable))
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val pad = 7.dp.toPx().coerceAtMost(size.width * 0.25f)
+            val usable = (size.width - pad * 2f).coerceAtLeast(1f)
+            val cy = size.height * 0.5f
+            val trackH = 4.dp.toPx()
+            val trackRadius = CornerRadius(trackH * 0.5f, trackH * 0.5f)
+            val thumbX = pad + usable * fraction
+            val thumbR = thumbRadiusDp.toPx().coerceAtMost(size.height * 0.45f)
+
+            // 底层轨道
+            drawRoundRect(
+                color = effectiveInactive,
+                topLeft = Offset(pad, cy - trackH * 0.5f),
+                size = Size(usable, trackH),
+                cornerRadius = trackRadius,
+            )
+            // 已激活进度填充
+            val activeW = (thumbX - pad).coerceAtLeast(0f)
+            if (activeW > 0.5f) {
+                drawRoundRect(
+                    color = effectiveActive,
+                    topLeft = Offset(pad, cy - trackH * 0.5f),
+                    size = Size(activeW, trackH),
+                    cornerRadius = trackRadius,
+                )
+            }
+            // 悬停/拖拽外光环
+            if (ringAlpha > 0.005f) {
+                drawCircle(
+                    color = effectiveActive.copy(alpha = ringAlpha),
+                    radius = thumbR + 4.dp.toPx(),
+                    center = Offset(thumbX, cy),
+                )
+            }
+            // 拇指轻投影
+            drawCircle(
+                color = Color.Black.copy(alpha = if (isDark) 0.42f else 0.16f),
+                radius = thumbR + 0.6.dp.toPx(),
+                center = Offset(thumbX, cy + 1.dp.toPx()),
+            )
+            // 洁白拇指主体与细边
+            drawCircle(
+                color = effectiveThumb,
+                radius = thumbR,
+                center = Offset(thumbX, cy),
+            )
+            drawCircle(
+                color = thumbBorder,
+                radius = thumbR,
+                center = Offset(thumbX, cy),
+                style = Stroke(width = if (dragging) 1.5.dp.toPx() else 0.9.dp.toPx()),
+            )
+        }
+    }
+}
+
+/**
+ * 精致桌面复选框（18.dp 圆角方框，替代默认触屏大热区 Material 3 Checkbox）。
+ */
+@Composable
+fun DesktopCheckbox(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(5.dp)
+    val accent = AppleColors.Accent
+    val bg by animateColorAsState(
+        targetValue = when {
+            checked && enabled -> accent
+            checked -> accent.copy(alpha = 0.45f)
+            hovered && enabled -> AppleColors.SurfaceHover
+            else -> AppleColors.InputWell
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "desktop_checkbox_bg",
+    )
+    val border by animateColorAsState(
+        targetValue = when {
+            checked -> Color.Transparent
+            hovered && enabled -> AppleColors.HairlineBorderLight
+            else -> AppleColors.HairlineBorderLight.copy(alpha = 0.85f)
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "desktop_checkbox_border",
+    )
+    val checkTint = if (AppleColors.isDark) Color(0xFF042216) else Color.White
+
+    Box(
+        modifier = modifier
+            .size(18.dp)
+            .alpha(if (enabled) 1f else 0.48f)
+            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.92f)
+            .clip(shape)
+            .background(bg)
+            .border(1.dp, border, shape)
+            .keyboardFocusRing(focused, shape)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Checkbox,
+                onValueChange = onCheckedChange,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Default.Check,
+                contentDescription = null,
+                tint = checkTint,
+                modifier = Modifier.size(13.dp),
+            )
+        }
     }
 }
 
@@ -606,7 +903,13 @@ fun DesktopPrimaryButton(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.04f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(AppDimens.RadiusControl)
             .background(bg)
             .keyboardFocusRing(focused, AppDimens.RadiusControl, onAccent = true)
@@ -647,12 +950,12 @@ private data class SoftShadowStrokeLayer(
     val complexPath: Path? = null,
 )
 
-private val AMBIENT_HALO_STOPS = floatArrayOf(0.88f, 0.62f, 0.38f, 0.16f)
-private val CONTACT_HALO_STOPS = floatArrayOf(0.65f, 0.22f)
+private val AMBIENT_HALO_STOPS = floatArrayOf(0.92f, 0.74f, 0.56f, 0.38f, 0.22f, 0.08f)
+private val CONTACT_HALO_STOPS = floatArrayOf(0.72f, 0.36f, 0.12f)
 
 /**
- * 构建仅覆盖卡片外围边界的同心圆角描边羽化层（零内部像素填充重绘），
- * 在保持 3D 彩色发光外晕与贴底阴影的同时，把软件光栅化与动画图层渲染开销降低约 50~100 倍。
+ * 构建带顶部主光方向感的物理悬浮阴影羽化层（零内部填充重绘）：
+ * 阴影顺重力向下坠落、左右自然收束、顶部几乎无多余外溢，呈真实悬空质感而非同心彩圈。
  */
 private fun buildSoftShadowStrokeLayers(
     outline: Outline,
@@ -667,9 +970,9 @@ private fun buildSoftShadowStrokeLayers(
     if (color.alpha <= 0.001f || blurPx <= 0.05f || canvasSize.width <= 0.5f || canvasSize.height <= 0.5f) {
         return emptyList()
     }
-    val peak = (color.alpha * peakFactor).coerceIn(0f, 0.90f)
+    val peak = (color.alpha * peakFactor).coerceIn(0f, 0.86f)
     val maxSpread = blurPx * spreadScale
-    val bandThickness = (maxSpread / stops.size.coerceAtLeast(1) * 1.45f).coerceAtLeast(1.2f)
+    val bandThickness = (maxSpread / stops.size.coerceAtLeast(1) * 1.55f).coerceAtLeast(1.2f)
     val result = ArrayList<SoftShadowStrokeLayer>(stops.size)
 
     val uniformRr = (outline as? Outline.Rounded)?.roundRect?.takeIf { rr ->
@@ -681,50 +984,57 @@ private fun buildSoftShadowStrokeLayers(
 
     for (t in stops) {
         val inv = (1f - t).coerceIn(0f, 1f)
-        val alpha = (peak * inv * inv * 0.72f).coerceIn(0f, 0.85f)
+        // 平滑三次衰减，彻底消除外圈阶梯环带
+        val alpha = (peak * inv * inv * (0.52f + 0.36f * inv)).coerceIn(0f, 0.80f)
         if (alpha <= 0.002f) continue
 
-        // 描边中心落在卡片外沿 + spread 处，宽度随外扩略微增厚以消除环带接缝
-        val spread = maxSpread * t * 0.85f
-        val strokeWidth = (bandThickness * (0.85f + 0.45f * t)).coerceAtLeast(1.2f)
-        val dy = offsetY * (0.40f + 0.60f * t)
+        val spreadX = maxSpread * t * 0.68f
+        val spreadTop = maxSpread * t * 0.34f
+        val spreadBottom = maxSpread * t * 0.90f
+        val strokeWidth = (bandThickness * (0.90f + 0.50f * t)).coerceAtLeast(1.2f)
+        val dy = offsetY * (0.48f + 0.68f * t)
         val layerColor = color.copy(alpha = alpha)
         val stroke = Stroke(width = strokeWidth)
 
         when {
             uniformRr != null -> {
+                val avgSpread = (spreadX + spreadBottom) * 0.5f
                 result += SoftShadowStrokeLayer(
                     color = layerColor,
-                    topLeft = Offset(uniformRr.left - spread, uniformRr.top - spread + dy),
-                    size = Size(uniformRr.width + spread * 2f, uniformRr.height + spread * 2f),
+                    topLeft = Offset(uniformRr.left - spreadX, uniformRr.top - spreadTop + dy),
+                    size = Size(
+                        uniformRr.width + spreadX * 2f,
+                        uniformRr.height + spreadTop + spreadBottom,
+                    ),
                     cornerRadius = CornerRadius(
-                        (uniformRr.topLeftCornerRadius.x + spread).coerceAtLeast(0f),
-                        (uniformRr.topLeftCornerRadius.y + spread).coerceAtLeast(0f),
+                        (uniformRr.topLeftCornerRadius.x + avgSpread).coerceAtLeast(0f),
+                        (uniformRr.topLeftCornerRadius.y + avgSpread).coerceAtLeast(0f),
                     ),
                     stroke = stroke,
                 )
             }
             complexRr != null -> {
+                val avgSpread = (spreadX + spreadBottom) * 0.5f
                 val expanded = androidx.compose.ui.geometry.RoundRect(
-                    left = complexRr.left - spread,
-                    top = complexRr.top - spread + dy,
-                    right = complexRr.right + spread,
-                    bottom = complexRr.bottom + spread + dy,
+                    left = complexRr.left - spreadX,
+                    top = complexRr.top - spreadTop + dy,
+                    right = complexRr.right + spreadX,
+                    bottom = complexRr.bottom + spreadBottom + dy,
                     topLeftCornerRadius = CornerRadius(
-                        (complexRr.topLeftCornerRadius.x + spread).coerceAtLeast(0f),
-                        (complexRr.topLeftCornerRadius.y + spread).coerceAtLeast(0f),
+                        (complexRr.topLeftCornerRadius.x + avgSpread).coerceAtLeast(0f),
+                        (complexRr.topLeftCornerRadius.y + avgSpread).coerceAtLeast(0f),
                     ),
                     topRightCornerRadius = CornerRadius(
-                        (complexRr.topRightCornerRadius.x + spread).coerceAtLeast(0f),
-                        (complexRr.topRightCornerRadius.y + spread).coerceAtLeast(0f),
+                        (complexRr.topRightCornerRadius.x + avgSpread).coerceAtLeast(0f),
+                        (complexRr.topRightCornerRadius.y + avgSpread).coerceAtLeast(0f),
                     ),
                     bottomRightCornerRadius = CornerRadius(
-                        (complexRr.bottomRightCornerRadius.x + spread).coerceAtLeast(0f),
-                        (complexRr.bottomRightCornerRadius.y + spread).coerceAtLeast(0f),
+                        (complexRr.bottomRightCornerRadius.x + avgSpread).coerceAtLeast(0f),
+                        (complexRr.bottomRightCornerRadius.y + avgSpread).coerceAtLeast(0f),
                     ),
                     bottomLeftCornerRadius = CornerRadius(
-                        (complexRr.bottomLeftCornerRadius.x + spread).coerceAtLeast(0f),
-                        (complexRr.bottomLeftCornerRadius.y + spread).coerceAtLeast(0f),
+                        (complexRr.bottomLeftCornerRadius.x + avgSpread).coerceAtLeast(0f),
+                        (complexRr.bottomLeftCornerRadius.y + avgSpread).coerceAtLeast(0f),
                     ),
                 )
                 result += SoftShadowStrokeLayer(
@@ -737,11 +1047,12 @@ private fun buildSoftShadowStrokeLayers(
                 )
             }
             else -> {
+                val avgSpread = (spreadX + spreadBottom) * 0.5f
                 result += SoftShadowStrokeLayer(
                     color = layerColor,
-                    topLeft = Offset(-spread, -spread + dy),
-                    size = Size(canvasSize.width + spread * 2f, canvasSize.height + spread * 2f),
-                    cornerRadius = CornerRadius(spread, spread),
+                    topLeft = Offset(-spreadX, -spreadTop + dy),
+                    size = Size(canvasSize.width + spreadX * 2f, canvasSize.height + spreadTop + spreadBottom),
+                    cornerRadius = CornerRadius(avgSpread, avgSpread),
                     stroke = stroke,
                 )
             }
@@ -908,10 +1219,9 @@ internal fun ambientPhaseOffsetOf(seed: Any?): Float {
 }
 
 /**
- * 统一的 3D 卡片静止态常驻流光绘制器（零整卡填充、纯外沿/顶边/微星芒局部绘制）：
- * 1. 沿圆角内沿缓慢绕行的银白+主题色流光弧；
- * 2. 沿顶部玻璃倒角来回滑移的高光光斑（严格限定在 `[bevelStartX, bevelEndX]`，绝不泛白左侧头像）；
- * 3. 右上角 4 角钻石微星芒的柔和明暗呼吸闪烁（如传 `starCenter`）。
+ * 克制光学微倒角常驻丝光绘制器（零廉价跑马灯、零卡通星芒）：
+ * 1. 沿顶部 1dp 玻璃倒角缓缓滑移的细腻珍珠受光丝带（静止态有生命呼吸感但绝不浮躁）；
+ * 2. 沿圆角外沿极轻掠过的光学高光折射（细刃单线，无粗荧光彩圈）。
  */
 internal fun DrawScope.drawAmbientCrystalMotion(
     rawPhase: Float,
@@ -935,256 +1245,157 @@ internal fun DrawScope.drawAmbientCrystalMotion(
     starStrokePx: Float = 1f,
     orbitGlowStrength: Float = 1f,
 ) {
+    @Suppress("UNUSED_VARIABLE")
+    val unusedAura = auraStroke
+    @Suppress("UNUSED_VARIABLE")
+    val unusedStar = starCenter
     val w = idleWeight.coerceIn(0f, 1f)
+    if (w <= 0.01f || orbitGlowStrength <= 0.01f || size.width <= 16f || size.height <= 16f) return
+
     val phase = ((rawPhase + phaseOffset) % 1f + 1f) % 1f
     val angle = phase * 2f * PI.toFloat()
+    val s = w * orbitGlowStrength
 
-    // 1. 沿边框缓缓游走的流光热点（纯 Stroke，单帧 < 0.05ms）
-    if (w > 0.01f && orbitGlowStrength > 0.01f && size.width > 16f && size.height > 16f) {
-        val orbitX = size.width * (0.5f + 0.54f * cos(angle))
-        val orbitY = size.height * (0.5f + 0.54f * sin(angle))
-        val orbitRadius = (maxOf(size.width, size.height) * 0.42f).coerceIn(96.dp.toPx(), 195.dp.toPx())
-        val s = w * orbitGlowStrength
-
-        if (auraStroke != null) {
-            drawRoundRect(
-                brush = Brush.radialGradient(
-                    0.0f to lerp(Color.White, primary, 0.42f).copy(alpha = (if (isDark) 0.24f else 0.16f) * s),
-                    0.55f to secondary.copy(alpha = (if (isDark) 0.12f else 0.08f) * s),
-                    1.0f to Color.Transparent,
-                    center = Offset(orbitX, orbitY),
-                    radius = orbitRadius,
+    // 1. 顶部玻璃倒角丝滑微光带（如钛金/蓝宝石倒角捕捉室内柔光）
+    val span = bevelEndX - bevelStartX
+    if (span > 24f) {
+        val slide = 0.5f + 0.40f * sin(angle)
+        val beadCenter = bevelStartX + span * slide
+        val halfBead = minOf(56.dp.toPx(), span * 0.36f)
+        val bStart = (beadCenter - halfBead).coerceAtLeast(bevelStartX)
+        val bEnd = (beadCenter + halfBead).coerceAtMost(bevelEndX)
+        if (bEnd > bStart + 6f) {
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    0.00f to Color.Transparent,
+                    0.28f to lerp(Color.White, primary, 0.25f).copy(alpha = (if (isDark) 0.22f else 0.34f) * s),
+                    0.50f to Color.White.copy(alpha = (if (isDark) 0.58f else 0.78f) * s),
+                    0.72f to lerp(Color.White, secondary, 0.25f).copy(alpha = (if (isDark) 0.22f else 0.34f) * s),
+                    1.00f to Color.Transparent,
+                    startX = bStart,
+                    endX = bEnd,
                 ),
-                topLeft = rimTopLeft,
-                size = rimSize,
-                cornerRadius = rimCornerRadius,
-                style = auraStroke,
+                start = Offset(bStart, bevelY),
+                end = Offset(bEnd, bevelY),
+                strokeWidth = 1.15.dp.toPx(),
+                cap = StrokeCap.Round,
             )
         }
-        drawRoundRect(
-            brush = Brush.radialGradient(
-                0.0f to Color.White.copy(alpha = (if (isDark) 0.72f else 0.80f) * s),
-                0.32f to primary.copy(alpha = (if (isDark) 0.64f else 0.52f) * s),
-                0.68f to secondary.copy(alpha = (if (isDark) 0.34f else 0.24f) * s),
-                1.0f to Color.Transparent,
-                center = Offset(orbitX, orbitY),
-                radius = orbitRadius,
-            ),
-            topLeft = rimTopLeft,
-            size = rimSize,
-            cornerRadius = rimCornerRadius,
-            style = rimStroke,
-        )
-
-        // 2. 顶部倒角玻璃边缓慢滑移的晶莹光斑
-        val span = bevelEndX - bevelStartX
-        if (span > 24f) {
-            val slide = 0.5f + 0.42f * sin(angle + 0.9f)
-            val beadCenter = bevelStartX + span * slide
-            val halfBead = minOf(48.dp.toPx(), span * 0.34f)
-            val bStart = (beadCenter - halfBead).coerceAtLeast(bevelStartX)
-            val bEnd = (beadCenter + halfBead).coerceAtMost(bevelEndX)
-            if (bEnd > bStart + 6f) {
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        0.00f to Color.Transparent,
-                        0.32f to lerp(Color.White, primary, 0.35f).copy(alpha = (if (isDark) 0.34f else 0.42f) * s),
-                        0.50f to Color.White.copy(alpha = (if (isDark) 0.88f else 0.96f) * s),
-                        0.68f to lerp(Color.White, secondary, 0.35f).copy(alpha = (if (isDark) 0.34f else 0.42f) * s),
-                        1.00f to Color.Transparent,
-                        startX = bStart,
-                        endX = bEnd,
-                    ),
-                    start = Offset(bStart, bevelY),
-                    end = Offset(bEnd, bevelY),
-                    strokeWidth = 1.65.dp.toPx(),
-                    cap = StrokeCap.Round,
-                )
-            }
-        }
     }
 
-    // 3. 右上角 4 角钻石微星芒呼吸闪烁（悬停时保持饱满高亮度，静止时柔和呼吸）
-    if (starCenter != null && starCoreR > 0.5f) {
-        val wave = (sin(angle * 2f + 1.1f) + 1f) * 0.5f
-        val idlePulse = 0.52f + 0.48f * wave
-        val pulse = idlePulse * w + 1.08f * (1f - w)
-        val armScale = 0.78f + 0.34f * pulse
-        val coreR = starCoreR * (0.86f + 0.22f * pulse)
-        val armH = starArmH * armScale
-        val armV = starArmV * armScale
-        val alphaFactor = (0.58f + 0.42f * pulse).coerceIn(0.35f, 1.0f)
-
-        drawCircle(
-            brush = Brush.radialGradient(
-                0.0f to Color.White.copy(alpha = (if (isDark) 0.96f else 0.98f) * alphaFactor),
-                0.45f to lerp(Color.White, primary, 0.40f).copy(alpha = (if (isDark) 0.44f else 0.34f) * alphaFactor),
-                1.0f to Color.Transparent,
-                center = starCenter,
-                radius = coreR,
-            ),
-            radius = coreR,
-            center = starCenter,
-        )
-        drawLine(
-            brush = Brush.horizontalGradient(
-                0f to Color.Transparent,
-                0.5f to Color.White.copy(alpha = (if (isDark) 0.90f else 0.95f) * alphaFactor),
-                1f to Color.Transparent,
-                startX = starCenter.x - armH,
-                endX = starCenter.x + armH,
-            ),
-            start = Offset(starCenter.x - armH, starCenter.y),
-            end = Offset(starCenter.x + armH, starCenter.y),
-            strokeWidth = starStrokePx,
-            cap = StrokeCap.Round,
-        )
-        drawLine(
-            brush = Brush.verticalGradient(
-                0f to Color.Transparent,
-                0.5f to Color.White.copy(alpha = (if (isDark) 0.74f else 0.82f) * alphaFactor),
-                1f to Color.Transparent,
-                startY = starCenter.y - armV * 0.55f,
-                endY = starCenter.y + armV,
-            ),
-            start = Offset(starCenter.x, starCenter.y - armV * 0.55f),
-            end = Offset(starCenter.x, starCenter.y + armV),
-            strokeWidth = starStrokePx * 0.82f,
-            cap = StrokeCap.Round,
-        )
-    }
+    // 2. 极克制单线倒角边缘折光（呼吸慢移，无粗荧光光晕）
+    val catchX = size.width * (0.50f + 0.46f * cos(angle))
+    val catchY = size.height * (0.36f + 0.38f * sin(angle))
+    val catchRadius = (maxOf(size.width, size.height) * 0.36f).coerceIn(84.dp.toPx(), 165.dp.toPx())
+    val fineStroke = Stroke(width = minOf(rimStroke.width, 1.15.dp.toPx()))
+    drawRoundRect(
+        brush = Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = (if (isDark) 0.24f else 0.34f) * s),
+            0.42f to lerp(Color.White, primary, 0.45f).copy(alpha = (if (isDark) 0.16f else 0.16f) * s),
+            1.0f to Color.Transparent,
+            center = Offset(catchX, catchY),
+            radius = catchRadius,
+        ),
+        topLeft = rimTopLeft,
+        size = rimSize,
+        cornerRadius = rimCornerRadius,
+        style = fineStroke,
+    )
 }
 
+/**
+ * Tier 1 沉静桌面容器表面（用于设置页分组卡与表单面板）：
+ * 零绿污偏色、零底部发黑脏带，依靠干净中性底面、极细顶沿受光线与贴地柔和阴影建立清晰层级，
+ * 把炫目的悬浮光影留给 Tier 2 主角卡片。
+ */
 fun Modifier.appleCardSurface(
     shape: Shape = AppDimens.RadiusCard,
     elevated: Boolean = false,
     accentColor: Color? = null,
 ): Modifier = composed {
     val dark = AppleColors.isDark
-    val glowAccent = accentColor ?: AppleColors.Accent
     val cardBg = AppleColors.CardBackground
-    val tintedBg = lerp(cardBg, glowAccent, if (dark) 0.055f else 0.022f)
     val hairline = AppleColors.HairlineBorder
     val cornerDp = if (shape == AppDimens.RadiusCard) 12.dp else AppDimens.RoomCardRadius
     val isResizing = LocalIsWindowResizing.current
-    // 表单与设置页常规卡片保持静态清晰玻璃质感，不再绑定流光时钟，杜绝整组表单 150+ 控件空闲重绘
     val base = when {
         isResizing -> this.lightweightCardShadow(
             shape = shape,
             contactColor = if (dark) {
-                Color.Black.copy(alpha = if (elevated) 0.56f else 0.44f)
+                Color.Black.copy(alpha = if (elevated) 0.44f else 0.32f)
             } else {
-                Color(0xFF0F172A).copy(alpha = if (elevated) 0.14f else 0.10f)
+                Color(0xFF0F172A).copy(alpha = if (elevated) 0.10f else 0.07f)
             },
             offsetY = if (elevated) 2.dp else 1.5.dp,
         )
         dark -> this.softCardShadow(
             shape = shape,
-            ambientColor = glowAccent.copy(alpha = if (elevated) 0.20f else 0.13f),
-            ambientBlur = if (elevated) 10.dp else 7.dp,
-            ambientOffsetY = if (elevated) 3.5.dp else 2.5.dp,
-            contactColor = Color.Black.copy(alpha = if (elevated) 0.56f else 0.44f),
-            contactBlur = if (elevated) 4.dp else 2.5.dp,
-            contactOffsetY = if (elevated) 3.dp else 2.dp,
+            ambientColor = Color.Black.copy(alpha = if (elevated) 0.42f else 0.28f),
+            ambientBlur = if (elevated) 10.dp else 6.dp,
+            ambientOffsetY = if (elevated) 4.dp else 2.5.dp,
+            contactColor = Color.Black.copy(alpha = if (elevated) 0.50f else 0.36f),
+            contactBlur = if (elevated) 3.dp else 2.dp,
+            contactOffsetY = if (elevated) 2.dp else 1.5.dp,
         )
-        else -> {
-            val shadowTone = lerp(Color(0xFF0F172A), glowAccent, 0.24f)
-            this.softCardShadow(
-                shape = shape,
-                ambientColor = shadowTone.copy(alpha = if (elevated) 0.14f else 0.09f),
-                ambientBlur = if (elevated) 9.dp else 6.5.dp,
-                ambientOffsetY = if (elevated) 4.dp else 2.5.dp,
-                contactColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.10f else 0.07f),
-                contactBlur = 1.8.dp,
-                contactOffsetY = 1.4.dp,
-            )
-        }
+        else -> this.softCardShadow(
+            shape = shape,
+            ambientColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.09f else 0.055f),
+            ambientBlur = if (elevated) 10.dp else 6.dp,
+            ambientOffsetY = if (elevated) 4.dp else 2.dp,
+            contactColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.07f else 0.045f),
+            contactBlur = 1.6.dp,
+            contactOffsetY = 1.2.dp,
+        )
+    }
+    val borderColor = if (accentColor != null) {
+        lerp(hairline, accentColor, if (dark) 0.22f else 0.16f)
+    } else {
+        hairline
     }
     base
         .clip(shape)
-        .background(tintedBg)
+        .background(cardBg)
         .then(
             if (isResizing) {
                 Modifier
             } else {
                 Modifier.drawWithCache {
                     val cornerPx = cornerDp.toPx()
-                    val inset = 1.dp.toPx()
-                    val innerSize = Size((size.width - inset * 2f).coerceAtLeast(1f), (size.height - inset * 2f).coerceAtLeast(1f))
-                    val innerRadius = CornerRadius((cornerPx - inset).coerceAtLeast(1f), (cornerPx - inset).coerceAtLeast(1f))
-                    val stroke1 = Stroke(width = 1.dp.toPx())
-                    val rimBrush = Brush.verticalGradient(
-                        0.00f to Color.White.copy(alpha = if (dark) 0.22f else 0.86f),
-                        0.35f to Color.Transparent,
-                        0.82f to Color.Transparent,
-                        1.00f to if (dark) Color.Black.copy(alpha = 0.28f) else lerp(Color(0xFF0F172A), glowAccent, 0.25f).copy(alpha = 0.09f),
-                    )
-                    val topRibbonStart = size.width * 0.12f
-                    val topRibbonEnd = (size.width * 0.88f).coerceAtLeast(topRibbonStart + 16f)
-                    val topRibbon = Brush.horizontalGradient(
+                    val inset = 0.85.dp.toPx()
+                    val topRibbonStart = cornerPx.coerceAtMost(size.width * 0.20f)
+                    val topRibbonEnd = (size.width - topRibbonStart).coerceAtLeast(topRibbonStart + 12f)
+                    val topHighlight = Brush.horizontalGradient(
                         0.0f to Color.Transparent,
-                        0.5f to Color.White.copy(alpha = if (dark) 0.34f else 0.84f),
+                        0.22f to Color.White.copy(alpha = if (dark) 0.07f else 0.65f),
+                        0.50f to Color.White.copy(alpha = if (dark) 0.11f else 0.90f),
+                        0.78f to Color.White.copy(alpha = if (dark) 0.07f else 0.65f),
                         1.0f to Color.Transparent,
                         startX = topRibbonStart,
                         endX = topRibbonEnd,
                     )
-                    val bottomStripH = 14.dp.toPx().coerceAtMost(size.height * 0.22f)
-                    val bottomStripTop = (size.height - bottomStripH).coerceAtLeast(0f)
-                    val bottomThickness = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        1.0f to if (dark) Color.Black.copy(alpha = 0.26f) else lerp(Color(0xFF0F172A), glowAccent, 0.22f).copy(alpha = 0.06f),
-                        startY = bottomStripTop,
-                        endY = size.height,
-                    )
                     onDrawWithContent {
                         drawContent()
-                        if (bottomStripH > 1f) {
-                            drawRect(
-                                brush = bottomThickness,
-                                topLeft = Offset(0f, bottomStripTop),
-                                size = Size(size.width, bottomStripH),
+                        if (topRibbonEnd > topRibbonStart + 8f) {
+                            drawLine(
+                                brush = topHighlight,
+                                start = Offset(topRibbonStart, inset),
+                                end = Offset(topRibbonEnd, inset),
+                                strokeWidth = 0.95.dp.toPx(),
+                                cap = StrokeCap.Round,
                             )
                         }
-                        drawRoundRect(
-                            brush = rimBrush,
-                            topLeft = Offset(inset, inset),
-                            size = innerSize,
-                            cornerRadius = innerRadius,
-                            style = stroke1,
-                        )
-                        drawLine(
-                            brush = topRibbon,
-                            start = Offset(topRibbonStart, inset),
-                            end = Offset(topRibbonEnd, inset),
-                            strokeWidth = 1.1.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
                     }
                 }
             },
         )
-        .then(
-            if (isResizing) {
-                Modifier.border(
-                    width = if (elevated) 1.05.dp else 0.9.dp,
-                    color = if (dark) hairline else lerp(hairline, glowAccent, 0.20f),
-                    shape = shape,
-                )
-            } else {
-                Modifier.border(
-                    width = if (elevated) 1.05.dp else 0.9.dp,
-                    brush = Brush.linearGradient(
-                        0.0f to if (dark) lerp(Color.White, glowAccent, 0.35f).copy(alpha = 0.32f) else lerp(hairline, glowAccent, 0.24f),
-                        0.5f to if (dark) hairline else lerp(hairline, glowAccent, 0.15f),
-                        1.0f to if (dark) glowAccent.copy(alpha = 0.36f) else lerp(hairline, glowAccent, 0.30f),
-                    ),
-                    shape = shape,
-                )
-            },
+        .border(
+            width = if (elevated) 1.dp else 0.85.dp,
+            color = borderColor,
+            shape = shape,
         )
 }
 
-private val Luminous3dHoverSpring = spring<Float>(dampingRatio = 0.74f, stiffness = 290f)
+private val Luminous3dHoverSpring = spring<Float>(dampingRatio = 0.78f, stiffness = 260f)
 
 private class Luminous3dCardState {
     val hoverAlpha = Animatable(0f)
@@ -1198,10 +1409,10 @@ private class Luminous3dCardState {
 }
 
 /**
- * 全应用统一「3D 晶莹发光玻璃卡片」交互修饰器：
+ * Tier 2 光学悬浮卡片交互修饰器（用于录播场次、剪辑草稿、导出作品等核心媒体卡片）：
  * - 零组合期重组：鼠标滑过只在 `graphicsLayer` 与 `drawWithCache` 绘制阶段响应
- * - 强 3D 立体感：多级悬浮彩色外晕投影 + 顶部玻璃倒角反光 + 底部 3D 厚度折边 + 右上角微星芒
- * - 悬停交互：真实 3D 透视倾角（rotationX/Y）、轻盈上浮、全息斜切扫光与光标追光双层流光描边
+ * - 真实物理悬浮：接地深影 + 细腻顶部光学微倒角（彻底去除脏白雾、底黑带与卡通星芒）
+ * - 阻尼 3D 触感：精密收敛倾角、轻盈微抬与丝滑光标镜面追光
  */
 fun Modifier.luminous3dCard(
     shape: Shape = AppDimens.RadiusCard,
@@ -1209,12 +1420,12 @@ fun Modifier.luminous3dCard(
     secondaryAccent: Color? = null,
     selected: Boolean = false,
     allowMotion: Boolean = true,
-    maxTiltX: Float = 6.5f,
-    maxTiltY: Float = 8.0f,
-    liftDp: Dp = 4.5.dp,
-    scaleBoost: Float = 0.018f,
+    maxTiltX: Float = 3.2f,
+    maxTiltY: Float = 4.0f,
+    liftDp: Dp = 3.dp,
+    scaleBoost: Float = 0.012f,
     cornerRadiusDp: Dp = 12.dp,
-    showStarGlint: Boolean = true,
+    showStarGlint: Boolean = false,
     idleBreathEnabled: Boolean = true,
     ambientSeed: Any? = null,
 ): Modifier = composed {
@@ -1222,6 +1433,7 @@ fun Modifier.luminous3dCard(
     val primary = accentColor ?: AppleColors.Accent
     val secondary = secondaryAccent ?: primary
     val cardBg = AppleColors.CardBackground
+    val hairline = AppleColors.HairlineBorder
     val isResizing = LocalIsWindowResizing.current
     val effects3d = LocalCard3dEffectsEnabled.current
     val ambientAnimating = LocalCardAmbientAnimating.current
@@ -1284,7 +1496,7 @@ fun Modifier.luminous3dCard(
                         translationY = -g * liftDp.toPx()
                         scaleX = 1f + scaleBoost * g
                         scaleY = 1f + scaleBoost * g
-                        cameraDistance = 8.5f * density
+                        cameraDistance = 12.5f * density
                     }
                 }
             },
@@ -1294,47 +1506,45 @@ fun Modifier.luminous3dCard(
                 isResizing -> mod.lightweightCardShadow(
                     shape = shape,
                     contactColor = if (isDark) {
-                        Color.Black.copy(alpha = 0.70f)
+                        Color.Black.copy(alpha = 0.62f)
                     } else {
-                        lerp(Color(0xFF0F172A), primary, 0.20f).copy(alpha = 0.16f)
+                        Color(0xFF0F172A).copy(alpha = 0.12f)
                     },
                     offsetY = 2.dp,
                 )
                 isDark -> mod.softCardShadow(
                     shape = shape,
-                    ambientColor = primary.copy(alpha = if (selected) 0.42f else 0.24f),
-                    ambientBlur = 13.dp,
-                    ambientOffsetY = 5.5.dp,
-                    contactColor = Color.Black.copy(alpha = 0.70f),
-                    contactBlur = 5.dp,
-                    contactOffsetY = 4.5.dp,
+                    ambientColor = lerp(Color.Black, primary, if (selected) 0.24f else 0.08f)
+                        .copy(alpha = if (selected) 0.54f else 0.44f),
+                    ambientBlur = 14.dp,
+                    ambientOffsetY = 6.5.dp,
+                    contactColor = Color.Black.copy(alpha = 0.64f),
+                    contactBlur = 4.dp,
+                    contactOffsetY = 3.dp,
                 )
-                else -> {
-                    val shadowAccent = lerp(Color(0xFF0F172A), primary, 0.52f)
-                    mod.softCardShadow(
-                        shape = shape,
-                        ambientColor = shadowAccent.copy(alpha = if (selected) 0.25f else 0.16f),
-                        ambientBlur = 12.dp,
-                        ambientOffsetY = 6.5.dp,
-                        contactColor = lerp(Color(0xFF0F172A), primary, 0.20f).copy(alpha = 0.13f),
-                        contactBlur = 2.4.dp,
-                        contactOffsetY = 2.2.dp,
-                    )
-                }
+                else -> mod.softCardShadow(
+                    shape = shape,
+                    ambientColor = lerp(Color(0xFF0F172A), primary, if (selected) 0.22f else 0.08f)
+                        .copy(alpha = if (selected) 0.16f else 0.10f),
+                    ambientBlur = 13.dp,
+                    ambientOffsetY = 6.dp,
+                    contactColor = Color(0xFF0F172A).copy(alpha = if (selected) 0.11f else 0.07f),
+                    contactBlur = 2.2.dp,
+                    contactOffsetY = 1.8.dp,
+                )
             }
         }
         .clip(shape)
-        .background(lerp(cardBg, primary, if (isDark) 0.095f else 0.042f))
+        .background(if (isDark) lerp(cardBg, primary, 0.025f) else cardBg)
         .then(
             if (isResizing) {
                 Modifier
             } else {
                 Modifier.drawWithCache {
                     val cornerPx = cornerRadiusDp.toPx()
-                    val outerBorderPx = (if (selected) 1.4.dp else 1.05.dp).toPx()
-                    val stroke1 = Stroke(width = 1.15.dp.toPx())
-                    val strokeGlow = Stroke(width = (if (isDark) 2.1.dp else 1.75.dp).toPx())
-                    val strokeAura = Stroke(width = (if (isDark) 4.6.dp else 3.6.dp).toPx())
+                    val outerBorderPx = (if (selected) 1.25.dp else 0.95.dp).toPx()
+                    val stroke1 = Stroke(width = 0.95.dp.toPx())
+                    val strokeGlow = Stroke(width = 1.45.dp.toPx())
                     val innerInset = outerBorderPx + stroke1.width * 0.5f
                     val innerTopLeft = Offset(innerInset, innerInset)
                     val innerSize = Size(
@@ -1356,35 +1566,19 @@ fun Modifier.luminous3dCard(
                         (cornerPx - glowInset).coerceAtLeast(1f),
                     )
                     val orbCenter = Offset(size.width * 0.92f, size.height * 0.12f)
-                    val orbRadius = (minOf(size.width * 0.28f, 108.dp.toPx())).coerceAtLeast(24f)
+                    val orbRadius = (minOf(size.width * 0.28f, 96.dp.toPx())).coerceAtLeast(24f)
                     val cornerOrb = Brush.radialGradient(
-                        0.0f to primary.copy(alpha = if (isDark) 0.26f else 0.15f),
-                        0.55f to secondary.copy(alpha = if (isDark) 0.10f else 0.055f),
+                        0.0f to primary.copy(alpha = if (isDark) 0.11f else 0.06f),
+                        0.58f to secondary.copy(alpha = if (isDark) 0.04f else 0.02f),
                         1.0f to Color.Transparent,
                         center = orbCenter,
                         radius = orbRadius,
                     )
-                    val topGlossH = 38.dp.toPx().coerceAtMost(size.height * 0.34f)
-                    val topGlassSheen = Brush.verticalGradient(
-                        0.0f to Color.White.copy(alpha = if (isDark) 0.10f else 0.28f),
-                        0.55f to lerp(Color.White, primary, 0.35f).copy(alpha = if (isDark) 0.04f else 0.08f),
-                        1.0f to Color.Transparent,
-                        startY = 0f,
-                        endY = topGlossH.coerceAtLeast(1f),
-                    )
-                    val bottomStripH = 18.dp.toPx().coerceAtMost(size.height * 0.22f)
-                    val bottomStripTop = (size.height - bottomStripH).coerceAtLeast(0f)
-                    val bottomThickness = Brush.verticalGradient(
-                        0.0f to Color.Transparent,
-                        1.0f to if (isDark) Color.Black.copy(alpha = 0.42f) else lerp(Color(0xFF0F172A), primary, 0.25f).copy(alpha = 0.11f),
-                        startY = bottomStripTop,
-                        endY = size.height,
-                    )
                     val topRimBrush = Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = if (isDark) 0.48f else 0.94f),
-                        0.38f to lerp(Color.White, primary, 0.30f).copy(alpha = if (isDark) 0.24f else 0.44f),
-                        0.65f to Color.Transparent,
-                        1.00f to secondary.copy(alpha = if (isDark) 0.34f else 0.24f),
+                        0.00f to Color.White.copy(alpha = if (isDark) 0.14f else 0.78f),
+                        0.40f to Color.White.copy(alpha = if (isDark) 0.05f else 0.25f),
+                        0.72f to Color.Transparent,
+                        1.00f to primary.copy(alpha = if (isDark) 0.10f else 0.08f),
                         start = Offset(size.width * 0.12f, 0f),
                         end = Offset(size.width * 0.88f, size.height),
                     )
@@ -1393,64 +1587,37 @@ fun Modifier.luminous3dCard(
                     val bandR = (size.width - cornerPx * 0.7f).coerceAtLeast(bandL + 20f)
                     val topRibbon = Brush.horizontalGradient(
                         0.00f to Color.Transparent,
-                        0.30f to Color.White.copy(alpha = if (isDark) 0.28f else 0.58f),
-                        0.62f to Color.White.copy(alpha = if (isDark) 0.82f else 0.96f),
-                        0.82f to lerp(Color.White, primary, 0.30f).copy(alpha = if (isDark) 0.48f else 0.58f),
+                        0.28f to Color.White.copy(alpha = if (isDark) 0.12f else 0.44f),
+                        0.56f to Color.White.copy(alpha = if (isDark) 0.28f else 0.78f),
+                        0.80f to lerp(Color.White, primary, 0.25f).copy(alpha = if (isDark) 0.16f else 0.36f),
                         1.00f to Color.Transparent,
                         startX = bandL,
                         endX = bandR,
                     )
-                    val starX = (size.width - cornerPx * 1.15f).coerceAtLeast(size.width * 0.84f)
-                    val starY = rimY + 0.6.dp.toPx()
-                    val starCoreR = 3.8.dp.toPx()
-                    val starArmH = 8.5.dp.toPx()
-                    val starArmV = 4.8.dp.toPx()
-                    val starCoreBrush = Brush.radialGradient(
-                        0.0f to Color.White.copy(alpha = if (isDark) 0.95f else 0.98f),
-                        0.45f to lerp(Color.White, primary, 0.40f).copy(alpha = if (isDark) 0.38f else 0.32f),
-                        1.0f to Color.Transparent,
-                        center = Offset(starX, starY),
-                        radius = starCoreR,
-                    )
-                    val sheenRadius = 180.dp.toPx()
+                    val sheenRadius = 175.dp.toPx()
                     onDrawWithContent {
                         val g = if (motionEnabled) state.hoverAlpha.value else 0f
                         drawCircle(brush = cornerOrb, radius = orbRadius, center = orbCenter)
                         drawContent()
-                        // 叠于内容之上的局部 3D 玻璃顶光、底部厚度边与悬停全息追光
-                        if (topGlossH > 1f) {
-                            drawRect(
-                                brush = topGlassSheen,
-                                topLeft = Offset.Zero,
-                                size = Size(size.width, topGlossH),
-                            )
-                        }
-                        if (bottomStripH > 1f) {
-                            drawRect(
-                                brush = bottomThickness,
-                                topLeft = Offset(0f, bottomStripTop),
-                                size = Size(size.width, bottomStripH),
-                            )
-                        }
                         if (g > 0.01f) {
                             val nx = state.normX()
                             val ny = state.normY()
-                            val shift = nx * size.width * 0.30f + ny * size.height * 0.14f
+                            val shift = nx * size.width * 0.24f + ny * size.height * 0.10f
                             drawRect(
                                 brush = Brush.linearGradient(
                                     0.00f to Color.Transparent,
-                                    0.28f to primary.copy(alpha = (if (isDark) 0.14f else 0.08f) * g),
-                                    0.47f to Color.White.copy(alpha = (if (isDark) 0.24f else 0.38f) * g),
-                                    0.64f to secondary.copy(alpha = (if (isDark) 0.16f else 0.09f) * g),
+                                    0.32f to primary.copy(alpha = (if (isDark) 0.05f else 0.03f) * g),
+                                    0.50f to Color.White.copy(alpha = (if (isDark) 0.09f else 0.22f) * g),
+                                    0.68f to secondary.copy(alpha = (if (isDark) 0.05f else 0.03f) * g),
                                     1.00f to Color.Transparent,
-                                    start = Offset(size.width * 0.16f + shift, 0f),
-                                    end = Offset(size.width * 0.84f + shift, size.height),
+                                    start = Offset(size.width * 0.18f + shift, 0f),
+                                    end = Offset(size.width * 0.82f + shift, size.height),
                                 ),
                             )
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.22f else 0.38f) * g),
-                                    0.40f to primary.copy(alpha = (if (isDark) 0.24f else 0.12f) * g),
+                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.09f else 0.18f) * g),
+                                    0.45f to primary.copy(alpha = (if (isDark) 0.08f else 0.05f) * g),
                                     1.00f to Color.Transparent,
                                     center = Offset(state.pointerX, state.pointerY),
                                     radius = sheenRadius,
@@ -1470,7 +1637,7 @@ fun Modifier.luminous3dCard(
                             brush = topRibbon,
                             start = Offset(bandL, rimY),
                             end = Offset(bandR, rimY),
-                            strokeWidth = 1.4.dp.toPx(),
+                            strokeWidth = 1.05.dp.toPx(),
                             cap = StrokeCap.Round,
                         )
                         if (motionEnabled && idleBreathEnabled && (ambientAnimating?.value != false)) {
@@ -1485,64 +1652,18 @@ fun Modifier.luminous3dCard(
                                 rimSize = glowSize,
                                 rimCornerRadius = glowRadius,
                                 rimStroke = strokeGlow,
-                                auraStroke = strokeAura,
                                 bevelStartX = bandL,
                                 bevelEndX = bandR,
                                 bevelY = rimY,
-                                starCenter = if (showStarGlint) Offset(starX, starY) else null,
-                                starCoreR = starCoreR,
-                                starArmH = starArmH,
-                                starArmV = starArmV,
-                                starStrokePx = 1.0.dp.toPx(),
-                            )
-                        } else if (showStarGlint) {
-                            drawCircle(brush = starCoreBrush, radius = starCoreR, center = Offset(starX, starY))
-                            drawLine(
-                                brush = Brush.horizontalGradient(
-                                    0f to Color.Transparent,
-                                    0.5f to Color.White.copy(alpha = if (isDark) 0.86f else 0.92f),
-                                    1f to Color.Transparent,
-                                    startX = starX - starArmH,
-                                    endX = starX + starArmH,
-                                ),
-                                start = Offset(starX - starArmH, starY),
-                                end = Offset(starX + starArmH, starY),
-                                strokeWidth = 1.0.dp.toPx(),
-                                cap = StrokeCap.Round,
-                            )
-                            drawLine(
-                                brush = Brush.verticalGradient(
-                                    0f to Color.Transparent,
-                                    0.5f to Color.White.copy(alpha = if (isDark) 0.70f else 0.78f),
-                                    1f to Color.Transparent,
-                                    startY = starY - starArmV * 0.5f,
-                                    endY = starY + starArmV,
-                                ),
-                                start = Offset(starX, starY - starArmV * 0.5f),
-                                end = Offset(starX, starY + starArmV),
-                                strokeWidth = 0.85.dp.toPx(),
-                                cap = StrokeCap.Round,
+                                starCenter = if (showStarGlint) Offset.Zero else null,
                             )
                         }
                         if (g > 0.01f) {
                             drawRoundRect(
                                 brush = Brush.radialGradient(
-                                    0.0f to lerp(Color.White, primary, 0.35f).copy(alpha = (if (isDark) 0.46f else 0.28f) * g),
-                                    0.55f to secondary.copy(alpha = (if (isDark) 0.24f else 0.14f) * g),
-                                    1.0f to Color.Transparent,
-                                    center = Offset(state.pointerX, state.pointerY),
-                                    radius = sheenRadius,
-                                ),
-                                topLeft = glowTopLeft,
-                                size = glowSize,
-                                cornerRadius = glowRadius,
-                                style = strokeAura,
-                            )
-                            drawRoundRect(
-                                brush = Brush.radialGradient(
-                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.96f else 0.90f) * g),
-                                    0.30f to primary.copy(alpha = (if (isDark) 0.92f else 0.76f) * g),
-                                    0.65f to secondary.copy(alpha = (if (isDark) 0.55f else 0.38f) * g),
+                                    0.0f to Color.White.copy(alpha = (if (isDark) 0.56f else 0.65f) * g),
+                                    0.38f to primary.copy(alpha = (if (isDark) 0.42f else 0.36f) * g),
+                                    0.72f to secondary.copy(alpha = (if (isDark) 0.18f else 0.16f) * g),
                                     1.0f to Color.Transparent,
                                     center = Offset(state.pointerX, state.pointerY),
                                     radius = sheenRadius,
@@ -1552,7 +1673,7 @@ fun Modifier.luminous3dCard(
                                 cornerRadius = glowRadius,
                                 style = strokeGlow,
                             )
-                            val trackSpan = 52.dp.toPx()
+                            val trackSpan = 48.dp.toPx()
                             val trackX = state.pointerX.coerceIn(cornerPx, (size.width - cornerPx).coerceAtLeast(cornerPx))
                             val tStart = (trackX - trackSpan).coerceAtLeast(cornerPx * 0.5f)
                             val tEnd = (trackX + trackSpan).coerceAtMost(size.width - cornerPx * 0.5f)
@@ -1560,16 +1681,16 @@ fun Modifier.luminous3dCard(
                                 drawLine(
                                     brush = Brush.horizontalGradient(
                                         0.0f to Color.Transparent,
-                                        0.35f to lerp(Color.White, primary, 0.30f).copy(alpha = 0.55f * g),
-                                        0.50f to Color.White.copy(alpha = 0.96f * g),
-                                        0.65f to lerp(Color.White, secondary, 0.30f).copy(alpha = 0.55f * g),
+                                        0.35f to lerp(Color.White, primary, 0.25f).copy(alpha = 0.34f * g),
+                                        0.50f to Color.White.copy(alpha = 0.72f * g),
+                                        0.65f to lerp(Color.White, secondary, 0.25f).copy(alpha = 0.34f * g),
                                         1.0f to Color.Transparent,
                                         startX = tStart,
                                         endX = tEnd,
                                     ),
                                     start = Offset(tStart, rimY),
                                     end = Offset(tEnd, rimY),
-                                    strokeWidth = 1.9.dp.toPx(),
+                                    strokeWidth = 1.35.dp.toPx(),
                                     cap = StrokeCap.Round,
                                 )
                             }
@@ -1580,27 +1701,35 @@ fun Modifier.luminous3dCard(
         )
         .then(
             if (isResizing) {
-                val borderColor = if (isDark) {
-                    primary.copy(alpha = if (selected) 0.72f else 0.36f)
+                val borderColor = if (selected) {
+                    primary.copy(alpha = if (isDark) 0.65f else 0.72f)
                 } else {
-                    if (selected) primary.copy(alpha = 0.80f) else lerp(Color(0xFFB4C2D8), primary, 0.34f)
+                    hairline
                 }
                 Modifier.border(
-                    width = if (selected) 1.4.dp else 1.05.dp,
+                    width = if (selected) 1.25.dp else 0.95.dp,
                     color = borderColor,
                     shape = shape,
                 )
             } else {
                 Modifier.border(
-                    width = if (selected) 1.4.dp else 1.05.dp,
+                    width = if (selected) 1.25.dp else 0.95.dp,
                     brush = Brush.linearGradient(
                         0.0f to if (isDark) {
-                            lerp(Color.White, primary, if (selected) 0.45f else 0.32f).copy(alpha = if (selected) 0.88f else 0.44f)
+                            if (selected) lerp(Color.White, primary, 0.45f).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.14f)
                         } else {
-                            if (selected) primary.copy(alpha = 0.82f) else lerp(Color(0xFFAAB8CE), primary, 0.32f)
+                            if (selected) primary.copy(alpha = 0.72f) else lerp(hairline, primary, 0.12f)
                         },
-                        0.5f to if (isDark) primary.copy(alpha = if (selected) 0.56f else 0.28f) else lerp(Color(0xFFB4C2D8), secondary, 0.28f),
-                        1.0f to if (isDark) secondary.copy(alpha = if (selected) 0.84f else 0.52f) else if (selected) secondary.copy(alpha = 0.78f) else lerp(Color(0xFFB0BFD6), secondary, 0.40f),
+                        0.5f to if (isDark) {
+                            if (selected) primary.copy(alpha = 0.42f) else hairline.copy(alpha = 0.85f)
+                        } else {
+                            if (selected) primary.copy(alpha = 0.48f) else hairline
+                        },
+                        1.0f to if (isDark) {
+                            if (selected) secondary.copy(alpha = 0.62f) else lerp(hairline, secondary, 0.24f)
+                        } else {
+                            if (selected) secondary.copy(alpha = 0.64f) else lerp(hairline, secondary, 0.16f)
+                        },
                     ),
                     shape = shape,
                 )
@@ -1996,7 +2125,13 @@ private fun DesktopActionButtonFrame(
     Row(
         modifier = modifier
             .height(32.dp)
-            .desktopPressScale(interaction, enabled = enabled, targetScale = 0.97f)
+            .desktopFluidScale(
+                interaction,
+                enabled = enabled,
+                hoverScale = 1.04f,
+                pressScale = 0.96f,
+                dockScaleCap = 1.065f,
+            )
             .clip(shape)
             .background(bg)
             .keyboardFocusRing(focused, shape)

@@ -10,8 +10,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -118,6 +120,14 @@ import com.liverec.desktop.ui.components.AddStreamerDialog
 import com.liverec.desktop.ui.components.AppFeedbackToastHost
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
+import com.liverec.desktop.ui.components.DockItemWrapper
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.LocalDockContainerState
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockIconBloom
+import com.liverec.desktop.ui.components.dockPointerTrack
+import com.liverec.desktop.ui.components.drawDockHoverPill
 import com.liverec.desktop.ui.components.AvatarPaletteCache
 import com.liverec.desktop.ui.components.DesktopConfirmDialog
 import com.liverec.desktop.ui.components.DesktopGhostButton
@@ -707,7 +717,7 @@ fun MainWindow(
         }
         navTransitionSettling = true
         try {
-            delay(160L)
+            delay(250L)
         } finally {
             navTransitionSettling = false
         }
@@ -1057,60 +1067,118 @@ fun MainWindow(
                                 }
                             }
 
-                            // 保活页签互切：零全屏 fadeIn saveLayer、零首帧坐标回跳、且永久挂载 graphicsLayer 避免切页拆装 RenderNodeLayer
-                            val keepAliveOffsetY = remember { Animatable(0f) }
-                            var prevKeepAliveNav by remember {
-                                mutableStateOf(if (!usageOpen && selectedNav in KEEP_ALIVE_TABS) selectedNav else null)
-                            }
+                            // 统一全 8 页 + 空间用量页的丝滑空间过渡：
+                            // 无论保活页互切、非保活页互切还是跨轨切换，全部走同一套「方向轻滑 + 柔顺淡入淡出 + 0.988->1.0 轻景深」，
+                            // 同时保留高频 3 页保活与静止期零 GPU 额外绘制开销，键盘快捷键仍 0ms 直切。
+                            val currentRoute = WorkspaceRoute(usageOpen = usageOpen, nav = selectedNav)
+                            var settledRoute by remember { mutableStateOf(currentRoute) }
+                            var exitingKeepAliveTab by remember { mutableStateOf<NavItem?>(null) }
+                            var transitionDir by remember { mutableIntStateOf(1) }
+                            var transitionIsDrill by remember { mutableStateOf(false) }
+                            var pendingKeepAliveAnimate by remember { mutableStateOf(false) }
+                            val keepAliveEnterProgress = remember { Animatable(1f) }
+                            val keepAliveExitProgress = remember { Animatable(1f) }
                             var keepAliveAnimSeq by remember { mutableIntStateOf(0) }
-                            var settledKeepAliveAnimSeq by remember { mutableIntStateOf(0) }
-                            var pendingKeepAliveStartY by remember { mutableFloatStateOf(0f) }
+                            var startedKeepAliveAnimSeq by remember { mutableIntStateOf(0) }
                             val densityPx = androidx.compose.ui.platform.LocalDensity.current.density
-                            val currentKeepAliveNav = if (!usageOpen && selectedNav in KEEP_ALIVE_TABS) selectedNav else null
-                            if (currentKeepAliveNav != prevKeepAliveNav) {
-                                val prev = prevKeepAliveNav
-                                prevKeepAliveNav = currentKeepAliveNav
-                                if (currentKeepAliveNav != null &&
-                                    prev != null &&
-                                    !navChangedByKeyboard &&
+
+                            if (currentRoute != settledRoute) {
+                                val prev = settledRoute
+                                settledRoute = currentRoute
+                                val animateNow = !navChangedByKeyboard &&
                                     !isWindowResizingNow &&
                                     windowRecordingPulseAllowed
-                                ) {
-                                    val dir = if (currentKeepAliveNav.ordinal >= prev.ordinal) 1f else -1f
-                                    pendingKeepAliveStartY = 6f * densityPx * dir
-                                    keepAliveAnimSeq++
+                                pendingKeepAliveAnimate = animateNow
+                                if (animateNow) {
+                                    transitionDir = if (currentRoute.orderIndex >= prev.orderIndex) 1 else -1
+                                    transitionIsDrill = prev.usageOpen != currentRoute.usageOpen
+                                    exitingKeepAliveTab = if (prev.isKeepAlive) prev.nav else null
                                 } else {
-                                    pendingKeepAliveStartY = 0f
-                                    settledKeepAliveAnimSeq = keepAliveAnimSeq
+                                    exitingKeepAliveTab = null
                                 }
+                                keepAliveAnimSeq++
                             }
-                            LaunchedEffect(keepAliveAnimSeq, currentKeepAliveNav) {
-                                if (keepAliveAnimSeq == settledKeepAliveAnimSeq) {
-                                    if (abs(keepAliveOffsetY.value) > 0.05f) keepAliveOffsetY.snapTo(0f)
+                            LaunchedEffect(keepAliveAnimSeq) {
+                                if (keepAliveAnimSeq == startedKeepAliveAnimSeq) return@LaunchedEffect
+                                startedKeepAliveAnimSeq = keepAliveAnimSeq
+                                if (!pendingKeepAliveAnimate) {
+                                    keepAliveEnterProgress.snapTo(1f)
+                                    keepAliveExitProgress.snapTo(1f)
+                                    exitingKeepAliveTab = null
                                     return@LaunchedEffect
                                 }
-                                val startY = pendingKeepAliveStartY
-                                keepAliveOffsetY.snapTo(startY)
-                                settledKeepAliveAnimSeq = keepAliveAnimSeq
-                                keepAliveOffsetY.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = tween(105, easing = AppMotion.EaseOutFluid),
-                                )
+                                val hasEnteringKeepAlive = currentRoute.isKeepAlive
+                                val capturedExiting = exitingKeepAliveTab
+                                coroutineScope {
+                                    if (hasEnteringKeepAlive) {
+                                        keepAliveEnterProgress.snapTo(0f)
+                                        launch {
+                                            keepAliveEnterProgress.animateTo(
+                                                targetValue = 1f,
+                                                animationSpec = tween(
+                                                    durationMillis = AppMotion.PageEnterMs + 25,
+                                                    easing = AppMotion.EaseDrawer,
+                                                ),
+                                            )
+                                        }
+                                    } else {
+                                        keepAliveEnterProgress.snapTo(1f)
+                                    }
+                                    if (capturedExiting != null) {
+                                        keepAliveExitProgress.snapTo(0f)
+                                        launch {
+                                            try {
+                                                keepAliveExitProgress.animateTo(
+                                                    targetValue = 1f,
+                                                    animationSpec = tween(
+                                                        durationMillis = AppMotion.PageExitMs + 25,
+                                                        easing = AppMotion.EaseOutFluid,
+                                                    ),
+                                                )
+                                            } finally {
+                                                if (exitingKeepAliveTab == capturedExiting) {
+                                                    exitingKeepAliveTab = null
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        keepAliveExitProgress.snapTo(1f)
+                                    }
+                                }
                             }
 
-                            val transientVisible = usageOpen || selectedNav !in KEEP_ALIVE_TABS
+                            val transientTarget: WorkspaceRoute? = if (!currentRoute.isKeepAlive) currentRoute else null
+                            val transientTransition = updateTransition(
+                                targetState = transientTarget,
+                                label = "main_nav_transition",
+                            )
+                            val showTransientSlot = transientTransition.currentState != null ||
+                                transientTransition.targetState != null
+
                             Layout(
                                 modifier = Modifier.fillMaxSize(),
                                 content = {
                                     for (keepTab in KEEP_ALIVE_TABS_ORDER) {
                                         if (keepTab in mountedKeepAliveTabs) {
                                             key(keepTab) {
-                                                val isActiveSlot = !usageOpen && selectedNav == keepTab
-                                                val isPrewarmPaintSlot = !isActiveSlot && prewarmPaintingTab == keepTab
+                                                val isActiveSlot = currentRoute.isKeepAlive && currentRoute.nav == keepTab
+                                                val isExitingSlot = !isActiveSlot && exitingKeepAliveTab == keepTab
+                                                val isPrewarmPaintSlot = !isActiveSlot && !isExitingSlot && prewarmPaintingTab == keepTab
+                                                val slotZ = when {
+                                                    isActiveSlot -> 2f
+                                                    isExitingSlot -> 1f
+                                                    else -> 0f
+                                                }
                                                 CompositionLocalProvider(LocalTabActive provides isActiveSlot) {
                                                     Box(
                                                         modifier = Modifier
-                                                            .layoutId(KeepAliveSlotTag(active = isActiveSlot, prewarmPaint = isPrewarmPaintSlot))
+                                                            .layoutId(
+                                                                KeepAliveSlotTag(
+                                                                    active = isActiveSlot || isExitingSlot,
+                                                                    prewarmPaint = isPrewarmPaintSlot,
+                                                                    zOrder = slotZ,
+                                                                ),
+                                                            )
                                                             .fillMaxSize()
                                                             .background(AppleColors.WindowBackground)
                                                             .desktopCanvasAtmosphere()
@@ -1120,13 +1188,34 @@ fun MainWindow(
                                                             }
                                                             .then(if (isActiveSlot) Modifier else Modifier.clearAndSetSemantics {})
                                                             .graphicsLayer {
-                                                                if (isActiveSlot && !isWindowResizingNow && windowRecordingPulseAllowed) {
-                                                                    val dy = if (keepAliveAnimSeq != settledKeepAliveAnimSeq) {
-                                                                        pendingKeepAliveStartY
+                                                                if (isWindowResizingNow || !windowRecordingPulseAllowed) return@graphicsLayer
+                                                                val pendingFrame = keepAliveAnimSeq != startedKeepAliveAnimSeq
+                                                                if (isActiveSlot) {
+                                                                    val p = if (pendingFrame) {
+                                                                        if (pendingKeepAliveAnimate) 0f else 1f
                                                                     } else {
-                                                                        keepAliveOffsetY.value
+                                                                        keepAliveEnterProgress.value
                                                                     }
-                                                                    if (abs(dy) > 0.05f) translationY = dy
+                                                                    if (p < 0.999f) {
+                                                                        alpha = (p / 0.82f).coerceIn(0f, 1f)
+                                                                        val sc = 0.988f + 0.012f * p
+                                                                        scaleX = sc
+                                                                        scaleY = sc
+                                                                        if (transitionIsDrill) {
+                                                                            translationX = -(1f - p) * 24f * densityPx
+                                                                        } else {
+                                                                            translationY = (1f - p) * 14f * densityPx * transitionDir
+                                                                        }
+                                                                    }
+                                                                } else if (isExitingSlot) {
+                                                                    val ep = if (pendingFrame) 0f else keepAliveExitProgress.value
+                                                                    alpha = (1f - ep).coerceIn(0f, 1f)
+                                                                    val sc = 1f - 0.007f * ep
+                                                                    scaleX = sc
+                                                                    scaleY = sc
+                                                                    if (!transitionIsDrill) {
+                                                                        translationY = -ep * 7f * densityPx * transitionDir
+                                                                    }
                                                                 }
                                                             },
                                                     ) {
@@ -1182,7 +1271,7 @@ fun MainWindow(
                                     if (showPrewarmProbe) {
                                         Box(
                                             modifier = Modifier
-                                                .layoutId(KeepAliveSlotTag(active = false, prewarmPaint = true))
+                                                .layoutId(KeepAliveSlotTag(active = false, prewarmPaint = true, zOrder = 0f))
                                                 .fillMaxSize()
                                                 .focusProperties {
                                                     canFocus = false
@@ -1194,57 +1283,91 @@ fun MainWindow(
                                         }
                                     }
 
-                                    if (transientVisible) {
+                                    if (showTransientSlot) {
+                                        val transientInteractive = transientTarget != null
                                         Box(
                                             modifier = Modifier
-                                                .layoutId(KeepAliveSlotTag(active = true, prewarmPaint = false))
+                                                .layoutId(
+                                                    KeepAliveSlotTag(
+                                                        active = true,
+                                                        prewarmPaint = false,
+                                                        zOrder = if (transientInteractive) 2.5f else 1.2f,
+                                                    ),
+                                                )
                                                 .fillMaxSize()
-                                                .background(AppleColors.WindowBackground)
-                                                .desktopCanvasAtmosphere(),
+                                                .focusProperties {
+                                                    canFocus = transientInteractive
+                                                    enter = { if (transientInteractive) FocusRequester.Default else FocusRequester.Cancel }
+                                                }
+                                                .then(if (transientInteractive) Modifier else Modifier.clearAndSetSemantics {}),
                                         ) {
-                                            AnimatedContent(
-                                                targetState = usageOpen to selectedNav,
+                                            transientTransition.AnimatedContent(
                                                 transitionSpec = {
+                                                    val from = initialState
+                                                    val to = targetState
                                                     when {
-                                                        navChangedByKeyboard ->
+                                                        navChangedByKeyboard || isWindowResizingNow || !windowRecordingPulseAllowed ->
                                                             EnterTransition.None togetherWith ExitTransition.None
-                                                        initialState.first != targetState.first ->
-                                                            AppMotion.drillTransitionSpec(isForward = targetState.first)
+                                                        from == null && to != null -> {
+                                                            if (to.usageOpen) {
+                                                                AppMotion.drillTransitionSpec(isForward = true)
+                                                            } else {
+                                                                AppMotion.pageTransitionSpec(direction = transitionDir)
+                                                            }
+                                                        }
+                                                        from != null && to == null -> {
+                                                            val exitDur = AppMotion.PageExitMs + 25
+                                                            EnterTransition.None togetherWith (
+                                                                fadeOut(tween(exitDur, easing = AppMotion.EaseOutFluid)) +
+                                                                    scaleOut(targetScale = 0.993f, animationSpec = tween(exitDur, easing = AppMotion.EaseOutFluid)) +
+                                                                    slideOutVertically(tween(exitDur, easing = AppMotion.EaseOutFluid)) { -7 * transitionDir }
+                                                                )
+                                                        }
+                                                        from != null && to != null && from.usageOpen != to.usageOpen ->
+                                                            AppMotion.drillTransitionSpec(isForward = to.usageOpen)
                                                         else -> {
-                                                            val dir = if (targetState.second.ordinal >= initialState.second.ordinal) 1 else -1
+                                                            val dir = if ((to?.orderIndex ?: 0) >= (from?.orderIndex ?: 0)) 1 else -1
                                                             AppMotion.pageTransitionSpec(direction = dir)
                                                         }
                                                     }
                                                 },
-                                                label = "main_nav_transition",
-                                            ) { (isUsage, nav) ->
-                                                if (isUsage) {
-                                                    UsageScreen(onBack = {
-                                                        navChangedByKeyboard = false
-                                                        usageOpen = false
-                                                    })
-                                                } else {
-                                                    when (nav) {
-                                                        NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
-                                                        NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
-                                                        NavItem.SETTINGS -> SettingsScreen(
-                                                            onOpenUsage = {
+                                            ) { route ->
+                                                if (route != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxSize()
+                                                            .background(AppleColors.WindowBackground)
+                                                            .desktopCanvasAtmosphere(),
+                                                    ) {
+                                                        if (route.usageOpen) {
+                                                            UsageScreen(onBack = {
                                                                 navChangedByKeyboard = false
-                                                                usageOpen = true
-                                                            },
-                                                            initialTab = settingsInitialTab,
-                                                            initialTabNonce = settingsTabNonce,
-                                                            hotkeyStatusFlow = hotkeyStatusFlow,
-                                                            completedGuideTourIds = completedGuideTourIds,
-                                                            onStartGuideTour = { tourId, source ->
-                                                                guideController.start(tourId, source)
-                                                            },
-                                                        )
-                                                        NavItem.ABOUT -> AboutScreen(onOpenUsage = {
-                                                            navChangedByKeyboard = false
-                                                            usageOpen = true
-                                                        })
-                                                        else -> Unit
+                                                                usageOpen = false
+                                                            })
+                                                        } else {
+                                                            when (route.nav) {
+                                                                NavItem.EXPORT -> ExportScreen(onRequestPlay = { playback = it })
+                                                                NavItem.CONVERSION -> ConversionScreen(showcasePreview = showcasePreview)
+                                                                NavItem.SETTINGS -> SettingsScreen(
+                                                                    onOpenUsage = {
+                                                                        navChangedByKeyboard = false
+                                                                        usageOpen = true
+                                                                    },
+                                                                    initialTab = settingsInitialTab,
+                                                                    initialTabNonce = settingsTabNonce,
+                                                                    hotkeyStatusFlow = hotkeyStatusFlow,
+                                                                    completedGuideTourIds = completedGuideTourIds,
+                                                                    onStartGuideTour = { tourId, source ->
+                                                                        guideController.start(tourId, source)
+                                                                    },
+                                                                )
+                                                                NavItem.ABOUT -> AboutScreen(onOpenUsage = {
+                                                                    navChangedByKeyboard = false
+                                                                    usageOpen = true
+                                                                })
+                                                                else -> Unit
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -1255,18 +1378,18 @@ fun MainWindow(
                                 val w = constraints.maxWidth
                                 val h = constraints.maxHeight
                                 val full = Constraints.fixed(w, h)
-                                val activePlaceables = ArrayList<Placeable>(1)
+                                val activePlaceables = ArrayList<Pair<Placeable, Float>>(2)
                                 val prewarmPlaceables = ArrayList<Placeable>(1)
                                 for (measurable in measurables) {
                                     val tag = measurable.layoutId as? KeepAliveSlotTag ?: continue
                                     when {
-                                        tag.active -> activePlaceables += measurable.measure(full)
+                                        tag.active -> activePlaceables += measurable.measure(full) to tag.zOrder
                                         tag.prewarmPaint -> prewarmPlaceables += measurable.measure(full)
                                     }
                                 }
                                 layout(w, h) {
                                     for (p in prewarmPlaceables) p.placeRelative(0, 0, zIndex = 0f)
-                                    for (p in activePlaceables) p.placeRelative(0, 0, zIndex = 2f)
+                                    for ((p, z) in activePlaceables) p.placeRelative(0, 0, zIndex = z)
                                 }
                             }
                         }
@@ -1548,9 +1671,18 @@ private val KEEP_ALIVE_TABS_ORDER = listOf(
 )
 private val KEEP_ALIVE_TABS = KEEP_ALIVE_TABS_ORDER.toSet()
 
+private data class WorkspaceRoute(
+    val usageOpen: Boolean,
+    val nav: NavItem,
+) {
+    val isKeepAlive: Boolean get() = !usageOpen && nav in KEEP_ALIVE_TABS
+    val orderIndex: Int get() = if (usageOpen) NavItem.entries.size else nav.ordinal
+}
+
 private data class KeepAliveSlotTag(
     val active: Boolean,
     val prewarmPaint: Boolean,
+    val zOrder: Float = 2f,
 )
 
 private const val AMBIENT_TICK_DELAY_MS = 14L
@@ -1926,18 +2058,35 @@ private fun MacSidebarShell(
                             )
                         }
                         if (!expanded) Spacer(Modifier.weight(1f))
+                        val collapseInteraction = remember { MutableInteractionSource() }
+                        val collapseHovered by collapseInteraction.collectIsHoveredAsState()
+                        val collapseWash = animateHoverWash(hovered = collapseHovered, lightAlpha = 0.06f, darkAlpha = 0.085f)
+                        val collapseTint by animateColorAsState(
+                            targetValue = if (collapseHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                            animationSpec = AppMotion.quickTween(150),
+                            label = "sidebar_collapse_tint",
+                        )
                         AppTooltip(text = if (expanded) strings.collapseNavigation else strings.expandNavigation) {
-                            IconButton(
-                                onClick = onToggleExpanded,
+                            Box(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .guideAnchor(GuideAnchorId.SIDEBAR_COLLAPSE_TOGGLE)
-                                    .pointerHoverIcon(PointerIcon.Hand),
+                                    .desktopFluidScale(collapseInteraction, hoverScale = 1.12f, pressScale = 0.92f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(collapseWash)
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable(
+                                        interactionSource = collapseInteraction,
+                                        indication = null,
+                                        role = Role.Button,
+                                        onClick = onToggleExpanded,
+                                    ),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = if (expanded) Icons.AutoMirrored.Filled.KeyboardArrowLeft else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                     contentDescription = if (expanded) strings.collapseNavigation else strings.expandNavigation,
-                                    tint = AppleColors.LabelSecondary,
+                                    tint = collapseTint,
                                     modifier = Modifier.size(19.dp),
                                 )
                             }
@@ -1955,8 +2104,14 @@ private fun MacSidebarShell(
                         .verticalScroll(sidebarScrollState, enabled = sidebarScrollState.maxValue > 0)
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    // 侧边导航选项（克制高级版：中性微抬升底片 + 细微描边 + 左侧 3dp 强调竖条）
-                    Box(modifier = Modifier.fillMaxWidth()) {
+                    // 侧边导航选项：macOS Dock 连续波浪放大 + 液态跟手悬停柔光底片 + 选中绿条滑移
+                    val sidebarDockPreset = if (expanded) DockPreset.SidebarExpanded else DockPreset.SidebarCollapsed
+                    DockScope(preset = sidebarDockPreset) { dockState ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .dockPointerTrack(dockState),
+                    ) {
                         val itemBounds = remember { mutableStateMapOf<NavItem, Pair<Float, Float>>() }
                         val indicatorY = remember { Animatable(0f) }
                         val indicatorHeight = remember { Animatable(0f) }
@@ -1985,6 +2140,12 @@ private fun MacSidebarShell(
                         Spacer(
                             modifier = Modifier
                                 .matchParentSize()
+                                .drawDockHoverPill(
+                                    state = dockState,
+                                    cornerRadius = 9.dp,
+                                    suppressedKey = selected,
+                                    suppressedAlphaMultiplier = 0.35f,
+                                )
                                 .drawBehind {
                                     val bounds = targetBounds ?: return@drawBehind
                                     val h = indicatorHeight.value
@@ -2070,6 +2231,7 @@ private fun MacSidebarShell(
                             }
                         }
                     }
+                    }
                 }
                 }
             }
@@ -2097,12 +2259,32 @@ private fun MacSidebarShell(
                         telemetryCard()
                     }
                 } else {
+                    val collapsedDiskInteraction = remember { MutableInteractionSource() }
+                    val collapsedDiskHovered by collapsedDiskInteraction.collectIsHoveredAsState()
+                    val collapsedDiskWash = animateHoverWash(hovered = collapsedDiskHovered, lightAlpha = 0.06f, darkAlpha = 0.085f)
                     AppTooltip(text = strings.sidebarDiskOpenUsageHint) {
-                        IconButton(
-                            onClick = onOpenUsage,
-                            modifier = Modifier.fillMaxWidth().height(32.dp).pointerHoverIcon(PointerIcon.Hand),
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(32.dp)
+                                .desktopFluidScale(collapsedDiskInteraction, hoverScale = 1.14f, pressScale = 0.92f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(collapsedDiskWash)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .clickable(
+                                    interactionSource = collapsedDiskInteraction,
+                                    indication = null,
+                                    role = Role.Button,
+                                    onClick = onOpenUsage,
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
-                            Icon(Icons.Outlined.Folder, contentDescription = strings.sidebarDiskOpenUsageHint, tint = AppleColors.LabelSecondary, modifier = Modifier.size(17.dp))
+                            Icon(
+                                Icons.Outlined.Folder,
+                                contentDescription = strings.sidebarDiskOpenUsageHint,
+                                tint = if (collapsedDiskHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
+                                modifier = Modifier.size(17.dp),
+                            )
                         }
                     }
                 }
@@ -2127,6 +2309,7 @@ private fun MacSidebarShell(
                                 overflow = TextOverflow.Ellipsis,
                                 color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                                 modifier = Modifier
+                                    .desktopFluidScale(verInteraction, hoverScale = 1.05f, pressScale = 0.96f)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(animateHoverWash(hovered = verHovered))
                                     .pointerHoverIcon(PointerIcon.Hand)
@@ -2140,23 +2323,31 @@ private fun MacSidebarShell(
                             )
                         }
                         Spacer(Modifier.width(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.guideAnchor(GuideAnchorId.SIDEBAR_LANG_THEME_PILLS),
-                        ) {
-                            SidebarLanguagePill(currentLanguage, onSelectLanguage)
-                            SidebarThemeTogglePill(isDark)
+                        DockScope(preset = DockPreset.CompactToolbar) { footerDock ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier
+                                    .guideAnchor(GuideAnchorId.SIDEBAR_LANG_THEME_PILLS)
+                                    .dockPointerTrack(footerDock),
+                            ) {
+                                SidebarLanguagePill(currentLanguage, onSelectLanguage)
+                                SidebarThemeTogglePill(isDark)
+                            }
                         }
                     }
                 } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        SidebarLanguagePill(currentLanguage, onSelectLanguage, compact = true)
-                        SidebarThemeTogglePill(isDark, compact = true)
+                    DockScope(preset = DockPreset.SidebarCollapsed) { footerDock ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .dockPointerTrack(footerDock),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SidebarLanguagePill(currentLanguage, onSelectLanguage, compact = true)
+                            SidebarThemeTogglePill(isDark, compact = true)
+                        }
                     }
                 }
             }
@@ -2175,8 +2366,13 @@ private fun SidebarLanguagePill(
     var expanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(7.dp)
     val bg by animateColorAsState(
-        targetValue = if (hovered || expanded) AppleColors.CardHover else AppleColors.CardBackground,
+        targetValue = when {
+            expanded -> AppleColors.AccentSoft
+            hovered -> AppleColors.SurfaceElevated
+            else -> AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        },
         animationSpec = AppMotion.quickTween(),
         label = "lang_toggle_bg",
     )
@@ -2185,19 +2381,24 @@ private fun SidebarLanguagePill(
         AppTooltip(text = strings.languageSwitchTooltip) {
             Row(
                 modifier = Modifier
-                    .desktopPressScale(interaction, targetScale = 0.96f)
-                    .clip(CircleShape)
+                    .desktopFluidScale(
+                        interaction,
+                        hoverScale = if (compact) 1.14f else 1.07f,
+                        pressScale = 0.94f,
+                        dockScaleCap = if (compact) 1.18f else 1.08f,
+                    )
+                    .clip(pillShape)
                     .background(bg)
                     .border(
-                        0.6.dp,
-                        if (expanded) AppleColors.Accent else AppleColors.HairlineBorder,
-                        CircleShape,
+                        0.7.dp,
+                        if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.85f),
+                        pillShape,
                     )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(interactionSource = interaction, indication = null, role = Role.Button) {
                         expanded = !expanded
                     }
-                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 5.dp),
+                    .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
@@ -2299,8 +2500,13 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val toggleCenterHolder = remember { OffsetHolder() }
     val themeInteraction = remember { MutableInteractionSource() }
     val themeHovered by themeInteraction.collectIsHoveredAsState()
+    val pillShape = RoundedCornerShape(7.dp)
     val themeBg by animateColorAsState(
-        targetValue = if (themeHovered) AppleColors.CardHover else AppleColors.CardBackground,
+        targetValue = if (themeHovered) {
+            AppleColors.SurfaceElevated
+        } else {
+            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        },
         animationSpec = AppMotion.quickTween(),
         label = "theme_toggle_bg",
     )
@@ -2316,10 +2522,15 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                 .onGloballyPositioned { coords ->
                     toggleCenterHolder.value = coords.boundsInRoot().center
                 }
-                .desktopPressScale(themeInteraction, targetScale = 0.96f)
-                .clip(CircleShape)
+                .desktopFluidScale(
+                    themeInteraction,
+                    hoverScale = if (compact) 1.14f else 1.07f,
+                    pressScale = 0.94f,
+                    dockScaleCap = if (compact) 1.18f else 1.08f,
+                )
+                .clip(pillShape)
                 .background(themeBg)
-                .border(0.6.dp, AppleColors.HairlineBorder, CircleShape)
+                .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.85f), pillShape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = themeInteraction, indication = null, role = Role.Button) {
                     val nextMode = if (isDark) "light" else "dark"
@@ -2329,7 +2540,7 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                         MonitorHost.store.updateConfig { it.copy(themeMode = nextMode) }
                     }
                 }
-                .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 5.dp else 4.dp),
+                .padding(horizontal = if (compact) 6.dp else 7.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -2409,7 +2620,7 @@ private fun SidebarTelemetrySectionShell(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .desktopPressScale(diskInteraction, targetScale = 0.985f)
+                    .desktopFluidScale(diskInteraction, hoverScale = 1.022f, pressScale = 0.98f)
                     .clip(diskShape)
                     .background(diskBg)
                     .pointerHoverIcon(PointerIcon.Hand)
@@ -2546,24 +2757,36 @@ internal fun MacSidebarItem(
     var focused by remember { mutableStateOf(false) }
     val isKeyboardMode = LocalInputModeManager.current.inputMode == InputMode.Keyboard
     val showKeyboardFocusRing = useSharedIndicator && focused && !selected && !isPressed && !hovered && isKeyboardMode
+    val inDock = LocalDockContainerState.current != null
+
     val selectedProgress by animateFloatAsState(
         targetValue = if (selected) 1f else 0f,
-        animationSpec = tween(160, easing = FastOutSlowInEasing),
+        animationSpec = tween(180, easing = AppMotion.EaseOutFluid),
         label = "sidebar_selected_ink",
     )
-    val hoverWash = if (AppleColors.isDark) {
-        AppleColors.SurfaceHover.copy(alpha = 0.48f)
-    } else {
-        AppleColors.SurfaceHover.copy(alpha = 0.55f)
-    }
-    // 悬停即时反馈保持 0 帧延迟，仅对选中主色做柔顺过渡；使用共享滑块时未选中悬停轻显底片
-    val background = when {
-        useSharedIndicator -> if (hovered && !selected) hoverWash else Color.Transparent
+    val hoverInkProgress by animateFloatAsState(
+        targetValue = if (hovered) 1f else 0f,
+        animationSpec = AppMotion.quickTween(150),
+        label = "sidebar_hover_ink",
+    )
+    // 当处于侧边栏共享 Dock 容器内时，悬停柔光由 drawDockHoverPill 液态滑移统一绘制，消除逐格闪断；
+    // 独立使用时（如测试或单独渲染）仍自带丝滑悬停柔光过渡。
+    val standaloneHoverWash = animateHoverWash(
+        hovered = hovered && (!selected || !useSharedIndicator),
+        lightAlpha = 0.055f,
+        darkAlpha = 0.08f,
+    )
+    val baseBackground = when {
+        useSharedIndicator -> Color.Transparent
         selected -> AppleColors.AccentSoft
-        hovered -> hoverWash
         else -> AppleColors.SidebarBackground
     }
-    val restingInk = if (hovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary
+    val overlayBackground = when {
+        useSharedIndicator && inDock -> Color.Transparent
+        selected && !useSharedIndicator -> Color.Transparent
+        else -> standaloneHoverWash
+    }
+    val restingInk = lerp(AppleColors.LabelSecondary, AppleColors.LabelPrimary, hoverInkProgress)
     val iconInk = lerp(restingInk, AppleColors.Accent, selectedProgress)
     val labelInk = lerp(restingInk, AppleColors.LabelPrimary, selectedProgress)
     val isAlertBadge = badgeColor == AppleColors.SystemRed || badgeColor == StatusColors.Recording
@@ -2587,74 +2810,88 @@ internal fun MacSidebarItem(
         else -> 0.dp
     }
     AppTooltip(text = if (expanded) "" else labelText, modifier = modifier) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .desktopPressScale(interaction, targetScale = 0.985f)
-            .clip(itemShape)
-            .background(background)
-            .border(
-                width = borderWidth,
-                color = selectedBorder,
-                shape = itemShape,
-            )
-            .pointerHoverIcon(PointerIcon.Hand)
-            .onFocusChanged { focused = it.isFocused }
-            .semantics { this.selected = selected }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Tab,
-                onClick = onClick,
-            )
-            .let { rowModifier ->
-                if (useSharedIndicator) {
-                    rowModifier.padding(
-                        start = if (expanded) 18.dp else 0.dp,
-                        end = if (expanded) 10.dp else 0.dp,
-                        top = 8.5.dp,
-                        bottom = 8.5.dp,
+        DockItemWrapper(
+            itemKey = item,
+            interactionSource = interaction,
+            scaleCap = if (inDock) null else (if (expanded) 1.036f else 1.11f),
+            iconBoostCap = if (inDock) null else (if (expanded) 1.17f else 1.14f),
+        ) { dockModifier ->
+            Row(
+                dockModifier
+                    .fillMaxWidth()
+                    .clip(itemShape)
+                    .background(baseBackground)
+                    .background(overlayBackground)
+                    .border(
+                        width = borderWidth,
+                        color = selectedBorder,
+                        shape = itemShape,
                     )
-                } else {
-                    rowModifier.padding(horizontal = 10.dp, vertical = 8.5.dp)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .onFocusChanged { focused = it.isFocused }
+                    .semantics { this.selected = selected }
+                    .clickable(
+                        interactionSource = interaction,
+                        indication = null,
+                        role = Role.Tab,
+                        onClick = onClick,
+                    )
+                    .let { rowModifier ->
+                        if (useSharedIndicator) {
+                            rowModifier.padding(
+                                start = if (expanded) 18.dp else 0.dp,
+                                end = if (expanded) 10.dp else 0.dp,
+                                top = 8.5.dp,
+                                bottom = 8.5.dp,
+                            )
+                        } else {
+                            rowModifier.padding(horizontal = 10.dp, vertical = 8.5.dp)
+                        }
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (expanded) Arrangement.spacedBy(9.dp) else Arrangement.Center,
+            ) {
+                if (selected && !useSharedIndicator) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .height(14.dp)
+                            .clip(CircleShape)
+                            .background(AppleColors.Accent),
+                    )
                 }
-            },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = if (expanded) Arrangement.spacedBy(9.dp) else Arrangement.Center,
-    ) {
-        if (selected && !useSharedIndicator) {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .height(14.dp)
-                    .clip(CircleShape)
-                    .background(AppleColors.Accent),
-            )
+                Icon(
+                    item.icon,
+                    contentDescription = if (expanded) null else labelText,
+                    tint = iconInk,
+                    modifier = Modifier
+                        .size(16.dp)
+                        .dockIconBloom(),
+                )
+                if (expanded) Text(
+                    labelText,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = labelInk,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (badge != null && expanded) {
+                    Text(
+                        badge,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TabularNumberStyle,
+                        color = badgeInk,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AppleColors.CardBackground)
+                            .border(0.7.dp, badgeBorder, CircleShape)
+                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                    )
+                }
+            }
         }
-        Icon(item.icon, contentDescription = if (expanded) null else labelText, tint = iconInk, modifier = Modifier.size(16.dp))
-        if (expanded) Text(
-            labelText,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = labelInk,
-            modifier = Modifier.weight(1f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (badge != null && expanded) {
-            Text(
-                badge,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.SemiBold,
-                style = TabularNumberStyle,
-                color = badgeInk,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(AppleColors.CardBackground)
-                    .border(0.7.dp, badgeBorder, CircleShape)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
-            )
-        }
-    }
     }
 }

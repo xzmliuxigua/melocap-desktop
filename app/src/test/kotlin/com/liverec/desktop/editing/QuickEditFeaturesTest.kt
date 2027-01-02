@@ -392,4 +392,38 @@ class QuickEditFeaturesTest {
         assertEquals(1_250L, sub2x.single().startMillis)
         assertEquals(1_750L, sub2x.single().endMillis)
     }
+
+    @Test
+    fun `editorExportSegmentsForRange 截断首尾时自动清除被截断端的淡入淡出与转场`() {
+        val seg = video(0, 10_000).copy(
+            fadeInMillis = 2_000L,
+            fadeOutMillis = 2_000L,
+            audioFadeInMillis = 1_500L,
+            audioFadeOutMillis = 1_500L,
+            transitionOut = ClipTransition(ClipTransitionType.DISSOLVE, 600L),
+        )
+        // 截掉开头 3s 与末尾 2s，仅取中段 [3s, 8s]：首尾淡入淡出与转场均应清零
+        val mid = editorExportSegmentsForRange(listOf(seg), 3_000L, 8_000L).single() as ClipSegment.Video
+        assertEquals(0L, mid.fadeInMillis)
+        assertEquals(0L, mid.fadeOutMillis)
+        assertEquals(0L, mid.audioFadeInMillis)
+        assertEquals(0L, mid.audioFadeOutMillis)
+        assertNull(mid.transitionOut)
+
+        // 保留开头 [0s, 5s]：仅保留淡入，清零淡出与转场
+        val head = editorExportSegmentsForRange(listOf(seg), 0L, 5_000L).single() as ClipSegment.Video
+        assertEquals(2_000L, head.fadeInMillis)
+        assertEquals(0L, head.fadeOutMillis)
+        assertEquals(1_500L, head.audioFadeInMillis)
+        assertEquals(0L, head.audioFadeOutMillis)
+        assertNull(head.transitionOut)
+
+        // 保留末尾 [6s, 10s]：仅保留淡出与转场，清零淡入
+        val tail = editorExportSegmentsForRange(listOf(seg), 6_000L, 10_000L).single() as ClipSegment.Video
+        assertEquals(0L, tail.fadeInMillis)
+        assertEquals(2_000L, tail.fadeOutMillis)
+        assertEquals(0L, tail.audioFadeInMillis)
+        assertEquals(1_500L, tail.audioFadeOutMillis)
+        assertEquals(ClipTransitionType.DISSOLVE, tail.transitionOut?.type)
+    }
 }

@@ -60,9 +60,9 @@ import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.ViewStream
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
+import com.liverec.desktop.ui.components.DesktopCheckbox
+import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopSegmentedControl
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -208,57 +208,11 @@ internal fun BurnDanmakuOptionsDialog(
     val normalLabel = if (isChatStream) I18nCatalog.tr(language, "聊天消息") else ls.burnLayerNormal
     val giftLabel = if (isChatStream) I18nCatalog.tr(language, "礼物与舰长") else ls.burnLayerGifts
 
-    AlertDialog(
+    DesktopModalDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = ls.burnDialogTitle,
-                color = AppleColors.LabelPrimary,
-                fontWeight = FontWeight.Bold,
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = ls.burnDialogSubtitle,
-                    color = AppleColors.LabelSecondary,
-                    fontSize = 12.5.sp,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = tr("弹幕模式"),
-                        color = AppleColors.LabelSecondary,
-                        fontSize = 12.sp,
-                    )
-                    DesktopSegmentedControl(
-                        options = listOf(
-                            com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING,
-                            com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM,
-                        ),
-                        selected = selectedMode,
-                        labelFor = { mode ->
-                            if (mode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM) {
-                                I18nCatalog.tr(language, "右侧聊天流")
-                            } else {
-                                I18nCatalog.tr(language, "传统滚动")
-                            }
-                        },
-                        onSelect = { selectedMode = it },
-                        fillWidth = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                BurnDanmakuOptionRow(ls.burnOptionCount(normalLabel, counts.normal), counts.normal > 0, includeNormal) {
-                    includeNormal = it
-                }
-                BurnDanmakuOptionRow(ls.burnOptionCount(giftLabel, counts.gifts), counts.gifts > 0, includeGiftBanners) {
-                    includeGiftBanners = it
-                }
-                BurnDanmakuOptionRow(ls.burnOptionCount(ls.burnLayerSuperChat, counts.superChat), counts.superChat > 0, includeSuperChat) {
-                    includeSuperChat = it
-                }
-            }
-        },
+        title = ls.burnDialogTitle,
+        subtitle = ls.burnDialogSubtitle,
+        width = 430.dp,
         confirmButton = {
             DesktopPrimaryButton(
                 onClick = {
@@ -281,8 +235,43 @@ internal fun BurnDanmakuOptionsDialog(
                 Text(strings.actionCancel)
             }
         },
-        containerColor = AppleColors.PopoverSurface,
-    )
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = tr("弹幕模式"),
+                    color = AppleColors.LabelSecondary,
+                    fontSize = 12.sp,
+                )
+                DesktopSegmentedControl(
+                    options = listOf(
+                        com.liverec.desktop.data.DanmakuDisplayMode.SCROLLING,
+                        com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM,
+                    ),
+                    selected = selectedMode,
+                    labelFor = { mode ->
+                        if (mode == com.liverec.desktop.data.DanmakuDisplayMode.CHAT_STREAM) {
+                            I18nCatalog.tr(language, "右侧聊天流")
+                        } else {
+                            I18nCatalog.tr(language, "传统滚动")
+                        }
+                    },
+                    onSelect = { selectedMode = it },
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            BurnDanmakuOptionRow(ls.burnOptionCount(normalLabel, counts.normal), counts.normal > 0, includeNormal) {
+                includeNormal = it
+            }
+            BurnDanmakuOptionRow(ls.burnOptionCount(giftLabel, counts.gifts), counts.gifts > 0, includeGiftBanners) {
+                includeGiftBanners = it
+            }
+            BurnDanmakuOptionRow(ls.burnOptionCount(ls.burnLayerSuperChat, counts.superChat), counts.superChat > 0, includeSuperChat) {
+                includeSuperChat = it
+            }
+        }
+    }
 }
 
 @Composable
@@ -303,15 +292,15 @@ private fun BurnDanmakuOptionRow(
                     Modifier
                 },
             )
-            .padding(vertical = 2.dp),
+            .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Checkbox(checked = checked, onCheckedChange = onCheckedChange, enabled = available)
+        DesktopCheckbox(checked = checked, onCheckedChange = onCheckedChange, enabled = available)
         Text(
             text = text,
             color = if (available) AppleColors.LabelPrimary else AppleColors.LabelTertiary,
-            fontSize = 12.sp,
+            fontSize = 12.5.sp,
         )
     }
 }

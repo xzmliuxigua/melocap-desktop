@@ -124,7 +124,7 @@ import com.liverec.desktop.player.formatDanmakuStyleBrief
 import com.liverec.desktop.player.formatPlayerClock
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
-import com.liverec.desktop.ui.components.desktopPressScale
+import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
@@ -559,7 +559,7 @@ fun PlayerSeekBar(
                 .drawWithCache {
                     val cy = size.height / 2f
                     val progressBrush = Brush.horizontalGradient(
-                        colors = listOf(accentColor, Color(0xFF6EE7B7)),
+                        colors = listOf(accentColor, androidx.compose.ui.graphics.lerp(accentColor, Color.White, 0.28f)),
                         startX = 0f,
                         endX = size.width.coerceAtLeast(1f),
                     )
@@ -1301,7 +1301,13 @@ fun PlayerIconButton(
         Box(
             modifier = modifier
                 .size(30.dp)
-                .desktopPressScale(interaction, enabled = enabled, targetScale = 0.94f)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = enabled,
+                    hoverScale = 1.18f,
+                    pressScale = 0.92f,
+                    dockScaleCap = 1.24f,
+                )
                 .clip(RoundedCornerShape(8.dp))
                 .background(bg)
                 .border(if (focused) 1.5.dp else 0.dp, if (focused) EditorColors.Accent else Color.Transparent, RoundedCornerShape(8.dp))
@@ -1361,7 +1367,13 @@ fun PlayerBookmarkTriggerButton(
         Row(
             modifier = modifier
                 .height(30.dp)
-                .desktopPressScale(interaction, enabled = true, targetScale = 0.95f)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = true,
+                    hoverScale = 1.12f,
+                    pressScale = 0.93f,
+                    dockScaleCap = 1.16f,
+                )
                 .clip(shape)
                 .background(bg)
                 .border(
@@ -1519,7 +1531,13 @@ fun PlayerPillButton(
         Box(
             modifier = modifier
                 .height(26.dp)
-                .desktopPressScale(interaction, enabled = enabled, targetScale = 0.96f)
+                .desktopFluidScale(
+                    interaction,
+                    enabled = enabled,
+                    hoverScale = 1.07f,
+                    pressScale = 0.94f,
+                    dockScaleCap = 1.10f,
+                )
                 .clip(pillShape)
                 .background(bg)
                 .border(

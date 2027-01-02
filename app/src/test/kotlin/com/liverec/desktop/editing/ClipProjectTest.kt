@@ -231,4 +231,215 @@ class ClipProjectTest {
         assertEquals(2.0f, restored.speed, 0.001f)
         assertEquals(4_000L, restored.durationMillis)
     }
+
+    @Test
+    fun `淡入淡出与独立音频轨序列化及比例缩放归一化`() {
+        val scaled = sanitizeFadePair(fadeInMillis = 3_000L, fadeOutMillis = 3_000L, durationMillis = 4_000L)
+        assertEquals(2_000L to 2_000L, scaled)
+
+        val videoSeg = ClipSegment.Video(
+            id = "vf",
+            source = ClipSource.session("s"),
+            range = ClipRange(0L, 10_000L),
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 1_500L,
+            audioFadeInMillis = 500L,
+            audioFadeOutMillis = 2_000L,
+        )
+        val audioSeg = ClipAudioSegment(
+            id = "bgm-1",
+            source = ClipSource.file("media/bgm.mp3"),
+            range = ClipRange(0L, 20_000L),
+            startAtMillis = 1_000L,
+            volume = 0.6f,
+            muted = false,
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 3_000L,
+            disabled = false,
+        )
+        val encoded = encodeClipProject(ClipProject("含音频轨", listOf(videoSeg), audioSegments = listOf(audioSeg)))
+        assertTrue(encoded.contains("\"audioSegments\""))
+        assertFalse("不得复用已废弃的 audios 键", encoded.contains("\"audios\""))
+        val decoded = checkNotNull(decodeClipProject(encoded))
+        val rv = decoded.segments.single() as ClipSegment.Video
+        assertEquals(1_000L, rv.fadeInMillis)
+        assertEquals(1_500L, rv.fadeOutMillis)
+        assertEquals(500L, rv.audioFadeInMillis)
+        assertEquals(2_000L, rv.audioFadeOutMillis)
+        val ra = decoded.audioSegments.single()
+        assertEquals("bgm-1", ra.id)
+        assertEquals(1_000L, ra.startAtMillis)
+        assertEquals(0.6f, ra.volume, 0.001f)
+        assertEquals(1_000L, ra.fadeInMillis)
+        assertEquals(3_000L, ra.fadeOutMillis)
+    }
+
+    @Test
+    fun `草稿画幅规格与视图状态持久化且解析尺寸恒为偶数`() {
+        val portrait = resolveCanvasDimensions(
+            baseWidth = 1920,
+            baseHeight = 1080,
+            baseFps = 30.0,
+            settings = ClipCanvasSettings(
+                aspectRatio = ClipAspectRatio.PORTRAIT_9_16,
+                resolution = ClipResolutionPreset.P1080,
+                fps = ClipFpsPreset.FPS60,
+                quality = ClipExportQuality.ULTRA,
+            ),
+        )
+        assertEquals(1080, portrait.width)
+        assertEquals(1920, portrait.height)
+        assertEquals(60.0, portrait.fps, 0.001)
+
+        val square = resolveCanvasDimensions(
+            baseWidth = 1920,
+            baseHeight = 1080,
+            baseFps = 30.0,
+            settings = ClipCanvasSettings(aspectRatio = ClipAspectRatio.SQUARE_1_1),
+        )
+        assertEquals(1080, square.width)
+        assertEquals(1080, square.height)
+
+        val proj = ClipProject(
+            name = "状态持久化",
+            canvasSettings = ClipCanvasSettings(
+                aspectRatio = ClipAspectRatio.PORTRAIT_9_16,
+                resolution = ClipResolutionPreset.P720,
+                fps = ClipFpsPreset.FPS24,
+                quality = ClipExportQuality.HIGH,
+            ),
+            editorState = ClipEditorSessionState(
+                markInMillis = 2_000L,
+                markOutMillis = 9_000L,
+                exportMarkedRangeOnly = true,
+                mainTrackMuted = true,
+                mainTrackLocked = true,
+                subtitleTrackLocked = true,
+                showSubtitles = false,
+                showDanmaku = false,
+                showGiftHighlights = true,
+                subtitleMode = "burn",
+                hardwareAcceleration = "nvenc",
+                burnDanmaku = true,
+                includeNormalDanmaku = false,
+                includeSuperChat = true,
+                burnGiftBanners = true,
+            ),
+        )
+        val decoded = checkNotNull(decodeClipProject(encodeClipProject(proj)))
+        assertEquals(proj.canvasSettings, decoded.canvasSettings)
+        assertEquals(proj.editorState, decoded.editorState)
+    }
+
+    @Test
+    fun `画面变换与基础调色默认不落盘且非默认值往返保真与分割保留`() {
+        val defaultSeg = ClipSegment.Video(
+            id = "v-def",
+            source = ClipSource.session("s"),
+            range = ClipRange(0L, 10_000L),
+        )
+        val defaultJson = encodeClipProject(ClipProject("默认", listOf(defaultSeg)))
+        assertFalse("默认变换不应写入 JSON", defaultJson.contains("\"transform\""))
+        assertFalse("默认调色不应写入 JSON", defaultJson.contains("\"colorAdjust\""))
+
+        val t = ClipTransformSettings(
+            scale = 1.5f,
+            offsetX = 0.25f,
+            offsetY = -0.1f,
+            rotationDeg = 90f,
+            flipH = true,
+            flipV = false,
+            opacity = 0.7f,
+            backgroundMode = ClipBackgroundMode.BLUR,
+        )
+        val c = ClipColorAdjust(
+            brightness = 0.2f,
+            contrast = 0.3f,
+            saturation = -0.4f,
+            temperature = 0.5f,
+            sharpen = 0.6f,
+        )
+        val editedVideo = defaultSeg.copy(id = "v-edit", transform = t, colorAdjust = c)
+        val editedStill = ClipSegment.Still(
+            id = "i-edit",
+            source = ClipSource.file("a.png"),
+            durationMillis = 4_000L,
+            transform = t,
+            colorAdjust = c,
+        )
+        val decoded = checkNotNull(decodeClipProject(encodeClipProject(ClipProject("变换调色", listOf(editedVideo, editedStill)))))
+        val dv = decoded.segments[0] as ClipSegment.Video
+        val ds = decoded.segments[1] as ClipSegment.Still
+        assertEquals(t, dv.transform)
+        assertEquals(c, dv.colorAdjust)
+        assertEquals(t, ds.transform)
+        assertEquals(c, ds.colorAdjust)
+
+        val (v1, v2) = checkNotNull(splitSegment(editedVideo, 4_000L))
+        assertEquals(t, (v1 as ClipSegment.Video).transform)
+        assertEquals(c, v1.colorAdjust)
+        assertEquals(t, (v2 as ClipSegment.Video).transform)
+        assertEquals(c, v2.colorAdjust)
+
+        val (s1, s2) = checkNotNull(splitSegment(editedStill, 2_000L))
+        assertEquals(t, (s1 as ClipSegment.Still).transform)
+        assertEquals(c, s1.colorAdjust)
+        assertEquals(t, (s2 as ClipSegment.Still).transform)
+        assertEquals(c, s2.colorAdjust)
+
+        // NaN 与越界钳位保护
+        val clamped = sanitizeClipTransform(
+            ClipTransformSettings(scale = Float.NaN, offsetX = 5f, rotationDeg = -999f, opacity = -2f),
+        )
+        assertEquals(1f, clamped.scale, 0.0001f)
+        assertEquals(1f, clamped.offsetX, 0.0001f)
+        assertEquals(-180f, clamped.rotationDeg, 0.001f)
+        assertEquals(0f, clamped.opacity, 0.0001f)
+    }
+
+    @Test
+    fun `片段转场默认不落盘且往返保真与分割仅保留在后半段`() {
+        val base = ClipSegment.Video(id = "v0", source = ClipSource.session("s"), range = ClipRange(0L, 10_000L))
+        assertFalse(encodeClipProject(ClipProject("无转场", listOf(base))).contains("transitionOut"))
+
+        val tr = ClipTransition(ClipTransitionType.CIRCLE_OPEN, 800L)
+        val withTr = base.copy(transitionOut = tr)
+        val decoded = checkNotNull(decodeClipProject(encodeClipProject(ClipProject("有转场", listOf(withTr)))))
+        assertEquals(tr, (decoded.segments.single() as ClipSegment.Video).transitionOut)
+
+        val (first, second) = checkNotNull(splitSegment(withTr, 4_000L))
+        assertNull((first as ClipSegment.Video).transitionOut)
+        assertEquals(tr, (second as ClipSegment.Video).transitionOut)
+
+        val shortNext = ClipSegment.Still(id = "s1", source = ClipSource.file("a.png"), durationMillis = 1_000L)
+        assertEquals(500L, effectiveTransitionBetween(withTr, shortNext)?.durationMillis)
+        assertNull(effectiveTransitionBetween(withTr, shortNext.copy(disabled = true)))
+    }
+
+    @Test
+    fun `自由文字画中画与标记默认不落盘且往返保真与ASS生成正确`() {
+        val emptyJson = encodeClipProject(ClipProject("空叠加"))
+        assertFalse(emptyJson.contains("textOverlays"))
+        assertFalse(emptyJson.contains("pipOverlays"))
+        assertFalse(emptyJson.contains("markers"))
+
+        val txt = ClipTextOverlay(id = "t1", text = "测试水印", startAtMillis = 1_000L, durationMillis = 4_000L, posX = 0.5f, posY = 0.1f, fontSize = 48, colorHex = "#FFE066", bgAlpha = 0.5f)
+        val pip = ClipPipOverlay(id = "p1", source = ClipSource.file("media/logo.png"), startAtMillis = 500L, durationMillis = 3_000L, posX = 0.8f, posY = 0.2f, scale = 0.25f, opacity = 0.9f)
+        val m = ClipMarker(id = "m1", atMillis = 2_500L, label = "高能点")
+        val proj = ClipProject("含叠加", textOverlays = listOf(txt), pipOverlays = listOf(pip), markers = listOf(m))
+        val decoded = checkNotNull(decodeClipProject(encodeClipProject(proj)))
+        assertEquals(listOf(txt), decoded.textOverlays)
+        assertEquals(listOf(pip), decoded.pipOverlays)
+        assertEquals(listOf(m), decoded.markers)
+
+        val ass = formatTextOverlaysAss(listOf(txt), 1920, 1080, 10_000L)
+        assertTrue("ASS 应包含 Dialogue 与文字内容：$ass", ass.contains("Dialogue:") && ass.contains("测试水印"))
+        assertTrue("ASS 应包含位置坐标 pos(960,108)：$ass", ass.contains("\\pos(960,108)"))
+        assertTrue("ASS 应包含正确 BGR 颜色与结尾 &：$ass", ass.contains("\\1c&H66E0FF&\\3c&H000000&\\3a&H80&"))
+
+        val noBgMulti = txt.copy(text = "第一行\n第二行", bgAlpha = 0f)
+        val assNoBg = formatTextOverlaysAss(listOf(noBgMulti), 1920, 1080, 10_000L)
+        assertTrue("无底色必须走 BorderStyle=1 的 FreeText 样式：$assNoBg", assNoBg.contains(",1,2.5,0,5,0,0,0,1"))
+        assertTrue("多行换行应保留为 \\N：$assNoBg", assNoBg.contains("第一行\\N第二行"))
+    }
 }

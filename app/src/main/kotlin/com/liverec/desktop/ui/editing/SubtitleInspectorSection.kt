@@ -3,12 +3,14 @@ package com.liverec.desktop.ui.editing
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,7 +19,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -29,8 +30,8 @@ import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -62,11 +63,10 @@ import com.liverec.desktop.editing.findSubtitleIndexAt
 import com.liverec.desktop.editing.formatSubtitleTimecode
 import com.liverec.desktop.editing.parseSubtitleTimecode
 import com.liverec.desktop.ui.components.AppTooltip
-import com.liverec.desktop.ui.components.DesktopPrimaryButton
-import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.i18n.tr
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 
 private const val SUBTITLE_LIST_PAGE_SIZE = 60
@@ -121,13 +121,14 @@ internal fun SubtitleEditorSection(
 
     // 失效警告条 + 一键沿用解锁
     if (subtitlesStale) {
+        val realignInteraction = remember { MutableInteractionSource() }
+        val realignHovered by realignInteraction.collectIsHoveredAsState()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
-                .background(EditorColors.Warning.copy(alpha = 0.14f))
-                .border(0.8.dp, EditorColors.Warning.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
-                .padding(horizontal = 9.dp, vertical = 7.dp),
+                .clip(EditorDimens.RadiusControl)
+                .background(EditorColors.Warning.copy(alpha = 0.12f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
@@ -142,12 +143,40 @@ internal fun SubtitleEditorSection(
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
             )
-            DesktopPrimaryButton(
-                onClick = onRealignSubtitles,
-                contentPadding = PaddingValues(horizontal = 10.dp),
-                modifier = Modifier.fillMaxWidth().height(28.dp),
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .clip(EditorDimens.RadiusControl)
+                    .background(
+                        if (realignHovered) {
+                            androidx.compose.ui.graphics.lerp(
+                                EditorColors.Accent,
+                                androidx.compose.ui.graphics.Color.Black,
+                                if (EditorColors.isDark) 0.08f else 0.14f,
+                            )
+                        } else {
+                            EditorColors.Accent
+                        },
+                    )
+                    .hoverable(realignInteraction)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(
+                        interactionSource = realignInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onRealignSubtitles,
+                    ),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(tr("按当前位置继续编辑字幕"), fontSize = 11.5.sp, maxLines = 1)
+                Text(
+                    text = tr("按当前位置继续编辑字幕"),
+                    color = EditorColors.OnAccent,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -190,7 +219,7 @@ internal fun SubtitleEditorSection(
             Text(
                 text = tr("整体偏移"),
                 color = EditorColors.TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 modifier = Modifier.padding(end = 2.dp),
             )
             for ((delta, label) in listOf(-500L to "-0.5s", -100L to "-0.1s", 100L to "+0.1s", 500L to "+0.5s")) {
@@ -225,16 +254,13 @@ internal fun SubtitleEditorSection(
         )
     }
 
-    // 搜索框与字幕列表
+    // 搜索框与字幕列表（扁平无框，条目间以 1dp 分隔线区分）
+    var searchFocused by remember { mutableStateOf(false) }
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(EditorColors.Raised.copy(alpha = 0.50f))
-            .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(8.dp))
-            .padding(6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        HorizontalDivider(color = EditorColors.Divider, thickness = 1.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -243,15 +269,15 @@ internal fun SubtitleEditorSection(
             Text(
                 text = tr("字幕列表 ({0})", filtered.size),
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
             if (searchQuery.isNotEmpty()) {
                 Text(
                     text = tr("清除"),
                     color = EditorColors.Accent,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     modifier = Modifier
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable { searchQuery = "" },
@@ -261,25 +287,31 @@ internal fun SubtitleEditorSection(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .height(28.dp)
+                .clip(EditorDimens.RadiusControl)
                 .background(EditorColors.InputBackground)
-                .border(0.7.dp, EditorColors.Divider, RoundedCornerShape(5.dp))
-                .padding(horizontal = 6.dp),
+                .then(
+                    if (searchFocused) {
+                        Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Icon(
                 imageVector = Icons.Default.Search,
                 contentDescription = null,
-                tint = EditorColors.TextSecondary,
-                modifier = Modifier.size(12.dp),
+                tint = EditorColors.TextTertiary,
+                modifier = Modifier.size(13.dp),
             )
             Box(modifier = Modifier.weight(1f)) {
                 if (searchQuery.isEmpty()) {
                     Text(
                         text = tr("搜索原文或译文…"),
-                        color = EditorColors.TextSecondary.copy(alpha = 0.65f),
+                        color = EditorColors.TextTertiary,
                         fontSize = 11.sp,
                     )
                 }
@@ -293,12 +325,15 @@ internal fun SubtitleEditorSection(
                     textStyle = TextStyle(
                         color = EditorColors.TextPrimary,
                         fontFamily = DesktopFontFamily,
-                        fontSize = 11.sp,
+                        fontSize = 12.sp,
                     ),
                     cursorBrush = SolidColor(EditorColors.Accent),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .onFocusChanged { onFieldTextEditingChange("subtitle-search", it.isFocused) },
+                        .onFocusChanged {
+                            searchFocused = it.isFocused
+                            onFieldTextEditingChange("subtitle-search", it.isFocused)
+                        },
                 )
             }
             if (searchQuery.isNotEmpty()) {
@@ -307,7 +342,8 @@ internal fun SubtitleEditorSection(
                     contentDescription = tr("清除搜索"),
                     tint = EditorColors.TextSecondary,
                     modifier = Modifier
-                        .size(12.dp)
+                        .size(13.dp)
+                        .pointerHoverIcon(PointerIcon.Hand)
                         .clickable { searchQuery = "" },
                 )
             }
@@ -320,39 +356,33 @@ internal fun SubtitleEditorSection(
                 } else {
                     tr("没有匹配的字幕")
                 },
-                color = EditorColors.TextSecondary,
+                color = EditorColors.TextTertiary,
                 fontSize = 11.sp,
                 modifier = Modifier.padding(vertical = 6.dp),
             )
         } else {
             val showing = filtered.take(visibleLimit)
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                for (item in showing) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                showing.forEachIndexed { idx, item ->
                     val isSelected = item.id == selectedItem?.id
                     val isAtPlayhead = item.id == activeItem?.id
                     val rowBg = when {
-                        isSelected -> EditorColors.SubtitleClipBase.copy(alpha = 0.72f)
+                        isSelected -> EditorColors.SubtitleClipBase.copy(alpha = if (EditorColors.isDark) 0.58f else 0.72f)
                         isAtPlayhead -> EditorColors.AccentSoft
-                        else -> EditorColors.InputBackground.copy(alpha = 0.75f)
-                    }
-                    val rowBorder = when {
-                        isSelected -> EditorColors.SubtitleClipSelected
-                        isAtPlayhead -> EditorColors.Accent.copy(alpha = 0.65f)
-                        else -> EditorColors.Divider.copy(alpha = 0.55f)
+                        else -> androidx.compose.ui.graphics.Color.Transparent
                     }
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(EditorDimens.RadiusControl)
                             .background(rowBg)
-                            .border(if (isSelected) 1.dp else 0.6.dp, rowBorder, RoundedCornerShape(5.dp))
                             .pointerHoverIcon(PointerIcon.Hand)
                             .clickable {
                                 onSelectSubtitle(item.id)
                                 onSeekTo(item.startMillis)
                             }
-                            .padding(horizontal = 7.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp),
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -361,14 +391,14 @@ internal fun SubtitleEditorSection(
                         ) {
                             Text(
                                 text = "${formatSubtitleTimecode(item.startMillis)} → ${formatSubtitleTimecode(item.endMillis)}",
-                                color = if (isSelected) EditorColors.SubtitleClipStroke else EditorColors.TextSecondary,
-                                fontSize = 10.sp,
+                                color = if (isSelected) EditorColors.SubtitleClipSelected else EditorColors.TextSecondary,
+                                fontSize = 11.sp,
                                 style = TabularNumberStyle,
                             )
                             Text(
                                 text = String.format(java.util.Locale.ROOT, "%.1fs", item.durationMillis / 1000.0),
-                                color = EditorColors.TextSecondary,
-                                fontSize = 9.5.sp,
+                                color = EditorColors.TextTertiary,
+                                fontSize = 11.sp,
                                 style = TabularNumberStyle,
                             )
                         }
@@ -376,7 +406,7 @@ internal fun SubtitleEditorSection(
                             Text(
                                 text = item.source.replace('\n', ' '),
                                 color = EditorColors.TextPrimary,
-                                fontSize = 11.5.sp,
+                                fontSize = 12.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -385,27 +415,51 @@ internal fun SubtitleEditorSection(
                             Text(
                                 text = item.translation.replace('\n', ' '),
                                 color = EditorColors.TextSecondary,
-                                fontSize = 10.5.sp,
+                                fontSize = 11.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                    if (!isSelected && !isAtPlayhead && idx < showing.lastIndex) {
+                        val nextItem = showing[idx + 1]
+                        if (nextItem.id != selectedItem?.id && nextItem.id != activeItem?.id) {
+                            HorizontalDivider(color = EditorColors.Divider, thickness = 1.dp)
+                        }
+                    }
                 }
                 if (filtered.size > visibleLimit) {
-                    DesktopSecondaryButton(
-                        onClick = { visibleLimit += SUBTITLE_LIST_PAGE_SIZE },
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.fillMaxWidth().height(26.dp),
+                    val moreInteraction = remember { MutableInteractionSource() }
+                    val moreHovered by moreInteraction.collectIsHoveredAsState()
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(28.dp)
+                            .clip(EditorDimens.RadiusControl)
+                            .background(if (moreHovered) EditorColors.Hover else EditorColors.Raised)
+                            .hoverable(moreInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = moreInteraction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { visibleLimit += SUBTITLE_LIST_PAGE_SIZE },
+                            ),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = tr("展开更多（剩余 {0} 条）", filtered.size - visibleLimit),
-                            fontSize = 11.sp,
+                            color = EditorColors.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            style = TabularNumberStyle,
                         )
                     }
                 }
             }
         }
+        HorizontalDivider(color = EditorColors.Divider, thickness = 1.dp)
     }
 }
 
@@ -469,10 +523,9 @@ private fun SelectedSubtitleCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(EditorColors.SubtitleClipBase.copy(alpha = 0.28f))
-            .border(0.9.dp, EditorColors.SubtitleClipStroke.copy(alpha = 0.68f), RoundedCornerShape(8.dp))
-            .padding(8.dp),
+            .clip(EditorDimens.RadiusControl)
+            .background(EditorColors.SubtitleClipBase.copy(alpha = if (EditorColors.isDark) 0.40f else 0.55f))
+            .padding(9.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
@@ -483,14 +536,14 @@ private fun SelectedSubtitleCard(
             Text(
                 text = if (indexLabel.isNotEmpty()) tr("编辑字幕 {0}", indexLabel) else tr("编辑字幕"),
                 color = EditorColors.TextPrimary,
-                fontSize = 11.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 style = TabularNumberStyle,
             )
             Text(
                 text = tr("定位开头"),
                 color = EditorColors.Accent,
-                fontSize = 10.5.sp,
+                fontSize = 11.sp,
                 modifier = Modifier
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(onClick = onSeekToStart),
@@ -499,7 +552,7 @@ private fun SelectedSubtitleCard(
 
         // 原文输入框
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(tr("原文"), color = EditorColors.TextSecondary, fontSize = 10.sp)
+            Text(tr("原文"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
             BasicTextField(
                 value = sourceDraft,
                 onValueChange = {
@@ -516,14 +569,16 @@ private fun SelectedSubtitleCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 38.dp, max = 96.dp)
-                    .clip(RoundedCornerShape(5.dp))
+                    .clip(EditorDimens.RadiusControl)
                     .background(EditorColors.InputBackground)
-                    .border(
-                        width = if (sourceFocused) 1.2.dp else 0.7.dp,
-                        color = if (sourceFocused) EditorColors.Accent else EditorColors.Divider,
-                        shape = RoundedCornerShape(5.dp),
+                    .then(
+                        if (sourceFocused) {
+                            Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                        } else {
+                            Modifier
+                        },
                     )
-                    .padding(horizontal = 7.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
                     .onFocusChanged {
                         if (it.isFocused && !sourceFocused) onTextEditSessionStart()
                         sourceFocused = it.isFocused
@@ -534,24 +589,26 @@ private fun SelectedSubtitleCard(
 
         // 译文输入框（可选）
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(tr("译文（可选）"), color = EditorColors.TextSecondary, fontSize = 10.sp)
+            Text(tr("译文（可选）"), color = EditorColors.TextSecondary, fontSize = 11.5.sp)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 28.dp, max = 72.dp)
-                    .clip(RoundedCornerShape(5.dp))
+                    .heightIn(min = 30.dp, max = 72.dp)
+                    .clip(EditorDimens.RadiusControl)
                     .background(EditorColors.InputBackground)
-                    .border(
-                        width = if (translationFocused) 1.2.dp else 0.7.dp,
-                        color = if (translationFocused) EditorColors.Accent else EditorColors.Divider,
-                        shape = RoundedCornerShape(5.dp),
+                    .then(
+                        if (translationFocused) {
+                            Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                        } else {
+                            Modifier
+                        },
                     )
-                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
             ) {
                 if (translationDraft.isEmpty()) {
                     Text(
                         text = tr("留空则仅显示原文"),
-                        color = EditorColors.TextSecondary.copy(alpha = 0.55f),
+                        color = EditorColors.TextTertiary,
                         fontSize = 11.sp,
                     )
                 }
@@ -564,8 +621,8 @@ private fun SelectedSubtitleCard(
                     textStyle = TextStyle(
                         color = EditorColors.TextPrimary,
                         fontFamily = DesktopFontFamily,
-                        fontSize = 11.5.sp,
-                        lineHeight = 15.sp,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
                     ),
                     cursorBrush = SolidColor(EditorColors.Accent),
                     modifier = Modifier
@@ -655,36 +712,42 @@ private fun TimecodeEditField(
     onFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, color = EditorColors.TextSecondary, fontSize = 10.sp)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
-                singleLine = true,
-                textStyle = TextStyle(
-                    color = EditorColors.TextPrimary,
-                    fontFamily = DesktopFontFamily,
-                    fontSize = 10.5.sp,
-                    fontFeatureSettings = "tnum",
-                ),
-                cursorBrush = SolidColor(EditorColors.Accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = { onCommit() }),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(24.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(EditorColors.InputBackground)
-                    .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(4.dp))
-                    .padding(horizontal = 5.dp, vertical = 4.dp)
-                    .onFocusChanged { onFocusChange(it.isFocused) },
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+    var focused by remember { mutableStateOf(false) }
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = EditorColors.TextSecondary, fontSize = 11.5.sp)
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(
+                color = EditorColors.TextPrimary,
+                fontFamily = DesktopFontFamily,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                fontFeatureSettings = "tnum",
+            ),
+            cursorBrush = SolidColor(EditorColors.Accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { onCommit() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(26.dp)
+                .clip(EditorDimens.RadiusControl)
+                .background(EditorColors.InputBackground)
+                .then(
+                    if (focused) {
+                        Modifier.border(1.dp, EditorColors.Accent, EditorDimens.RadiusControl)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 6.dp, vertical = 5.dp)
+                .onFocusChanged {
+                    focused = it.isFocused
+                    onFocusChange(it.isFocused)
+                },
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             SmallTimeChip(label = "-0.1s", onClick = { onNudge(-100L) })
             SmallTimeChip(label = "+0.1s", onClick = { onNudge(100L) })
         }
@@ -696,19 +759,26 @@ private fun SmallTimeChip(
     label: String,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(EditorColors.Raised)
-            .border(0.6.dp, EditorColors.Divider, RoundedCornerShape(4.dp))
+            .clip(EditorDimens.RadiusControl)
+            .background(if (hovered) EditorColors.Hover else EditorColors.Raised)
+            .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 5.dp, vertical = 2.dp),
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = 6.dp, vertical = 2.5.dp),
     ) {
         Text(
             text = label,
-            color = EditorColors.TextSecondary,
-            fontSize = 9.5.sp,
+            color = if (hovered) EditorColors.TextPrimary else EditorColors.TextSecondary,
+            fontSize = 11.sp,
             style = TabularNumberStyle,
         )
     }
@@ -725,45 +795,58 @@ private fun MiniActionChip(
     danger: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
     val bg = when {
         !enabled -> EditorColors.Raised.copy(alpha = 0.45f)
+        highlighted && hovered -> EditorColors.AccentSoft.copy(alpha = 0.82f)
         highlighted -> EditorColors.AccentSoft
+        danger && hovered -> EditorColors.Danger.copy(alpha = 0.22f)
         danger -> EditorColors.Danger.copy(alpha = 0.14f)
+        hovered -> EditorColors.Hover
         else -> EditorColors.Raised
     }
     val fg = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.45f)
+        !enabled -> EditorColors.TextTertiary
         highlighted -> EditorColors.Accent
         danger -> EditorColors.Danger
         else -> EditorColors.TextPrimary
     }
-    val borderColor = when {
-        !enabled -> EditorColors.Divider.copy(alpha = 0.45f)
-        highlighted -> EditorColors.Accent.copy(alpha = 0.55f)
-        danger -> EditorColors.Danger.copy(alpha = 0.45f)
-        else -> EditorColors.Divider
-    }
     AppTooltip(text = tooltip) {
         Row(
             modifier = modifier
-                .height(26.dp)
-                .clip(RoundedCornerShape(5.dp))
+                .height(28.dp)
+                .clip(EditorDimens.RadiusControl)
                 .background(bg)
-                .border(0.7.dp, borderColor, RoundedCornerShape(5.dp))
+                .hoverable(interaction)
                 .then(
                     if (enabled) {
-                        Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(role = Role.Button, onClick = onClick)
+                        Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = interaction,
+                                indication = null,
+                                role = Role.Button,
+                                onClick = onClick,
+                            )
                     } else {
                         Modifier
                     },
                 )
-                .padding(horizontal = 7.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
         ) {
-            Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(12.dp))
+            Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(13.dp))
             Spacer(modifier = Modifier.width(3.dp))
-            Text(text = label, color = fg, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -127,9 +127,9 @@ class ClipEditorViewportTest {
                 val texts = scene.semanticsNodes().flatMap {
                     it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text }
                 }
-                // 适配后 1019.45 秒在 ~880px 视口中应缩放到 < 1 px/s，工具栏显示 0.xx px/s 而非卡在 4 px/s
+                // 适配后 1019.45 秒在 ~880px 视口中应缩放到 < 1.2 px/s，且工具栏已移除原始 px/s 开发单位
                 assertTrue("17分钟录播自动适配后应小于 1.2 px/s，实际=$fittedPx", fittedPx < 1.2f)
-                assertTrue("工具栏应展示小数精度缩放标签，actual=$texts", texts.any { it.startsWith("0.") && it.endsWith("px/s") })
+                assertTrue("工具栏不应再展示 px/s 开发字样，actual=$texts", texts.none { it.endsWith("px/s") })
             }
         }
     }
@@ -235,7 +235,7 @@ class ClipEditorViewportTest {
                     val range = scene.semanticsNodes().mapNotNull {
                         it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
                     }.first { it.maxValue() > 0f }
-                    assertEquals((stageHeight + 8 + trackHeight - height).toFloat(), range.maxValue(), 0f)
+                    assertEquals((stageHeight + 4 + trackHeight - height).toFloat(), range.maxValue(), 0f)
                 }
             }
         }
@@ -427,7 +427,7 @@ class ClipEditorViewportTest {
                             it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "第 1 段 · 16 分 59 秒" }
                         }
                         val inspectorHeader = nodes.firstOrNull {
-                            it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "属性" }
+                            it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "片段" }
                         }
                         val timelineHeader = nodes.firstOrNull {
                             it.config.getOrNull(SemanticsProperties.Text).orEmpty().any { s -> s.text == "主轨" }

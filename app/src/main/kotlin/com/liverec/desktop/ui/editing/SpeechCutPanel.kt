@@ -23,14 +23,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -56,7 +54,6 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -119,18 +116,15 @@ import com.liverec.desktop.editing.searchSpeechCut
 import com.liverec.desktop.ui.components.AppMotion
 import com.liverec.desktop.ui.components.AppTooltip
 import com.liverec.desktop.ui.components.AppVerticalScrollbar
-import com.liverec.desktop.ui.components.DesktopGhostButton
-import com.liverec.desktop.ui.components.DesktopPrimaryButton
-import com.liverec.desktop.ui.components.DesktopSecondaryButton
 import com.liverec.desktop.ui.components.desktopSmoothWheelScroll
 import com.liverec.desktop.ui.components.localizeBuiltInSubtitleMessage
 import com.liverec.desktop.ui.i18n.AppLanguage
 import com.liverec.desktop.ui.i18n.I18nCatalog
 import com.liverec.desktop.ui.i18n.LocalAppLanguage
 import com.liverec.desktop.ui.i18n.tr
-import com.liverec.desktop.ui.theme.AppDimens
 import com.liverec.desktop.ui.theme.DesktopFontFamily
 import com.liverec.desktop.ui.theme.EditorColors
+import com.liverec.desktop.ui.theme.EditorDimens
 import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -417,7 +411,7 @@ fun SpeechCutPanel(
                     }
                 }
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             // ── 1. 紧凑顶栏：单行标题与统计 + 识别字幕下拉入口 ──
             Row(
@@ -433,7 +427,7 @@ fun SpeechCutPanel(
                     Text(
                         text = tr("智能剪口播"),
                         color = EditorColors.TextPrimary,
-                        fontSize = 12.5.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -442,8 +436,8 @@ fun SpeechCutPanel(
                     if (activeUtteranceCount > 0) {
                         Text(
                             text = tr("· {0} 句", activeUtteranceCount),
-                            color = EditorColors.TextSecondary,
-                            fontSize = 12.sp,
+                            color = EditorColors.TextTertiary,
+                            fontSize = 11.sp,
                             style = TabularNumberStyle,
                             maxLines = 1,
                         )
@@ -455,7 +449,7 @@ fun SpeechCutPanel(
                     val recInteraction = remember { MutableInteractionSource() }
                     val recHovered by recInteraction.collectIsHoveredAsState()
                     val recEnabled = hasSegments && !isRecognizing
-                    val recShape = RoundedCornerShape(8.dp)
+                    val recShape = EditorDimens.RadiusControl
                     AppTooltip(
                         text = when {
                             isRecognizing -> tr("正在识别时间线字幕…")
@@ -465,19 +459,14 @@ fun SpeechCutPanel(
                     ) {
                         Row(
                             modifier = Modifier
-                                .height(28.dp)
+                                .height(26.dp)
                                 .clip(recShape)
                                 .background(
                                     when {
-                                        !recEnabled -> EditorColors.Raised.copy(alpha = 0.65f)
+                                        !recEnabled -> EditorColors.Raised.copy(alpha = 0.6f)
                                         recHovered -> EditorColors.Accent.copy(alpha = 0.22f)
                                         else -> EditorColors.AccentSoft
                                     },
-                                )
-                                .border(
-                                    width = 0.8.dp,
-                                    color = if (recEnabled) EditorColors.Accent.copy(alpha = 0.52f) else EditorColors.Divider,
-                                    shape = recShape,
                                 )
                                 .hoverable(recInteraction)
                                 .pointerHoverIcon(if (recEnabled) PointerIcon.Hand else PointerIcon.Default)
@@ -495,20 +484,20 @@ fun SpeechCutPanel(
                             Icon(
                                 imageVector = Icons.Default.Subtitles,
                                 contentDescription = null,
-                                tint = if (recEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                tint = if (recEnabled) EditorColors.Accent else EditorColors.TextTertiary,
                                 modifier = Modifier.size(13.dp),
                             )
                             Text(
                                 text = if (isRecognizing) tr("识别中…") else tr("识别字幕"),
-                                color = if (recEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                color = if (recEnabled) EditorColors.Accent else EditorColors.TextTertiary,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                             )
                             Icon(
                                 imageVector = Icons.Default.KeyboardArrowDown,
                                 contentDescription = null,
-                                tint = if (recEnabled) EditorColors.Accent else EditorColors.TextSecondary,
+                                tint = if (recEnabled) EditorColors.Accent else EditorColors.TextTertiary,
                                 modifier = Modifier.size(13.dp),
                             )
                         }
@@ -525,7 +514,7 @@ fun SpeechCutPanel(
                         onDismissRequest = { recognizeMenuExpanded = false },
                         containerColor = EditorColors.OverlaySurface,
                         border = BorderStroke(0.8.dp, EditorColors.Divider),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = EditorDimens.RadiusOverlay,
                     ) {
                         DropdownMenuItem(
                             text = {
@@ -555,13 +544,13 @@ fun SpeechCutPanel(
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = tr("识别当前片段"),
-                                            color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextSecondary.copy(alpha = 0.70f),
+                                            color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextTertiary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
                                         Text(
                                             text = selectedSegSubtitle,
-                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.95f else 0.70f),
+                                            color = if (canRecognizeSelected) EditorColors.TextSecondary else EditorColors.TextTertiary,
                                             fontSize = 12.sp,
                                             style = TabularNumberStyle,
                                         )
@@ -585,7 +574,7 @@ fun SpeechCutPanel(
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = tr("重新识别全部"),
-                                            color = EditorColors.Warning,
+                                            color = EditorColors.TextPrimary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
@@ -607,13 +596,13 @@ fun SpeechCutPanel(
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                         Text(
                                             text = tr("重新识别当前片段"),
-                                            color = if (canRecognizeSelected) EditorColors.Warning else EditorColors.TextSecondary.copy(alpha = 0.70f),
+                                            color = if (canRecognizeSelected) EditorColors.TextPrimary else EditorColors.TextTertiary,
                                             fontSize = 12.sp,
                                             fontWeight = FontWeight.Medium,
                                         )
                                         Text(
                                             text = selectedSegSubtitle,
-                                            color = EditorColors.TextSecondary.copy(alpha = if (canRecognizeSelected) 0.95f else 0.70f),
+                                            color = if (canRecognizeSelected) EditorColors.TextSecondary else EditorColors.TextTertiary,
                                             fontSize = 12.sp,
                                             style = TabularNumberStyle,
                                         )
@@ -635,9 +624,8 @@ fun SpeechCutPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(EditorDimens.RadiusControl)
                         .background(EditorColors.AccentSoft)
-                        .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.40f), RoundedCornerShape(8.dp))
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -655,11 +643,13 @@ fun SpeechCutPanel(
                             maxLines = 1,
                         )
                         Spacer(Modifier.weight(1f))
-                        DesktopGhostButton(
+                        SpeechFlatActionButton(
                             onClick = onCancelRecognition,
-                            danger = true,
-                            contentPadding = PaddingValues(horizontal = 6.dp),
-                            modifier = Modifier.height(22.dp),
+                            background = Color.Transparent,
+                            hoverBackground = EditorColors.Danger.copy(alpha = 0.14f),
+                            contentColor = EditorColors.Danger,
+                            height = 22.dp,
+                            horizontalPadding = 6.dp,
                         ) {
                             Text(tr("取消"), fontSize = 12.sp)
                         }
@@ -673,7 +663,7 @@ fun SpeechCutPanel(
                     )
                     LinearProgressIndicator(
                         progress = { recognitionProgress.fraction.coerceIn(0.04f, 1f) },
-                        modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                        modifier = Modifier.fillMaxWidth().height(2.dp).clip(CircleShape),
                         color = EditorColors.Accent,
                         trackColor = EditorColors.Raised,
                     )
@@ -685,9 +675,8 @@ fun SpeechCutPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(EditorColors.Warning.copy(alpha = if (EditorColors.isDark) 0.14f else 0.12f))
-                        .border(0.7.dp, EditorColors.Warning.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .clip(EditorDimens.RadiusControl)
+                        .background(EditorColors.Raised)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -707,9 +696,8 @@ fun SpeechCutPanel(
                         )
                         Text(
                             text = tr("请前往「设置 → 语音字幕」检查或启用引擎与模型配置"),
-                            color = EditorColors.Warning,
+                            color = EditorColors.TextSecondary,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
                         )
                     }
                     AppTooltip(tr("关闭提示")) {
@@ -737,9 +725,8 @@ fun SpeechCutPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(EditorColors.Warning.copy(alpha = if (EditorColors.isDark) 0.14f else 0.12f))
-                        .border(0.7.dp, EditorColors.Warning.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                        .clip(EditorDimens.RadiusControl)
+                        .background(EditorColors.Raised)
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
@@ -762,11 +749,15 @@ fun SpeechCutPanel(
                             modifier = Modifier.weight(1f),
                         )
                     }
-                    DesktopSecondaryButton(
+                    SpeechFlatActionButton(
                         onClick = { onRecognize(EditorSubtitleScope.All, true) },
                         enabled = hasSegments && !isRecognizing,
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        modifier = Modifier.height(26.dp).align(Alignment.End),
+                        background = EditorColors.Panel,
+                        hoverBackground = EditorColors.Hover,
+                        contentColor = EditorColors.TextPrimary,
+                        height = 24.dp,
+                        horizontalPadding = 8.dp,
+                        modifier = Modifier.align(Alignment.End),
                     ) {
                         Text(tr("重新识别"), fontSize = 12.sp)
                     }
@@ -842,7 +833,7 @@ fun SpeechCutPanel(
                         },
                         containerColor = EditorColors.OverlaySurface,
                         border = BorderStroke(0.8.dp, EditorColors.Divider),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = EditorDimens.RadiusOverlay,
                     ) {
                         SpeechCutSilenceTuningMenuContent(
                             options = options,
@@ -864,7 +855,6 @@ fun SpeechCutPanel(
                     },
                     enabled = hasUtterances && !subtitlesStale && fillerCount > 0 && !isRecognizing,
                     highlighted = fillerCount > 0,
-                    warningAccent = fillerCount > 0,
                     onClick = {
                         sessionState.selectedEntryIds = emptySet()
                         onCutFillers()
@@ -881,7 +871,7 @@ fun SpeechCutPanel(
                 ) {
                     val eyeInteraction = remember { MutableInteractionSource() }
                     val eyeHovered by eyeInteraction.collectIsHoveredAsState()
-                    val eyeShape = RoundedCornerShape(7.dp)
+                    val eyeShape = EditorDimens.RadiusControl
                     Row(
                         modifier = Modifier
                             .height(26.dp)
@@ -892,11 +882,6 @@ fun SpeechCutPanel(
                                     eyeHovered -> EditorColors.Hover
                                     else -> EditorColors.Raised
                                 },
-                            )
-                            .border(
-                                width = 0.7.dp,
-                                color = if (showDeleted) EditorColors.Accent.copy(alpha = 0.55f) else EditorColors.Divider,
-                                shape = eyeShape,
                             )
                             .hoverable(eyeInteraction)
                             .pointerHoverIcon(PointerIcon.Hand)
@@ -1030,12 +1015,10 @@ fun SpeechCutPanel(
             contentBlock()
         }
     } else {
-        Surface(
-            color = EditorColors.Panel,
-            shape = AppDimens.RadiusCard,
+        Box(
             modifier = modifier
                 .fillMaxSize()
-                .border(0.8.dp, EditorColors.Divider, AppDimens.RadiusCard),
+                .background(EditorColors.Panel),
         ) {
             contentBlock()
         }
@@ -1248,8 +1231,8 @@ private fun SpeechCutTranscriptFlow(
         val currentHovered = hoveredEntry
         Text(
             text = currentHovered?.let { formatEntryHoverHint(language, it) } ?: tr("点击词条定位 · Ctrl/Shift 多选 · 悬停查看时间戳"),
-            color = if (currentHovered != null) EditorColors.TextPrimary.copy(alpha = 0.84f) else EditorColors.TextSecondary,
-            fontSize = 12.sp,
+            color = if (currentHovered != null) EditorColors.TextSecondary else EditorColors.TextTertiary,
+            fontSize = 11.sp,
             style = TabularNumberStyle,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1277,37 +1260,40 @@ private fun UtteranceTokenChip(
     DisposableEffect(entry.id) {
         onDispose { latestHoverChange(false) }
     }
-    val isFlagged = !entry.deleted && (entry.isFiller || entry.isRepeat)
-    val shape = RoundedCornerShape(6.dp)
+    val isRepeatOnly = !entry.deleted && entry.isRepeat && !entry.isFiller
+    val isFiller = !entry.deleted && entry.isFiller
+    val isFlagged = isRepeatOnly || isFiller
+    val shape = EditorDimens.RadiusControl
 
     val bg = when {
-        entry.deleted -> EditorColors.Track.copy(alpha = 0.65f)
-        selected -> EditorColors.SnapGuide.copy(alpha = if (EditorColors.isDark) 0.24f else 0.18f)
-        focusedMatch -> EditorColors.Warning.copy(alpha = if (EditorColors.isDark) 0.24f else 0.18f)
-        activePlayhead -> EditorColors.AccentSoft
-        isFlagged -> EditorColors.Warning.copy(alpha = if (EditorColors.isDark) 0.12f else 0.10f)
-        hovered -> EditorColors.Hover.copy(alpha = 0.72f)
+        entry.deleted -> EditorColors.Track.copy(alpha = 0.55f)
+        selected -> EditorColors.AccentSoft
+        focusedMatch -> EditorColors.AccentSoft
+        activePlayhead -> EditorColors.Hover
+        isRepeatOnly -> EditorColors.Warning.copy(alpha = if (EditorColors.isDark) 0.10f else 0.08f)
+        isFiller -> EditorColors.Raised.copy(alpha = 0.72f)
+        hovered -> EditorColors.Hover.copy(alpha = 0.65f)
         else -> Color.Transparent
     }
     val borderColor = when {
-        selected -> EditorColors.SnapGuide.copy(alpha = 0.80f)
-        focusedMatch -> EditorColors.Warning.copy(alpha = 0.85f)
-        activePlayhead -> EditorColors.Accent.copy(alpha = 0.65f)
-        isFlagged -> EditorColors.Warning.copy(alpha = 0.42f)
+        selected -> EditorColors.Accent.copy(alpha = 0.70f)
+        focusedMatch -> EditorColors.Accent
         else -> Color.Transparent
     }
     val textColor = when {
-        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.68f)
+        entry.deleted -> EditorColors.TextTertiary
+        selected -> EditorColors.Accent
         activePlayhead -> EditorColors.TextPrimary
-        else -> EditorColors.TextPrimary.copy(alpha = 0.94f)
+        isFiller -> EditorColors.TextSecondary
+        else -> EditorColors.TextPrimary
     }
 
     val highlightBg = if (focusedMatch) {
-        EditorColors.Warning.copy(alpha = 0.45f)
+        EditorColors.Accent.copy(alpha = 0.34f)
     } else {
-        EditorColors.Accent.copy(alpha = 0.30f)
+        EditorColors.AccentSoft
     }
-    val highlightFg = EditorColors.TextPrimary
+    val highlightFg = if (focusedMatch) EditorColors.TextPrimary else EditorColors.Accent
     val highlighted = remember(entry.text, searchQuery, highlightBg, highlightFg) {
         buildHighlightedSpeechText(
             text = entry.text,
@@ -1330,18 +1316,10 @@ private fun UtteranceTokenChip(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (isFlagged) {
-            Box(
-                modifier = Modifier
-                    .size(5.dp)
-                    .clip(CircleShape)
-                    .background(EditorColors.Warning),
-            )
-        }
         Text(
             text = highlighted,
             color = textColor,
@@ -1350,20 +1328,16 @@ private fun UtteranceTokenChip(
             fontWeight = if (activePlayhead || selected) FontWeight.Medium else FontWeight.Normal,
             textDecoration = when {
                 entry.deleted -> TextDecoration.LineThrough
-                isFlagged -> TextDecoration.Underline
+                isRepeatOnly -> TextDecoration.Underline
                 else -> TextDecoration.None
             },
         )
         if (isFlagged) {
             Text(
-                text = if (entry.isRepeat && !entry.isFiller) tr("重复") else tr("水词"),
-                color = EditorColors.Warning,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(EditorColors.Warning.copy(alpha = 0.16f))
-                    .padding(horizontal = 3.5.dp, vertical = 0.5.dp),
+                text = if (isRepeatOnly) tr("重复") else tr("水词"),
+                color = if (isRepeatOnly) EditorColors.Warning else EditorColors.TextTertiary,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -1384,31 +1358,25 @@ private fun PauseTokenChip(
     DisposableEffect(entry.id) {
         onDispose { latestHoverChange(false) }
     }
-    val shape = RoundedCornerShape(6.dp)
+    val shape = EditorDimens.RadiusControl
     val bg = when {
-        entry.deleted -> EditorColors.Track.copy(alpha = 0.55f)
-        selected -> EditorColors.SnapGuide.copy(alpha = if (EditorColors.isDark) 0.24f else 0.18f)
-        activePlayhead -> EditorColors.AccentSoft
+        entry.deleted -> EditorColors.Track.copy(alpha = 0.5f)
+        selected -> EditorColors.AccentSoft
+        activePlayhead -> EditorColors.Hover
         hovered -> EditorColors.Hover
         else -> EditorColors.Raised.copy(alpha = 0.72f)
     }
-    val border = when {
-        selected -> EditorColors.SnapGuide.copy(alpha = 0.80f)
-        activePlayhead -> EditorColors.Accent.copy(alpha = 0.65f)
-        else -> EditorColors.Divider.copy(alpha = 0.7f)
-    }
     val ink = when {
-        entry.deleted -> EditorColors.TextSecondary.copy(alpha = 0.66f)
-        activePlayhead -> EditorColors.Accent
-        selected -> EditorColors.TextPrimary
-        else -> EditorColors.TextSecondary
+        entry.deleted -> EditorColors.TextTertiary
+        selected || activePlayhead -> EditorColors.Accent
+        else -> EditorColors.TextTertiary
     }
 
     Box(
         modifier = Modifier
             .clip(shape)
             .background(bg)
-            .border(0.7.dp, border, shape)
+            .then(if (selected) Modifier.border(0.8.dp, EditorColors.Accent.copy(alpha = 0.7f), shape) else Modifier)
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(
@@ -1417,13 +1385,13 @@ private fun PauseTokenChip(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = entry.formatLabel(),
             color = ink,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             style = TabularNumberStyle,
             textDecoration = if (entry.deleted) TextDecoration.LineThrough else TextDecoration.None,
             maxLines = 1,
@@ -1431,6 +1399,7 @@ private fun PauseTokenChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SpeechCutSelectionBar(
     summaryText: String,
@@ -1444,15 +1413,15 @@ private fun SpeechCutSelectionBar(
     onUndo: () -> Unit,
     onClearSelection: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = EditorDimens.RadiusControl
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(EditorColors.OverlaySurface)
-            .border(0.8.dp, EditorColors.SnapGuide.copy(alpha = 0.55f), shape)
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+            .background(EditorColors.Raised)
+            .border(0.8.dp, EditorColors.Divider, shape)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1462,7 +1431,7 @@ private fun SpeechCutSelectionBar(
             Text(
                 text = summaryText,
                 color = EditorColors.TextSecondary,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 style = TabularNumberStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1473,7 +1442,7 @@ private fun SpeechCutSelectionBar(
                     modifier = Modifier
                         .size(18.dp)
                         .clip(CircleShape)
-                        .background(EditorColors.Raised)
+                        .background(EditorColors.Hover)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(role = Role.Button, onClick = onClearSelection),
                     contentAlignment = Alignment.Center,
@@ -1487,10 +1456,10 @@ private fun SpeechCutSelectionBar(
                 }
             }
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             SelectionActionButton(
                 icon = Icons.Default.DeleteOutline,
@@ -1499,7 +1468,6 @@ private fun SpeechCutSelectionBar(
                 enabled = canDelete,
                 danger = true,
                 onClick = onDelete,
-                modifier = Modifier.weight(1f),
             )
             SelectionActionButton(
                 icon = Icons.Default.ContentCut,
@@ -1507,7 +1475,6 @@ private fun SpeechCutSelectionBar(
                 tooltip = if (canSplit) tr("在选中口播起止边界处分割时间线片段") else tr("请单选一条未删口播再执行分割"),
                 enabled = canSplit,
                 onClick = onSplit,
-                modifier = Modifier.weight(1f),
             )
             SelectionActionButton(
                 icon = Icons.Default.Refresh,
@@ -1515,7 +1482,6 @@ private fun SpeechCutSelectionBar(
                 tooltip = if (canReRecognize) tr("仅重新识别当前选中区间字幕（保留其余区间）") else tr("当前无法重识选中区间"),
                 enabled = canReRecognize,
                 onClick = onReRecognize,
-                modifier = Modifier.weight(1f),
             )
             SelectionActionButton(
                 icon = Icons.AutoMirrored.Filled.Undo,
@@ -1523,7 +1489,6 @@ private fun SpeechCutSelectionBar(
                 tooltip = if (canUndo) tr("撤销上一步操作 (Ctrl+Z)") else tr("没有可撤销的历史步骤"),
                 enabled = canUndo,
                 onClick = onUndo,
-                modifier = Modifier.weight(1f),
             )
         }
     }
@@ -1541,16 +1506,16 @@ private fun SelectionActionButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(7.dp)
+    val shape = EditorDimens.RadiusControl
     val bg = when {
-        !enabled -> EditorColors.Raised.copy(alpha = 0.45f)
+        !enabled -> EditorColors.Panel.copy(alpha = 0.55f)
         danger && hovered -> EditorColors.Danger.copy(alpha = 0.22f)
-        danger -> EditorColors.Danger.copy(alpha = 0.12f)
+        danger -> EditorColors.Danger.copy(alpha = if (EditorColors.isDark) 0.14f else 0.10f)
         hovered -> EditorColors.Hover
-        else -> EditorColors.Raised
+        else -> EditorColors.Panel
     }
     val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.64f)
+        !enabled -> EditorColors.TextTertiary
         danger -> EditorColors.Danger
         else -> EditorColors.TextPrimary
     }
@@ -1558,15 +1523,9 @@ private fun SelectionActionButton(
         AppTooltip(tooltip) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(26.dp)
+                    .height(28.dp)
                     .clip(shape)
                     .background(bg)
-                    .border(
-                        width = 0.7.dp,
-                        color = if (danger && enabled) EditorColors.Danger.copy(alpha = 0.42f) else EditorColors.Divider,
-                        shape = shape,
-                    )
                     .hoverable(interaction)
                     .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                     .clickable(
@@ -1576,19 +1535,18 @@ private fun SelectionActionButton(
                         role = Role.Button,
                         onClick = onClick,
                     )
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
             ) {
-                Icon(imageVector = icon, contentDescription = label, tint = ink, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(2.dp))
+                Icon(imageVector = icon, contentDescription = null, tint = ink, modifier = Modifier.size(13.dp))
                 Text(
                     text = label,
                     color = ink,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
                 )
             }
         }
@@ -1607,19 +1565,19 @@ private fun SpeechCutSearchBar(
     onFocusChanged: (Boolean) -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(8.dp)
+    val shape = EditorDimens.RadiusControl
     val borderColor by animateColorAsState(
-        targetValue = if (focused) EditorColors.Accent else EditorColors.Divider,
+        targetValue = if (focused) EditorColors.Accent else Color.Transparent,
         animationSpec = tween(AppMotion.QuickDurationMs),
         label = "speech_search_border",
     )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(30.dp)
+            .height(28.dp)
             .clip(shape)
             .background(EditorColors.InputBackground)
-            .border(if (focused) 1.1.dp else 0.7.dp, borderColor, shape)
+            .then(if (focused) Modifier.border(1.dp, borderColor, shape) else Modifier)
             .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1627,7 +1585,7 @@ private fun SpeechCutSearchBar(
         Icon(
             imageVector = Icons.Default.Search,
             contentDescription = null,
-            tint = if (focused) EditorColors.Accent else EditorColors.TextSecondary,
+            tint = if (focused) EditorColors.Accent else EditorColors.TextTertiary,
             modifier = Modifier.size(13.dp),
         )
         BasicTextField(
@@ -1667,7 +1625,7 @@ private fun SpeechCutSearchBar(
                     if (value.isEmpty()) {
                         Text(
                             text = tr("输入关键词快速定位"),
-                            color = EditorColors.TextSecondary,
+                            color = EditorColors.TextTertiary,
                             fontSize = 12.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1746,27 +1704,20 @@ private fun SpeechToolbarChip(
     enabled: Boolean,
     highlighted: Boolean,
     onClick: () -> Unit,
-    warningAccent: Boolean = false,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
-    val shape = RoundedCornerShape(7.dp)
-    val accent = if (warningAccent) EditorColors.Warning else EditorColors.Accent
+    val shape = EditorDimens.RadiusControl
     val bg = when {
         !enabled -> EditorColors.Raised.copy(alpha = 0.50f)
-        highlighted && hovered -> accent.copy(alpha = 0.22f)
-        highlighted -> accent.copy(alpha = if (EditorColors.isDark) 0.14f else 0.12f)
+        highlighted && hovered -> EditorColors.Accent.copy(alpha = 0.22f)
+        highlighted -> EditorColors.AccentSoft
         hovered -> EditorColors.Hover
         else -> EditorColors.Raised
     }
-    val border = when {
-        !enabled -> EditorColors.Divider.copy(alpha = 0.6f)
-        highlighted -> accent.copy(alpha = 0.48f)
-        else -> EditorColors.Divider
-    }
     val ink = when {
-        !enabled -> EditorColors.TextSecondary.copy(alpha = 0.66f)
-        highlighted -> accent
+        !enabled -> EditorColors.TextTertiary
+        highlighted -> EditorColors.Accent
         else -> EditorColors.TextPrimary
     }
     AppTooltip(tooltip) {
@@ -1775,7 +1726,6 @@ private fun SpeechToolbarChip(
                 .height(26.dp)
                 .clip(shape)
                 .background(bg)
-                .border(0.7.dp, border, shape)
                 .hoverable(interaction)
                 .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                 .clickable(
@@ -1798,6 +1748,54 @@ private fun SpeechToolbarChip(
                 style = TabularNumberStyle,
                 maxLines = 1,
             )
+        }
+    }
+}
+
+@Composable
+private fun SpeechFlatActionButton(
+    onClick: () -> Unit,
+    background: Color,
+    hoverBackground: Color,
+    contentColor: Color,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    disabledBackground: Color = EditorColors.Raised.copy(alpha = 0.55f),
+    disabledContentColor: Color = EditorColors.TextTertiary,
+    height: androidx.compose.ui.unit.Dp = 28.dp,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 10.dp,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val bg = when {
+        !enabled -> disabledBackground
+        hovered -> hoverBackground
+        else -> background
+    }
+    val fg = if (enabled) contentColor else disabledContentColor
+    Row(
+        modifier = modifier
+            .height(height)
+            .clip(EditorDimens.RadiusControl)
+            .background(bg)
+            .hoverable(interaction)
+            .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(horizontal = horizontalPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        androidx.compose.runtime.CompositionLocalProvider(
+            androidx.compose.material3.LocalContentColor provides fg,
+        ) {
+            content()
         }
     }
 }
@@ -1987,13 +1985,12 @@ private fun SpeechCutInlineCustomStepper(
         onDispose { currentOnFocusChanged(false) }
     }
 
-    val panelShape = RoundedCornerShape(7.dp)
+    val panelShape = EditorDimens.RadiusControl
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(panelShape)
             .background(EditorColors.Panel)
-            .border(0.7.dp, EditorColors.Accent.copy(alpha = 0.45f), panelShape)
             .padding(horizontal = 6.dp, vertical = 5.dp)
             .testTag("$tagPrefix-custom-row"),
         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -2011,14 +2008,13 @@ private fun SpeechCutInlineCustomStepper(
                 },
                 modifier = Modifier.testTag("$tagPrefix-minus"),
             )
-            val inputShape = RoundedCornerShape(6.dp)
+            val inputShape = EditorDimens.RadiusControl
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .height(24.dp)
                     .clip(inputShape)
                     .background(EditorColors.InputBackground)
-                    .border(0.7.dp, EditorColors.Divider, inputShape)
                     .padding(horizontal = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -2089,7 +2085,7 @@ private fun SpeechCutInlineCustomStepper(
                 },
                 modifier = Modifier.testTag("$tagPrefix-plus"),
             )
-            val applyShape = RoundedCornerShape(6.dp)
+            val applyShape = EditorDimens.RadiusControl
             Box(
                 modifier = Modifier
                     .height(24.dp)
@@ -2124,13 +2120,12 @@ private fun SpeechCutStepperBtn(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(6.dp)
+    val shape = EditorDimens.RadiusControl
     Box(
         modifier = modifier
             .size(24.dp)
             .clip(shape)
             .background(EditorColors.Raised)
-            .border(0.7.dp, EditorColors.Divider, shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -2152,12 +2147,11 @@ private fun CompactOptionPill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val shape = RoundedCornerShape(6.dp)
+    val shape = EditorDimens.RadiusControl
     Box(
         modifier = modifier
             .clip(shape)
             .background(if (selected) EditorColors.AccentSoft else EditorColors.Raised)
-            .border(0.7.dp, if (selected) EditorColors.Accent.copy(alpha = 0.6f) else EditorColors.Divider, shape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -2218,28 +2212,41 @@ private fun SpeechCutEmptyState(
                 textAlign = TextAlign.Center,
             )
             if (hasDeletedOnly) {
-                DesktopSecondaryButton(
+                SpeechFlatActionButton(
                     onClick = onShowDeleted,
-                    contentPadding = PaddingValues(horizontal = 10.dp),
-                    modifier = Modifier.height(28.dp),
+                    background = EditorColors.Raised,
+                    hoverBackground = EditorColors.Hover,
+                    contentColor = EditorColors.TextPrimary,
+                    height = 28.dp,
+                    horizontalPadding = 10.dp,
                 ) {
                     Text(tr("显示已删片段"), fontSize = 12.sp)
                 }
             } else if (hasSegments) {
-                DesktopPrimaryButton(
+                SpeechFlatActionButton(
                     onClick = onRecognizeAll,
                     enabled = !isRecognizing,
-                    contentPadding = PaddingValues(horizontal = 12.dp),
-                    modifier = Modifier.height(30.dp),
+                    background = EditorColors.Accent,
+                    hoverBackground = androidx.compose.ui.graphics.lerp(
+                        EditorColors.Accent,
+                        Color.Black,
+                        if (EditorColors.isDark) 0.08f else 0.14f,
+                    ),
+                    contentColor = EditorColors.OnAccent,
+                    height = 28.dp,
+                    horizontalPadding = 12.dp,
                 ) {
-                    Text(if (isRecognizing) tr("识别中…") else tr("识别全部字幕"), fontSize = 12.sp)
+                    Text(if (isRecognizing) tr("识别中…") else tr("识别全部字幕"), fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
                 if (selectedSegment != null && selectedSegment.isVideo) {
-                    DesktopSecondaryButton(
+                    SpeechFlatActionButton(
                         onClick = { onRecognizeSelected(selectedSegment.segmentId) },
                         enabled = !isRecognizing,
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(28.dp),
+                        background = EditorColors.Raised,
+                        hoverBackground = EditorColors.Hover,
+                        contentColor = EditorColors.TextPrimary,
+                        height = 26.dp,
+                        horizontalPadding = 10.dp,
                     ) {
                         Text(
                             text = tr("仅识别第 {0} 段", selectedSegment.index + 1),

@@ -153,6 +153,7 @@ data class ClipExportOptions(
     val includeNormalDanmaku: Boolean = true,
     val includeSuperChat: Boolean = true,
     val burnGiftBanners: Boolean = true,
+    val canvasSettings: ClipCanvasSettings = ClipCanvasSettings(),
 ) {
     val hasAnyDanmakuLayer: Boolean get() = includeNormalDanmaku || includeSuperChat || burnGiftBanners
 }
@@ -376,7 +377,12 @@ object EditingExportController {
         segmentsForDanmaku: List<ClipSegment> = emptyList(),
     ): String? {
         if (plan !is ExportPlan.Ready) return null
-        val snapshot = plan.copy(slices = plan.slices.toList())
+        val snapshot = plan.copy(
+            slices = plan.slices.toList(),
+            audioSlices = plan.audioSlices.toList(),
+            pipSlices = plan.pipSlices.toList(),
+            textOverlays = plan.textOverlays.toList(),
+        )
         val configSnapshot = MonitorHost.currentConfigOrNull()
         val config = configSnapshot ?: MonitorHost.currentConfigOrNull()
         val resolvedDanmakuStyle = resolveDanmakuStyle(danmakuStyle, configSnapshot)
@@ -398,7 +404,11 @@ object EditingExportController {
             jobFor(projectId)?.let { return it.id }
 
             id = UUID.randomUUID().toString()
-            val inputs = snapshot.slices.map { it.file }.distinct()
+            val inputs = (
+                snapshot.slices.map { it.file } +
+                    snapshot.audioSlices.map { it.file } +
+                    snapshot.pipSlices.map { it.file }
+                ).distinct()
             val exportTemplate = config?.exportFileNameTemplate
                 ?: com.liverec.desktop.core.FileNamingTemplate.DEFAULT_EXPORT_FILE_TEMPLATE
             output = reserveOutput(filmsDir, System.currentTimeMillis(), projectName, exportTemplate)
@@ -435,9 +445,13 @@ object EditingExportController {
                             segments = segmentsForDanmaku,
                             collapseDuplicates = resolvedDanmakuFilter.collapseDuplicates,
                             danmakuFilter = resolvedDanmakuFilter,
+                            danmakuOffsetMillis = resolvedDanmakuStyle.offsetMillis,
                         )
                     }
-                    val burnDanmakuOverlay = danmakuBurn?.overlay?.copy(style = resolvedDanmakuStyle)
+                    // 偏移已在切片阶段计入 items，压制样式归零以免渲染器二次偏移。
+                    val burnDanmakuOverlay = danmakuBurn?.overlay?.copy(
+                        style = resolvedDanmakuStyle.copy(offsetMillis = 0L),
+                    )
                     val outcome = FilmExporter.export(
                         plan = snapshot,
                         output = output,
@@ -454,6 +468,7 @@ object EditingExportController {
                         explicitSubtitles = subtitlesSnapshot,
                         onStage = { stage -> mutate(id) { it.copy(message = stage) } },
                         onProgress = { p -> mutate(id) { it.copy(progress = p) } },
+                        canvasSettings = options?.canvasSettings ?: ClipCanvasSettings(),
                     )
                     when (outcome) {
                         is FilmOutcome.Done -> withContext(NonCancellable) {
@@ -1162,6 +1177,7 @@ object EditingExportController {
         recordingsRoot: File = RecordingStorage.root(),
         danmakuFilter: DanmakuFilterConfig? = null,
         materialOf: ((ClipSource) -> ClipMaterial?)? = null,
+        danmakuOffsetMillis: Long = 0L,
     ): DanmakuBurn {
         if (!options.burnDanmaku) return DanmakuBurn(overlay = null)
         if (!options.hasAnyDanmakuLayer) {
@@ -1173,7 +1189,7 @@ object EditingExportController {
         }
 
         val projection = withContext(Dispatchers.IO) {
-            projectDanmakuForBurn(options, segments, recordingsRoot, danmakuFilter, materialOf)
+            projectDanmakuForBurn(options, segments, recordingsRoot, danmakuFilter, materialOf, danmakuOffsetMillis)
         }
         val cleanFilter = danmakuFilter?.sanitized()
         val filteredScrollingAndSuperChats = when {
@@ -1243,6 +1259,7 @@ object EditingExportController {
         recordingsRoot: File,
         danmakuFilter: DanmakuFilterConfig?,
         materialOf: ((ClipSource) -> ClipMaterial?)?,
+        danmakuOffsetMillis: Long = 0L,
     ): ProjectedBurnDanmaku {
         val cache = mutableMapOf<File, SessionDanmaku>()
         val materialCache = mutableMapOf<ClipSource, ClipMaterial?>()
@@ -1309,17 +1326,20 @@ object EditingExportController {
             val orderedWindows = if (segment.reversed) windows.asReversed() else windows
             var partOffset = projectOffset
             for ((spanStart, start, end) in orderedWindows) {
-                val span = (end - start).coerceAtLeast(0L)
+                val effectiveStart = start - danmakuOffsetMillis
+                val effectiveEnd = end - danmakuOffsetMillis
+                val span = (effectiveEnd - effectiveStart).coerceAtLeast(0L)
                 val windowDur = scaledDurationMillis(span, speed)
+                if (span <= 0L) continue
                 for (item in source.scrollingAndSuperChats) {
                     if (item.kind == DanmakuKind.SUPER_CHAT) {
                         val hold = SuperChatLogic.effectiveHoldMillis(item)
-                        val visibleStart = maxOf(start, item.atMillis)
-                        val visibleEnd = minOf(end, item.atMillis.coerceAtMost(Long.MAX_VALUE - hold) + hold)
+                        val visibleStart = maxOf(effectiveStart, item.atMillis)
+                        val visibleEnd = minOf(effectiveEnd, item.atMillis.coerceAtMost(Long.MAX_VALUE - hold) + hold)
                         if (visibleEnd > visibleStart) {
                             if (segment.reversed) {
-                                val revStart = (end - visibleEnd).coerceIn(0L, span)
-                                val revEnd = (end - visibleStart).coerceIn(revStart, span)
+                                val revStart = (effectiveEnd - visibleEnd).coerceIn(0L, span)
+                                val revEnd = (effectiveEnd - visibleStart).coerceIn(revStart, span)
                                 val atOut = partOffset + scaledOffsetMillis(revStart, speed)
                                 val endOut = minOf(partOffset + windowDur, partOffset + scaledOffsetMillis(revEnd, speed))
                                 if (endOut > atOut) {
@@ -1330,17 +1350,17 @@ object EditingExportController {
                                 }
                             } else {
                                 projectedScrollingAndSuperChats += item.copy(
-                                    atMillis = partOffset + scaledOffsetMillis(visibleStart - start, speed),
+                                    atMillis = partOffset + scaledOffsetMillis(visibleStart - effectiveStart, speed),
                                     holdMillis = scaledDurationMillis(visibleEnd - visibleStart, speed),
                                 )
                             }
                         }
-                    } else if (item.atMillis >= start && item.atMillis < end) {
+                    } else if (item.atMillis >= effectiveStart && item.atMillis < effectiveEnd) {
                         val atOut = if (segment.reversed) {
-                            partOffset + scaledOffsetMillis((end - item.atMillis).coerceIn(0L, span), speed)
+                            partOffset + scaledOffsetMillis((effectiveEnd - item.atMillis).coerceIn(0L, span), speed)
                                 .coerceIn(0L, windowDur)
                         } else {
-                            partOffset + scaledOffsetMillis(item.atMillis - start, speed)
+                            partOffset + scaledOffsetMillis(item.atMillis - effectiveStart, speed)
                         }
                         projectedScrollingAndSuperChats += item.copy(atMillis = atOut)
                     }
@@ -1348,9 +1368,16 @@ object EditingExportController {
                 val spanGifts = if (spanStart == Long.MIN_VALUE) {
                     source.giftBanners
                 } else {
-                    source.giftBanners.filter { it.atMillis in spanStart until end }
+                    val shiftedSpanStart = spanStart - danmakuOffsetMillis
+                    source.giftBanners.filter { it.atMillis in shiftedSpanStart until effectiveEnd }
                 }
-                for (banner in GiftBannerLogic.sliceBannersForClip(spanGifts, start, end, source.platform)) {
+                for (banner in GiftBannerLogic.sliceBannersForClip(
+                    items = spanGifts,
+                    clipStartMs = start,
+                    clipEndMs = end,
+                    sessionPlatform = source.platform,
+                    offsetMillis = danmakuOffsetMillis,
+                )) {
                     // 混合项目没有统一平台；只给依赖会话兜底的旧 B 站礼物补来源。
                     val retainedGift = if (source.platform == PlatformId.BILIBILI && !banner.isGiftBannerEvent()) {
                         // 数量仍由旧文本中「×N」解析，不用 GiftMeta 默认值覆盖。

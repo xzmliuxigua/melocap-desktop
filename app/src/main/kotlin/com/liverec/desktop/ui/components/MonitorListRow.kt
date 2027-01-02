@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -78,15 +79,27 @@ internal fun MonitorListRow(
         status.tone == DesktopStatusTone.Critical -> AppleColors.DangerText
         else -> AppleColors.LabelSecondary
     }
-    val background = when {
-        selected -> AppleColors.AccentSoft
-        !suppressHover && hovered -> AppleColors.CardHover
-        else -> AppleColors.CardBackground
-    }
+    val background by animateColorAsState(
+        targetValue = when {
+            selected -> AppleColors.AccentSoft
+            !suppressHover && hovered -> AppleColors.CardHover
+            else -> AppleColors.CardBackground
+        },
+        animationSpec = AppMotion.quickTween(),
+        label = "monitor_row_bg",
+    )
     // 自定义 Layout 替代逐行 BoxWithConstraints，窗口拉伸期 0 Subcomposition 且首帧列宽与窄窗隐藏头像语义完全一致。
     Box(
         modifier = Modifier.fillMaxWidth()
             .then(if (isDragOverlay) Modifier else Modifier.testTag("monitor-row:${room.id}"))
+            .desktopFluidScale(
+                interaction,
+                enabled = !isDragOverlay && !suppressHover,
+                hoverScale = 1.006f,
+                pressScale = 0.992f,
+                liftDp = (-1.5).dp,
+                joinDock = false,
+            )
             .clip(shape).background(background)
             .keyboardFocusRing(focused, shape)
             .border(1.dp, if (selected) AppleColors.HairlineActive else AppleColors.HairlineBorder, shape),

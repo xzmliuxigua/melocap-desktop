@@ -261,4 +261,118 @@ class ProjectExportPlanTest {
         assertEquals(20_000L, plan.filmMillis)
         assertTrue("应提示已删除分段，实际：${plan.notes}", plan.notes.any { it.contains("已删除分段") })
     }
+
+    @Test
+    fun `多段拼接视频仅首尾切片应用淡入淡出且独立音频自动裁齐到成片时长`() {
+        val seg0 = tempFolder.newFile("p0.flv")
+        val seg1 = tempFolder.newFile("p1.flv")
+        val bgm = tempFolder.newFile("bgm.mp3")
+        val silent = tempFolder.newFile("no_audio.mp4")
+        val videoSeg = ClipSegment.Video(
+            id = "v-multi",
+            source = ClipSource.session("s"),
+            range = ClipRange(0L, 12_000L),
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 2_000L,
+            audioFadeInMillis = 500L,
+            audioFadeOutMillis = 1_500L,
+        )
+        val project = ClipProject(
+            name = "bgm-plan",
+            segments = listOf(videoSeg),
+            audioSegments = listOf(
+                ClipAudioSegment("a1", ClipSource.file("media/bgm.mp3"), ClipRange(0L, 20_000L), startAtMillis = 2_000L, fadeInMillis = 1_000L, fadeOutMillis = 2_000L),
+                ClipAudioSegment("a2", ClipSource.file("media/bgm.mp3"), ClipRange(0L, 5_000L), startAtMillis = 15_000L), // 超出成片末尾
+                ClipAudioSegment("a3", ClipSource.file("media/no_audio.mp4"), ClipRange(0L, 5_000L), startAtMillis = 0L), // 无音轨
+                ClipAudioSegment("a4", ClipSource.file("media/bgm.mp3"), ClipRange(0L, 5_000L), startAtMillis = 0L, muted = true), // 静音跳过
+            ),
+        )
+        val plan = planExport(project) { src ->
+            when (src.ref) {
+                "s" -> ClipMaterial(listOf(part(seg0, 0L, 6_000L), part(seg1, 6_000L, 12_000L)), hasVideo = true, hasAudio = true)
+                "media/bgm.mp3" -> ClipMaterial(listOf(part(bgm, 0L, 20_000L)), hasVideo = false, hasAudio = true)
+                "media/no_audio.mp4" -> ClipMaterial(listOf(part(silent, 0L, 5_000L)), hasVideo = true, hasAudio = false)
+                else -> null
+            }
+        } as ExportPlan.Ready
+
+        assertEquals(2, plan.slices.size)
+        assertEquals(1_000L, plan.slices[0].fadeInMillis)
+        assertEquals(0L, plan.slices[0].fadeOutMillis)
+        assertEquals(500L, plan.slices[0].audioFadeInMillis)
+        assertEquals(0L, plan.slices[0].audioFadeOutMillis)
+        assertEquals(0L, plan.slices[1].fadeInMillis)
+        assertEquals(2_000L, plan.slices[1].fadeOutMillis)
+        assertEquals(0L, plan.slices[1].audioFadeInMillis)
+        assertEquals(1_500L, plan.slices[1].audioFadeOutMillis)
+
+        assertEquals(1, plan.audioSlices.size)
+        val a = plan.audioSlices.single()
+        assertEquals(2_000L, a.atMillis)
+        assertEquals(10_000L, a.durationMillis) // 12_000 - 2_000
+        assertTrue(plan.notes.any { it.contains("自动裁齐") })
+        assertTrue(plan.notes.any { it.contains("不可用或无音轨") })
+    }
+
+    @Test
+    fun `多段视频与图片切片完整透传画面变换与调色参数`() {
+        val seg0 = tempFolder.newFile("t0.flv")
+        val seg1 = tempFolder.newFile("t1.flv")
+        val img = tempFolder.newFile("cover.png")
+        val tr = ClipTransformSettings(scale = 1.2f, offsetX = -0.1f, flipH = true, backgroundMode = ClipBackgroundMode.BLUR)
+        val col = ClipColorAdjust(brightness = 0.15f, saturation = 0.25f)
+        val project = ClipProject(
+            name = "transform-plan",
+            segments = listOf(
+                ClipSegment.Video(id = "v1", source = ClipSource.session("s"), range = ClipRange(0L, 12_000L), transform = tr, colorAdjust = col),
+                ClipSegment.Still(id = "i1", source = ClipSource.file("cover.png"), durationMillis = 3_000L, transform = tr, colorAdjust = col),
+            ),
+        )
+        val plan = planExport(project) { src ->
+            when (src.ref) {
+                "s" -> ClipMaterial(listOf(part(seg0, 0L, 6_000L), part(seg1, 6_000L, 12_000L)), hasVideo = true, hasAudio = true)
+                "cover.png" -> ClipMaterial(listOf(part(img, 0L, 3_000L)), hasVideo = true, hasAudio = false)
+                else -> null
+            }
+        } as ExportPlan.Ready
+        assertEquals(3, plan.slices.size)
+        plan.slices.forEach { slice ->
+            assertEquals(tr, slice.transform)
+            assertEquals(col, slice.colorAdjust)
+        }
+    }
+
+    @Test
+    fun `分离多段录播音频遍历全部分片且规划画中画与自由文字`() {
+        val p0 = tempFolder.newFile("a0.flv")
+        val p1 = tempFolder.newFile("a1.flv")
+        val logo = tempFolder.newFile("logo.png")
+        val project = ClipProject(
+            name = "phase6-plan",
+            segments = listOf(ClipSegment.Video(id = "v0", source = ClipSource.session("s"), range = ClipRange(0L, 12_000L), muted = true)),
+            audioSegments = listOf(ClipAudioSegment(id = "det", source = ClipSource.session("s"), range = ClipRange(0L, 12_000L), startAtMillis = 0L, fadeInMillis = 500L, fadeOutMillis = 600L)),
+            pipOverlays = listOf(ClipPipOverlay(id = "pip1", source = ClipSource.file("logo.png"), startAtMillis = 1_000L, durationMillis = 20_000L)),
+            textOverlays = listOf(
+                ClipTextOverlay(id = "txt1", text = "标题", startAtMillis = 0L, durationMillis = 3_000L),
+                ClipTextOverlay(id = "txt2", text = "隐藏", startAtMillis = 0L, durationMillis = 3_000L, disabled = true),
+            ),
+        )
+        val plan = planExport(project) { src ->
+            when (src.ref) {
+                "s" -> ClipMaterial(listOf(part(p0, 0L, 6_000L), part(p1, 6_000L, 12_000L)), hasVideo = true, hasAudio = true)
+                "logo.png" -> ClipMaterial(listOf(part(logo, 0L, 1_000L)), hasVideo = true, hasAudio = false)
+                else -> null
+            }
+        } as ExportPlan.Ready
+
+        assertEquals(2, plan.audioSlices.size)
+        assertEquals(500L, plan.audioSlices[0].fadeInMillis)
+        assertEquals(0L, plan.audioSlices[0].fadeOutMillis)
+        assertEquals(6_000L, plan.audioSlices[1].atMillis)
+        assertEquals(600L, plan.audioSlices[1].fadeOutMillis)
+        assertEquals(1, plan.pipSlices.size)
+        assertEquals(11_000L, plan.pipSlices[0].durationMillis)
+        assertTrue(plan.pipSlices[0].isStill)
+        assertEquals(1, plan.textOverlays.size)
+    }
 }

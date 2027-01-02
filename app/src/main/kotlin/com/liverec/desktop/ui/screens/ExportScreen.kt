@@ -1,9 +1,13 @@
 package com.liverec.desktop.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ContextMenuArea
 import androidx.compose.foundation.ContextMenuItem
 import androidx.compose.foundation.Image
@@ -303,16 +307,40 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                 }
             }
 
-            if (contentState != MediaLoadState.Ready) {
-                MediaLoadPanel(contentState, "作品", scanError, Modifier.fillMaxWidth().weight(1f),
+            val isWindowResizing = LocalIsWindowResizing.current
+            AnimatedContent(
+                targetState = contentState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                transitionSpec = {
+                    if (isWindowResizing) {
+                        EnterTransition.None togetherWith ExitTransition.None
+                    } else {
+                        fadeIn(AppMotion.quickTween(160)) togetherWith fadeOut(AppMotion.quickExitTween(95))
+                    }
+                },
+                label = "export_load_state",
+            ) { stateNow ->
+            if (stateNow != MediaLoadState.Ready) {
+                MediaLoadPanel(stateNow, "作品", scanError, Modifier.fillMaxSize(),
                     onRetry = { refreshTrigger++ }, onClear = { searchQuery = "" })
             } else {
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    val isWindowResizing = LocalIsWindowResizing.current
+                AnimatedContent(
+                    targetState = viewMode,
+                    modifier = Modifier.fillMaxSize(),
+                    transitionSpec = {
+                        if (isWindowResizing) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else {
+                            AppMotion.tabFadeSpec()
+                        }
+                    },
+                    label = "export_view_mode",
+                ) { activeViewMode ->
+                Box(modifier = Modifier.fillMaxSize()) {
                     LazyVerticalGrid(
                         state = gridState,
                         modifier = Modifier.fillMaxSize().desktopSmoothWheelScroll(gridState),
-                        columns = if (viewMode == MediaViewMode.List) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 350.dp),
+                        columns = if (activeViewMode == MediaViewMode.List) GridCells.Fixed(1) else GridCells.Adaptive(minSize = 350.dp),
                         contentPadding = PaddingValues(end = 10.dp, bottom = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -334,7 +362,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                             items(
                                 items = day.items,
                                 key = { it.file.absolutePath },
-                                contentType = { if (viewMode == MediaViewMode.List) "export_list_item" else "export_grid_card" },
+                                contentType = { if (activeViewMode == MediaViewMode.List) "export_list_item" else "export_grid_card" },
                             ) { item ->
                                 val itemKey = item.canonicalPath
                                 val subJob = subtitleJobs[itemKey]
@@ -360,7 +388,7 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                                         ffmpegPath = ffmpegPath,
                                         refreshKey = fileStamp,
                                         mediaCache = mediaCache,
-                                        compact = viewMode == MediaViewMode.List,
+                                        compact = activeViewMode == MediaViewMode.List,
                                         hasSubtitle = hasSub,
                                         subtitleJob = subJob,
                                         onPlay = { onRequestPlay(playbackRequestOf(item, zone, language)) },
@@ -392,6 +420,8 @@ fun ExportScreen(onRequestPlay: (PlaybackRequest) -> Unit = {}) {
                         modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 2.dp),
                     )
                 }
+                }
+            }
             }
             }
         }

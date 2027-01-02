@@ -347,6 +347,33 @@ class GiftBurnPipelineTest {
         assertFalse(output.exists())
     }
 
+    @Test
+    fun `prepareDanmakuBurn applies offsetMillis before slicing to keep boundary danmaku`() = runBlocking {
+        val dir = writeSession(
+            "offset_room/session",
+            PlatformId.BILIBILI,
+            DanmakuItem(atMillis = 1_000L, text = "入点前偏移进来", user = "观众A", uid = 1L, kind = DanmakuKind.CHAT),
+            DanmakuItem(atMillis = 9_500L, text = "出点前被推走", user = "观众B", uid = 2L, kind = DanmakuKind.CHAT),
+        )
+        val segment = ClipSegment.Video(
+            id = "s-offset",
+            source = ClipSource.session(dir.relativeTo(temp.root).invariantSeparatorsPath),
+            range = ClipRange(3_000L, 10_000L),
+        )
+        // offsetMillis = +2500ms -> effective window = [500, 7500]
+        val prepared = EditingExportController.prepareDanmakuBurn(
+            options = ClipExportOptions(burnDanmaku = true, includeNormalDanmaku = true, includeSuperChat = false, burnGiftBanners = false),
+            segments = listOf(segment),
+            collapseDuplicates = false,
+            recordingsRoot = temp.root,
+            danmakuOffsetMillis = 2_500L,
+        )
+        val items = checkNotNull(prepared.overlay).items
+        assertEquals(listOf("入点前偏移进来"), items.map { it.text })
+        // 1000 - (3000 - 2500) = 500ms
+        assertEquals(listOf(500L), items.map { it.atMillis })
+    }
+
     private fun writeSession(name: String, platform: PlatformId?, vararg items: DanmakuItem): File =
         temp.newFolder(name).also { dir ->
             if (platform != null) {

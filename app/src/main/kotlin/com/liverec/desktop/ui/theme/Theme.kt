@@ -48,53 +48,53 @@ class AppColors(
     val infoText: Color,
 )
 
-// 西瓜清润浅色主题 (Light Mode — 清透冷雾画布衬托浮雕白卡质感)
+// 西瓜清润浅色主题 (Light Mode — 纯净冷雾画布衬托丝绒瓷白悬浮卡质感)
 val LightAppColors = AppColors(
     isDark = false,
-    windowBackground = Color(0xFFF4F6F9),
-    sidebarBackground = Color(0xFFEAEEF4),  // 侧边栏柔和薄荷雾灰
-    cardBackground = Color(0xFFFFFFFF),     // 纯净白浮层卡片
-    subPanelBackground = Color(0xFFF3F6FB), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
-    surfaceElevated = Color(0xFFE3E8EF),
-    surfaceHover = Color(0xFFD6DEE8),
-    hairlineBorder = Color(0xFFD3DAE3),
-    hairlineBorderLight = Color(0xFFB8C3D6),
-    hairlineActive = Color(0x70086B44),
-    labelPrimary = Color(0xFF171F2A),
+    windowBackground = Color(0xFFF3F5F8),
+    sidebarBackground = Color(0xFFEAEEF4),  // 侧边栏柔和雾灰
+    cardBackground = Color(0xFFFFFFFF),     // 纯净瓷白浮层卡片
+    subPanelBackground = Color(0xFFF4F6FA), // 子设置内嵌浅槽（从白卡片内收区分从属关系）
+    surfaceElevated = Color(0xFFE2E7F0),
+    surfaceHover = Color(0xFFD5DDE8),
+    hairlineBorder = Color(0xFFD6DDE7),
+    hairlineBorderLight = Color(0xFFBCC7D8),
+    hairlineActive = Color(0x700B754E),
+    labelPrimary = Color(0xFF141B24),
     labelSecondary = Color(0xFF3A4556),
-    labelTertiary = Color(0xFF4E5968),
-    labelQuaternary = Color(0xFF687385),    // 四级占位弱文本（保证浮层/输入框清晰可读）
-    cardHover = Color(0xFFF6F9FD),
+    labelTertiary = Color(0xFF525E70),
+    labelQuaternary = Color(0xFF6B778A),    // 四级占位弱文本（保证浮层/输入框清晰可读）
+    cardHover = Color(0xFFF7F9FC),
     popoverSurface = Color(0xFCFFFFFF),
     inputWell = Color(0xFFF1F4F9),
     inputWellHover = Color(0xFFF8FAFE),
     inputWellFocused = Color(0xFFFFFFFF),
-    accentHover = Color(0xFF055735),
+    accentHover = Color(0xFF086240),
     infoText = Color(0xFF0956B5),
 )
 
-// 西瓜清润深色主题 (Dark Mode — 对齐移动端极夜墨黑并强化层级边界与可读对比)
+// 西瓜清润深色主题 (Dark Mode — 深邃纯中性黑曜舞台衬托光学玻璃悬浮卡)
 val DarkAppColors = AppColors(
     isDark = true,
-    windowBackground = Color(0xFF0F1116),
-    sidebarBackground = Color(0xFF13141B),  // 侧边栏深炭蓝灰
-    cardBackground = Color(0xFF1A1E26),
-    subPanelBackground = Color(0xFF13151C), // 子设置内嵌深槽（与父卡片形成明确视觉分区）
-    surfaceElevated = Color(0xFF252B35),
-    surfaceHover = Color(0xFF303844),
-    hairlineBorder = Color(0xFF303742),
-    hairlineBorderLight = Color(0xFF46515F),
-    hairlineActive = Color(0x8851D590),
-    labelPrimary = Color(0xFFF4F5F7),       // 高纯度主文字
-    labelSecondary = Color(0xFFC4CCD9),
-    labelTertiary = Color(0xFFA2AEBF),
-    labelQuaternary = Color(0xFF7E8799),    // 占位弱文本（保证深色表面清晰可读）
-    cardHover = Color(0xFF222833),
-    popoverSurface = Color(0xF51D202B),
-    inputWell = Color(0xFF13151D),
-    inputWellHover = Color(0xFF181B25),
-    inputWellFocused = Color(0xFF1E212E),
-    accentHover = Color(0xFF71E3A7),
+    windowBackground = Color(0xFF0C0E14),
+    sidebarBackground = Color(0xFF13141B),  // 侧边栏沉稳炭曜灰
+    cardBackground = Color(0xFF181C24),
+    subPanelBackground = Color(0xFF12151C), // 子设置内嵌深槽（与父卡片形成明确视觉分区）
+    surfaceElevated = Color(0xFF232934),
+    surfaceHover = Color(0xFF2E3644),
+    hairlineBorder = Color(0xFF2A313E),
+    hairlineBorderLight = Color(0xFF3E4858),
+    hairlineActive = Color(0x882EC98A),
+    labelPrimary = Color(0xFFF4F6FA),       // 高纯度主文字
+    labelSecondary = Color(0xFFC2CBD8),
+    labelTertiary = Color(0xFF96A3B6),
+    labelQuaternary = Color(0xFF758196),    // 占位弱文本（保证深色表面清晰可读）
+    cardHover = Color(0xFF202631),
+    popoverSurface = Color(0xF51A1E28),
+    inputWell = Color(0xFF12151D),
+    inputWellHover = Color(0xFF171B24),
+    inputWellFocused = Color(0xFF1D222E),
+    accentHover = Color(0xFF4ADEA0),
     infoText = Color(0xFF60A5FA),
 )
 
@@ -131,21 +131,21 @@ object AppleColors {
     val AccentHover: Color @Composable get() = LocalAppColors.current.accentHover
     val InfoText: Color @Composable get() = LocalAppColors.current.infoText
 
-    // 西瓜皮绿主点缀色 + 在线/录制语义色
-    val AccentLight = Color(0xFF086B44)
-    val AccentDark = Color(0xFF51D590)
-    val SystemGreen = Color(0xFF20B438)
+    // 统一西瓜翡翠点缀色（低饱和高级质感）+ 在线/录制语义色
+    val AccentLight = Color(0xFF0B754E)
+    val AccentDark = Color(0xFF2EC98A)
+    val SystemGreen = Color(0xFF1EAD64)
     val Accent: Color @Composable get() = if (isDark) AccentDark else AccentLight
-    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF16372B) else Color(0xFFDDF2E7)
+    val AccentSoft: Color @Composable get() = if (isDark) Color(0xFF132D24) else Color(0xFFE3F5EC)
     val WarningText: Color @Composable get() = if (isDark) Color(0xFFFFB84D) else Color(0xFF8C4B00)
     val SuccessText: Color @Composable get() = Accent
     val DangerText: Color @Composable get() = if (isDark) Color(0xFFFF7A73) else Color(0xFFB8251C)
-    val SystemRed = Color(0xFFFF453A)
-    val SystemBlue = Color(0xFF0A84FF)
-    val SystemOrange = Color(0xFFFF9F0A)
-    val SystemIndigo = Color(0xFF5E5CE6)
-    val SystemTeal = Color(0xFF40C8E0)
-    val SystemGray = Color(0xFF8E8E93)
+    val SystemRed = Color(0xFFF04438)
+    val SystemBlue = Color(0xFF3B82F6)
+    val SystemOrange = Color(0xFFF59E0B)
+    val SystemIndigo = Color(0xFF6366F1)
+    val SystemTeal = Color(0xFF2DD4BF)
+    val SystemGray = Color(0xFF8E95A5)
 }
 
 /**
@@ -157,8 +157,8 @@ object StatusColors {
     val RecordingBg = Color(0x18FF453A)
 
     val Live = AppleColors.SystemGreen
-    val LiveGlow = Color(0x3330D158)
-    val LiveBg = Color(0x1830D158)
+    val LiveGlow = Color(0x331EAD64)
+    val LiveBg = Color(0x181EAD64)
 
     val Queued = AppleColors.SystemOrange
     val QueuedBg = Color(0x18FF9F0A)
@@ -220,21 +220,34 @@ internal fun resolveDesktopFontFamily(): FontFamily {
 }
 
 val DesktopTypography: androidx.compose.material3.Typography by lazy {
-    fun text(size: Int, height: Int, weight: FontWeight = FontWeight.Normal) = TextStyle(
+    fun text(
+        size: Int,
+        height: Int,
+        weight: FontWeight = FontWeight.Normal,
+        tracking: Float = 0f,
+    ) = TextStyle(
         fontFamily = DesktopFontFamily,
         fontSize = size.sp,
         lineHeight = height.sp,
         fontWeight = weight,
-        letterSpacing = 0.sp,
+        letterSpacing = tracking.sp,
     )
     androidx.compose.material3.Typography(
-        displayLarge = text(42, 52), displayMedium = text(36, 46), displaySmall = text(30, 40),
-        headlineLarge = text(28, 38, FontWeight.Bold),
-        headlineMedium = text(24, 34, FontWeight.Bold), headlineSmall = text(20, 28, FontWeight.Bold),
-        titleLarge = text(18, 26, FontWeight.Bold), titleMedium = text(15, 22, FontWeight.Bold),
-        titleSmall = text(13, 20, FontWeight.Bold),
-        bodyLarge = text(14, 21), bodyMedium = text(13, 20), bodySmall = text(12, 18),
-        labelLarge = text(13, 18), labelMedium = text(12, 17), labelSmall = text(12, 17),
+        displayLarge = text(42, 52, FontWeight.SemiBold, -0.4f),
+        displayMedium = text(36, 46, FontWeight.SemiBold, -0.3f),
+        displaySmall = text(30, 40, FontWeight.SemiBold, -0.25f),
+        headlineLarge = text(28, 38, FontWeight.Bold, -0.25f),
+        headlineMedium = text(24, 34, FontWeight.Bold, -0.2f),
+        headlineSmall = text(20, 28, FontWeight.Bold, -0.15f),
+        titleLarge = text(18, 26, FontWeight.Bold, -0.1f),
+        titleMedium = text(15, 22, FontWeight.SemiBold),
+        titleSmall = text(13, 20, FontWeight.SemiBold),
+        bodyLarge = text(14, 21),
+        bodyMedium = text(13, 20),
+        bodySmall = text(12, 18),
+        labelLarge = text(13, 18, FontWeight.Medium),
+        labelMedium = text(12, 17, FontWeight.Medium),
+        labelSmall = text(12, 17),
     )
 }
 
@@ -246,7 +259,7 @@ val TabularNumberStyle = TextStyle(
 private val DarkMaterialColorScheme = darkColorScheme(
     primary = AppleColors.AccentDark,
     secondary = AppleColors.AccentDark,
-    onPrimary = Color(0xFF051C0B),
+    onPrimary = Color(0xFF042216),
     background = DarkAppColors.windowBackground,
     onBackground = DarkAppColors.labelPrimary,
     surface = DarkAppColors.cardBackground,

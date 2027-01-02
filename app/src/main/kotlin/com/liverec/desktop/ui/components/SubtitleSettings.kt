@@ -1,5 +1,6 @@
 package com.liverec.desktop.ui.components
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,7 +32,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -99,8 +99,6 @@ import com.liverec.desktop.ui.theme.TabularNumberStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import javax.swing.JFileChooser
-import javax.swing.filechooser.FileNameExtensionFilter
 
 enum class SubtitleSettingsRoute {
     OVERVIEW,
@@ -168,108 +166,91 @@ fun SubtitleSettings(
         onRouteChange = onRouteChange,
         onStartSubtitleGuide = onStartSubtitleGuide,
         onImportRuntime = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)")
-                fileSelectionMode = JFileChooser.FILES_AND_DIRECTORIES
-                fileFilter = FileNameExtensionFilter(
-                    I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
-                    "exe", "zip", "gz", "tgz", "tar", "bz2",
-                )
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
-                scope.launch {
-                    busyAction = true
-                    try {
-                        message = runCatching {
-                            val dst = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
-                            I18nCatalog.format(language, "已导入本地引擎：{0}", dst.name)
-                        }.getOrElse { I18nCatalog.format(language, "导入失败：{0}", it.message.orEmpty()) }
-                    } finally {
-                        busyAction = false
-                        refresh++
-                    }
+            val chosen = DesktopNativeFileDialog.pickFileOrDirectory(
+                title = I18nCatalog.tr(language, "选择离线识别引擎 (.exe / .zip / .tar.gz / 引擎目录)"),
+                extensions = listOf("exe", "zip", "gz", "tgz", "tar", "bz2"),
+                filterDescription = I18nCatalog.tr(language, "离线引擎 (*.exe, *.zip, *.tar.gz, *.tar.bz2) 或引擎目录"),
+            ) ?: return@SubtitleSettingsContent
+            scope.launch {
+                busyAction = true
+                try {
+                    message = runCatching {
+                        val dst = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importRuntime(chosen) }
+                        I18nCatalog.format(language, "已导入本地引擎：{0}", dst.name)
+                    }.getOrElse { I18nCatalog.format(language, "导入失败：{0}", it.message.orEmpty()) }
+                } finally {
+                    busyAction = false
+                    refresh++
                 }
             }
         },
         onImportModelArchive = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)")
-                fileSelectionMode = JFileChooser.FILES_ONLY
-                fileFilter = FileNameExtensionFilter(
-                    I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
-                    "zip", "gz", "tgz", "tar", "bz2",
-                )
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
-                scope.launch {
-                    busyAction = true
-                    message = I18nCatalog.tr(language, "正在解压导入模型压缩包…")
-                    try {
-                        val targetId = latestConfig.subtitleModel.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID }
-                        val res = LocalAsrArchiveImporter.importFromArchive(
-                            archiveFile = chosen,
-                            rootDir = BuiltInSubtitleRuntime.root(),
-                            targetModelId = targetId,
-                            onProgress = { msg -> message = I18nCatalog.tr(language, msg) },
-                        )
-                        message = when (res) {
-                            is ModelImportResult.Success -> {
-                                val cur = latestConfig
-                                onConfigChange(
-                                    syncLegacySubtitleFields(
-                                        cur.copy(
-                                            subtitleModel = cur.subtitleModel.copy(
-                                                asrLocalModelId = res.modelId,
-                                            ),
+            val chosen = DesktopNativeFileDialog.pickOpenFile(
+                title = I18nCatalog.tr(language, "选择离线模型压缩包 (.zip / .tar.gz / .tar.bz2)"),
+                extensions = listOf("zip", "gz", "tgz", "tar", "bz2"),
+                filterDescription = I18nCatalog.tr(language, "模型压缩包 (*.zip, *.tar.gz, *.tgz, *.tar, *.tar.bz2)"),
+            ) ?: return@SubtitleSettingsContent
+            scope.launch {
+                busyAction = true
+                message = I18nCatalog.tr(language, "正在解压导入模型压缩包…")
+                try {
+                    val targetId = latestConfig.subtitleModel.asrLocalModelId.ifBlank { LocalAsrModelCatalog.DEFAULT_MODEL_ID }
+                    val res = LocalAsrArchiveImporter.importFromArchive(
+                        archiveFile = chosen,
+                        rootDir = BuiltInSubtitleRuntime.root(),
+                        targetModelId = targetId,
+                        onProgress = { msg -> message = I18nCatalog.tr(language, msg) },
+                    )
+                    message = when (res) {
+                        is ModelImportResult.Success -> {
+                            val cur = latestConfig
+                            onConfigChange(
+                                syncLegacySubtitleFields(
+                                    cur.copy(
+                                        subtitleModel = cur.subtitleModel.copy(
+                                            asrLocalModelId = res.modelId,
                                         ),
                                     ),
-                                )
-                                I18nCatalog.format(language, "已导入模型「{0}」（{1} 个文件）", I18nCatalog.tr(language, res.modelName), res.fileCount)
-                            }
-                            is ModelImportResult.Failure -> I18nCatalog.format(language, "导入失败：{0}", I18nCatalog.tr(language, res.reason))
+                                ),
+                            )
+                            I18nCatalog.format(language, "已导入模型「{0}」（{1} 个文件）", I18nCatalog.tr(language, res.modelName), res.fileCount)
                         }
-                    } finally {
-                        busyAction = false
-                        refresh++
+                        is ModelImportResult.Failure -> I18nCatalog.format(language, "导入失败：{0}", I18nCatalog.tr(language, res.reason))
                     }
+                } finally {
+                    busyAction = false
+                    refresh++
                 }
             }
         },
         onImportModelFile = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择本地离线语音模型 (.bin / .gguf / .onnx)")
-                fileSelectionMode = JFileChooser.FILES_ONLY
-                fileFilter = FileNameExtensionFilter(I18nCatalog.tr(language, "语音模型文件 (*.bin, *.gguf, *.onnx)"), "bin", "gguf", "onnx")
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
-                scope.launch {
-                    busyAction = true
-                    try {
-                        message = runCatching {
-                            val dst = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importModel(chosen) }
-                            val cur = latestConfig
-                            if (cur.subtitleAsrModel.isBlank()) {
-                                onConfigChange(syncLegacySubtitleFields(cur.copy(subtitleAsrModel = dst.name, subtitleModel = cur.subtitleModel.copy(asrLocalModelId = dst.name))))
-                            }
-                            I18nCatalog.format(language, "已导入模型：{0}", dst.name)
-                        }.getOrElse { I18nCatalog.format(language, "导入模型失败：{0}", it.message.orEmpty()) }
-                    } finally {
-                        busyAction = false
-                        refresh++
-                    }
+            val chosen = DesktopNativeFileDialog.pickOpenFile(
+                title = I18nCatalog.tr(language, "选择本地离线语音模型 (.bin / .gguf / .onnx)"),
+                extensions = listOf("bin", "gguf", "onnx"),
+                filterDescription = I18nCatalog.tr(language, "语音模型文件 (*.bin, *.gguf, *.onnx)"),
+            ) ?: return@SubtitleSettingsContent
+            scope.launch {
+                busyAction = true
+                try {
+                    message = runCatching {
+                        val dst = withContext(Dispatchers.IO) { BuiltInSubtitleRuntime.importModel(chosen) }
+                        val cur = latestConfig
+                        if (cur.subtitleAsrModel.isBlank()) {
+                            onConfigChange(syncLegacySubtitleFields(cur.copy(subtitleAsrModel = dst.name, subtitleModel = cur.subtitleModel.copy(asrLocalModelId = dst.name))))
+                        }
+                        I18nCatalog.format(language, "已导入模型：{0}", dst.name)
+                    }.getOrElse { I18nCatalog.format(language, "导入模型失败：{0}", it.message.orEmpty()) }
+                } finally {
+                    busyAction = false
+                    refresh++
                 }
             }
         },
         onImportModelDir = {
-            val chooser = JFileChooser().apply {
-                dialogTitle = I18nCatalog.tr(language, "选择本地模型目录（如 Sherpa-ONNX SenseVoice 文件夹）")
-                fileSelectionMode = JFileChooser.DIRECTORIES_ONLY
-            }
-            if (chooser.showOpenDialog(null) == JFileChooser.APPROVE_OPTION) {
-                val chosen = chooser.selectedFile ?: return@SubtitleSettingsContent
+            val chosen = DesktopNativeFileDialog.pickDirectory(
+                title = I18nCatalog.tr(language, "选择本地模型目录（如 Sherpa-ONNX SenseVoice 文件夹）"),
+            )
+            if (chosen != null) {
                 scope.launch {
                     busyAction = true
                     try {
@@ -447,9 +428,10 @@ fun SubtitleSettings(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Checkbox(
+                DesktopCheckbox(
                     checked = clearGlossaryOnUninstall,
                     onCheckedChange = { if (!busyAction) clearGlossaryOnUninstall = it },
+                    enabled = !busyAction,
                 )
                 Text(
                     tr("同时清空专业术语表（{0} 条 / {1}）", state.storage.glossaryTermCount, Format.formatBytes(state.storage.glossaryBytes)),
@@ -545,7 +527,14 @@ fun SubtitleSettingsContent(
         return
     }
 
-    when (route) {
+    AnimatedContent(
+        targetState = route,
+        transitionSpec = {
+            AppMotion.drillTransitionSpec(isForward = targetState.ordinal >= initialState.ordinal)
+        },
+        label = "subtitle_settings_route_transition",
+    ) { activeRoute ->
+    when (activeRoute) {
         SubtitleSettingsRoute.OVERVIEW -> SubtitleOverviewContent(
             config = config,
             state = state,
@@ -700,6 +689,7 @@ fun SubtitleSettingsContent(
             legacyPrompt = config.subtitleModel.glossaryPrompt,
             onBack = { navigateTo(SubtitleSettingsRoute.CORE_ENGINE) },
         )
+    }
     }
 }
 

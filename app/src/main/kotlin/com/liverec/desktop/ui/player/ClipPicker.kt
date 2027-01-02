@@ -32,6 +32,7 @@ import com.liverec.desktop.editing.ClipRange
 import com.liverec.desktop.player.formatDanmakuStyleBrief
 import com.liverec.desktop.translate.formatStyleSummary
 import com.liverec.desktop.ui.Format
+import com.liverec.desktop.ui.components.DesktopCheckbox
 import com.liverec.desktop.ui.components.DesktopGhostButton
 import com.liverec.desktop.ui.components.DesktopModalDialog
 import com.liverec.desktop.ui.components.DesktopPrimaryButton
@@ -362,7 +363,7 @@ fun TimelineBar(
                     .width(with(density) { w.toDp() })
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(4.dp))
-                    .background(AppleColors.SystemGreen.copy(alpha = 0.85f))
+                    .background(AppleColors.Accent.copy(alpha = 0.85f))
                     .then(
                         if (current) Modifier.border(1.5.dp, Color.White, RoundedCornerShape(4.dp))
                         else Modifier,
@@ -397,8 +398,8 @@ fun TimelineBar(
                         .width(with(density) { w.toDp() })
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(4.dp))
-                        .background(AppleColors.SystemGreen.copy(alpha = 0.35f))
-                        .border(1.dp, AppleColors.SystemGreen, RoundedCornerShape(4.dp)),
+                        .background(AppleColors.Accent.copy(alpha = 0.35f))
+                        .border(1.dp, AppleColors.Accent, RoundedCornerShape(4.dp)),
                 )
             }
         }
@@ -713,14 +714,14 @@ fun ClipConfirmDialog(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = if (hasDanmaku) Modifier.clickable { onBurnChange(!burnDanmaku) } else Modifier,
+                modifier = if (hasDanmaku) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onBurnChange(!burnDanmaku) } else Modifier,
             ) {
-                Checkbox(
+                DesktopCheckbox(
                     checked = burnDanmaku && hasDanmaku,
                     onCheckedChange = onBurnChange,
                     enabled = hasDanmaku,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = when {
                         hasDanmaku -> tr("将普通滚动弹幕烧录进画面（需重编码）")
@@ -734,14 +735,14 @@ fun ClipConfirmDialog(
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = if (hasSuperChat) Modifier.clickable { onBurnSuperChatChange(!burnSuperChat) } else Modifier,
+                modifier = if (hasSuperChat) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onBurnSuperChatChange(!burnSuperChat) } else Modifier,
             ) {
-                Checkbox(
+                DesktopCheckbox(
                     checked = burnSuperChat && hasSuperChat,
                     onCheckedChange = onBurnSuperChatChange,
                     enabled = hasSuperChat,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = when {
                         hasSuperChat -> tr("将醒目留言（SC）烧录进画面（按当前样式位置）")
@@ -756,17 +757,17 @@ fun ClipConfirmDialog(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = if (hasGiftBanners) {
-                    Modifier.clickable { onBurnGiftBannersChange(!burnGiftBanners) }
+                    Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onBurnGiftBannersChange(!burnGiftBanners) }
                 } else {
                     Modifier
                 },
             ) {
-                Checkbox(
+                DesktopCheckbox(
                     checked = effectiveBurnGiftBanners,
                     onCheckedChange = onBurnGiftBannersChange,
                     enabled = hasGiftBanners,
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = when {
                         hasGiftBanners -> tr("将礼物与大航海横幅烧录进画面（右下角渐变横幅）")
@@ -813,14 +814,14 @@ fun ClipConfirmDialog(
             if (hasSubtitles) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { onBurnSubtitlesChange(!burnSubtitles) },
+                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onBurnSubtitlesChange(!burnSubtitles) },
                 ) {
-                    Checkbox(
+                    DesktopCheckbox(
                         checked = burnSubtitles,
                         onCheckedChange = onBurnSubtitlesChange,
                         enabled = true,
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (allowSubtitleTools) {
                             tr("将字幕烧录进画面（按当前自定义位置与样式硬编码）")
@@ -836,17 +837,17 @@ fun ClipConfirmDialog(
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = if (canAutoRecognizeSubtitles) {
-                            Modifier.clickable { onAutoRecognizeSubtitlesChange(!autoRecognizeSubtitles) }
+                            Modifier.pointerHoverIcon(PointerIcon.Hand).clickable { onAutoRecognizeSubtitlesChange(!autoRecognizeSubtitles) }
                         } else {
                             Modifier
                         },
                     ) {
-                        Checkbox(
+                        DesktopCheckbox(
                             checked = effectiveAutoRecognizeSub,
                             onCheckedChange = onAutoRecognizeSubtitlesChange,
                             enabled = canAutoRecognizeSubtitles,
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(8.dp))
                         Text(
                             text = if (canAutoRecognizeSubtitles) {
                                 tr("识别所选片段字幕并烧录进画面（需重编码）")

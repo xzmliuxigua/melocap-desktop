@@ -1,11 +1,17 @@
 package com.liverec.desktop.ui.player
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.ScrollState
@@ -26,10 +33,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -54,8 +57,18 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.liverec.desktop.ui.components.AppMotion
+import com.liverec.desktop.ui.components.DesktopSlider
+import com.liverec.desktop.ui.components.DesktopSwitch
+import com.liverec.desktop.ui.components.DockPreset
+import com.liverec.desktop.ui.components.DockScope
+import com.liverec.desktop.ui.components.animateHoverWash
+import com.liverec.desktop.ui.components.desktopFluidScale
+import com.liverec.desktop.ui.components.dockPointerTrack
+import com.liverec.desktop.ui.components.resolveSegmentedIndex
 import com.liverec.desktop.danmaku.DanmakuChatLayout
 import com.liverec.desktop.danmaku.DanmakuFilter
 import com.liverec.desktop.danmaku.DanmakuLayout
@@ -146,45 +159,45 @@ private fun currentSidebarPalette(): SidebarPalette {
     return remember(isDark, editorAccent, editorAccentSoft, onAccent, danger) {
         if (isDark) {
             SidebarPalette(
-                sidebarBg = Color(0xFF0F1219),
-                cardBg = Color(0xFF1A1F2B),
-                cardBorder = Color(0xFF30394C),
-                tabTrackBg = Color(0xFF141822),
-                chipBg = Color(0xFF252C3C),
-                chipBorder = Color(0xFF3B455C),
-                chipText = Color(0xFFF2F5FB),
-                chipSelectedBg = Color(0xFF153825),
-                chipSelectedBorder = Color(0xFF3FD97A).copy(alpha = 0.72f),
-                accent = Color(0xFF56E38B),
+                sidebarBg = Color(0xFF0D1017),
+                cardBg = Color(0xFF161A23),
+                cardBorder = Color(0xFF28303F),
+                tabTrackBg = Color(0xFF12151E),
+                chipBg = Color(0xFF202634),
+                chipBorder = Color(0xFF323B4E),
+                chipText = Color(0xFFEFF3FA),
+                chipSelectedBg = editorAccentSoft,
+                chipSelectedBorder = editorAccent.copy(alpha = 0.44f),
+                accent = editorAccent,
                 onAccent = onAccent,
-                textPrimary = Color(0xFFF7F9FC),
-                sectionTitle = Color(0xFFE7EDF6),
-                textSecondary = Color(0xFFC2CAD8),
-                inputBg = Color(0xFF121621),
-                inputBorder = Color(0xFF364056),
-                placeholder = Color(0xFF939EB2),
-                sliderInactive = Color(0xFF2E3648),
+                textPrimary = Color(0xFFF4F6FA),
+                sectionTitle = Color(0xFFE2E8F2),
+                textSecondary = Color(0xFFB6C0D1),
+                inputBg = Color(0xFF11141D),
+                inputBorder = Color(0xFF2F384B),
+                placeholder = Color(0xFF8692A8),
+                sliderInactive = Color(0xFF2A3243),
                 danger = danger,
             )
         } else {
             SidebarPalette(
-                sidebarBg = Color(0xFFF1F4F9),
+                sidebarBg = Color(0xFFF3F5F8),
                 cardBg = Color(0xFFFFFFFF),
-                cardBorder = Color(0xFFC9D2E0),
-                tabTrackBg = Color(0xFFE6EBF3),
-                chipBg = Color(0xFFEBF0F7),
-                chipBorder = Color(0xFFC4CEDE),
-                chipText = Color(0xFF141A24),
+                cardBorder = Color(0xFFD6DDE7),
+                tabTrackBg = Color(0xFFE7ECF3),
+                chipBg = Color(0xFFEDF1F7),
+                chipBorder = Color(0xFFCFD7E4),
+                chipText = Color(0xFF141B24),
                 chipSelectedBg = editorAccentSoft,
-                chipSelectedBorder = editorAccent.copy(alpha = 0.55f),
+                chipSelectedBorder = editorAccent.copy(alpha = 0.42f),
                 accent = editorAccent,
                 onAccent = onAccent,
-                textPrimary = Color(0xFF111620),
-                sectionTitle = Color(0xFF1D2636),
-                textSecondary = Color(0xFF475266),
-                inputBg = Color(0xFFF7F9FC),
-                inputBorder = Color(0xFFBFCADB),
-                placeholder = Color(0xFF616D82),
+                textPrimary = Color(0xFF141B24),
+                sectionTitle = Color(0xFF1F2937),
+                textSecondary = Color(0xFF475264),
+                inputBg = Color(0xFFF6F8FB),
+                inputBorder = Color(0xFFC9D2E0),
+                placeholder = Color(0xFF647084),
                 sliderInactive = Color(0xFFD7DFEB),
                 danger = danger,
             )
@@ -318,6 +331,8 @@ fun PlayerAdjustSidebar(
                         lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,
                     )
+                    val closeInteraction = remember { MutableInteractionSource() }
+                    val closeHovered by closeInteraction.collectIsHoveredAsState()
                     Text(
                         text = tr("收起"),
                         fontFamily = DesktopFontFamily,
@@ -326,81 +341,137 @@ fun PlayerAdjustSidebar(
                         lineHeight = 18.sp,
                         fontWeight = FontWeight.Medium,
                         modifier = Modifier
+                            .desktopFluidScale(closeInteraction, hoverScale = 1.07f, pressScale = 0.94f)
                             .clip(RoundedCornerShape(6.dp))
+                            .background(animateHoverWash(hovered = closeHovered, tint = palette.accent, tintAlpha = 0.12f))
                             .pointerHoverIcon(PointerIcon.Hand)
-                            .clickable { onDismiss() }
+                            .clickable(interactionSource = closeInteraction, indication = null) { onDismiss() }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                             .testTag("player-sidebar-close"),
                     )
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.tabTrackBg)
-                        .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    availableTabs.forEach { tab ->
-                        val selected = localTab == tab
-                        val localizedTab = tr(tab.label)
-                        val tabText = if (tab == PlayerSettingsTab.FILTER && activeFilterCount > 0) {
-                            "$localizedTab·$activeFilterCount"
-                        } else {
-                            localizedTab
-                        }
+                DockScope(preset = DockPreset.TabStrip) { tabDock ->
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(palette.tabTrackBg)
+                            .border(0.8.dp, palette.cardBorder, RoundedCornerShape(10.dp))
+                            .padding(3.dp)
+                            .dockPointerTrack(tabDock),
+                    ) {
+                        val gap = 4.dp
+                        val count = availableTabs.size.coerceAtLeast(1)
+                        val slotWidth = ((maxWidth - gap * (count - 1)) / count).coerceAtLeast(0.dp)
+                        val selectedIndex = resolveSegmentedIndex(availableTabs.size, availableTabs.indexOf(localTab))
+                        val indicatorOffsetState = animateDpAsState(
+                            targetValue = (slotWidth + gap) * selectedIndex,
+                            animationSpec = AppMotion.ControlSpring,
+                            label = "player_settings_tab_indicator",
+                        )
+                        val tabPillShape = RoundedCornerShape(7.dp)
                         Box(
                             modifier = Modifier
-                                .weight(1f)
+                                .offset { IntOffset(indicatorOffsetState.value.roundToPx(), 0) }
+                                .width(slotWidth)
                                 .height(34.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(if (selected) palette.chipSelectedBg else Color.Transparent)
-                                .border(
-                                    width = if (selected) 0.8.dp else 0.dp,
-                                    color = if (selected) palette.chipSelectedBorder else Color.Transparent,
-                                    shape = RoundedCornerShape(7.dp),
-                                )
-                                .pointerHoverIcon(PointerIcon.Hand)
-                                .clickable {
-                                    localTab = tab
-                                    onActiveTabChange(tab)
-                                }
-                                .testTag("player-settings-tab-${tab.name}"),
-                            contentAlignment = Alignment.Center,
+                                .clip(tabPillShape)
+                                .background(palette.chipSelectedBg)
+                                .border(0.8.dp, palette.chipSelectedBorder, tabPillShape),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(gap),
                         ) {
-                            Text(
-                                text = tabText,
-                                style = TabularNumberStyle.copy(fontFamily = DesktopFontFamily),
-                                fontSize = 13.sp,
-                                lineHeight = 18.sp,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) palette.accent else palette.textSecondary,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            availableTabs.forEach { tab ->
+                                val selected = localTab == tab
+                                val interaction = remember(tab) { MutableInteractionSource() }
+                                val hovered by interaction.collectIsHoveredAsState()
+                                val localizedTab = tr(tab.label)
+                                val tabText = if (tab == PlayerSettingsTab.FILTER && activeFilterCount > 0) {
+                                    "$localizedTab·$activeFilterCount"
+                                } else {
+                                    localizedTab
+                                }
+                                val ink by animateColorAsState(
+                                    targetValue = when {
+                                        selected -> palette.accent
+                                        hovered -> palette.textPrimary
+                                        else -> palette.textSecondary
+                                    },
+                                    animationSpec = AppMotion.quickTween(),
+                                    label = "player_settings_tab_ink_${tab.name}",
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(34.dp)
+                                        .desktopFluidScale(
+                                            interaction,
+                                            hoverScale = 1.04f,
+                                            pressScale = 0.96f,
+                                            liftDp = 0.dp,
+                                            dockScaleCap = 1.055f,
+                                        )
+                                        .clip(tabPillShape)
+                                        .background(
+                                            animateHoverWash(
+                                                hovered = hovered && !selected,
+                                                lightAlpha = 0.05f,
+                                                darkAlpha = 0.07f,
+                                            ),
+                                        )
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable(interactionSource = interaction, indication = null) {
+                                            localTab = tab
+                                            onActiveTabChange(tab)
+                                        }
+                                        .testTag("player-settings-tab-${tab.name}"),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tabText,
+                                        style = TabularNumberStyle.copy(fontFamily = DesktopFontFamily),
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        color = ink,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                val activeScroll = when (localTab) {
+                AnimatedContent(
+                    targetState = localTab,
+                    transitionSpec = {
+                        AppMotion.tabFadeSpec(
+                            direction = targetState.ordinal.compareTo(initialState.ordinal),
+                        )
+                    },
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    label = "player_settings_tab_body",
+                ) { activeTab ->
+                val activeScroll = when (activeTab) {
                     PlayerSettingsTab.DANMAKU -> scrollState
                     PlayerSettingsTab.FILTER -> filterScrollState
                     PlayerSettingsTab.SUBTITLE -> subtitleScrollState
                 }
                 Column(
                     modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
+                        .fillMaxSize()
                         .verticalScroll(activeScroll),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    when (localTab) {
+                    when (activeTab) {
                         PlayerSettingsTab.DANMAKU -> {
                             PlayerDanmakuStyleBody(
                                 danmakuOn = danmakuOn,
@@ -447,6 +518,7 @@ fun PlayerAdjustSidebar(
                         }
                     }
                     Spacer(modifier = Modifier.height(14.dp))
+                }
                 }
             }
         }
@@ -1781,18 +1853,15 @@ private fun SheetSlider(
     modifier: Modifier = Modifier,
 ) {
     val palette = currentSidebarPalette()
-    Slider(
+    DesktopSlider(
         value = value.coerceIn(valueRange.start, valueRange.endInclusive),
         onValueChange = onValueChange,
         valueRange = valueRange,
-        colors = SliderDefaults.colors(
-            thumbColor = palette.accent,
-            activeTrackColor = palette.accent,
-            inactiveTrackColor = palette.sliderInactive,
-        ),
+        activeTrackColor = palette.accent,
+        inactiveTrackColor = palette.sliderInactive,
         modifier = modifier
             .fillMaxWidth()
-            .height(28.dp),
+            .height(26.dp),
     )
 }
 
@@ -1881,17 +1950,9 @@ private fun SheetSwitch(
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val palette = currentSidebarPalette()
-    Switch(
+    DesktopSwitch(
         checked = checked,
         onCheckedChange = onCheckedChange,
-        colors = SwitchDefaults.colors(
-            checkedThumbColor = palette.onAccent,
-            checkedTrackColor = palette.accent,
-            uncheckedThumbColor = palette.textSecondary,
-            uncheckedTrackColor = palette.sliderInactive,
-            uncheckedBorderColor = palette.chipBorder,
-        ),
         modifier = modifier,
     )
 }

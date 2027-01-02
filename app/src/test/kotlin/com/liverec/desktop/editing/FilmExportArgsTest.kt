@@ -269,4 +269,227 @@ class FilmExportArgsTest {
         )
         assertTrue("应提取 NVENC 具体报错，实际：$summary", summary?.contains("OpenEncodeSessionEx") == true)
     }
+
+    @Test
+    fun `淡入淡出与独立音频混音滤镜顺序正确且字幕输入下标后移`() {
+        val vSlice = ExportSlice(
+            file = File("v.mp4"),
+            inMillis = 0L,
+            outMillis = 10_000L,
+            atMillis = 0L,
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 2_000L,
+            audioFadeInMillis = 500L,
+            audioFadeOutMillis = 1_500L,
+        )
+        val bgm = ExportAudioSlice(
+            file = File("bgm.mp3"),
+            inMillis = 1_000L,
+            outMillis = 7_000L,
+            atMillis = 2_000L,
+            volume = 0.5f,
+            fadeInMillis = 1_000L,
+            fadeOutMillis = 1_500L,
+        )
+        val plan = ExportPlan.Ready(
+            slices = listOf(vSlice),
+            notes = emptyList(),
+            filmMillis = 10_000L,
+            estimatedBytes = 0L,
+            audioSlices = listOf(bgm),
+        )
+        val args = buildExportArgs(
+            plan = plan,
+            shapes = listOf(SliceShape(1280, 720, 30.0, true, true)),
+            canvas = canvas,
+            encoder = GpuEncoder.CPU,
+            output = out,
+            subtitleFile = File("sub.srt"),
+            subtitleMode = "soft",
+        )
+        val graph = args[args.indexOf("-filter_complex") + 1]
+        assertTrue("视频应带 fade=t=in 与 fade=t=out：$graph", graph.contains("fade=t=in:st=0:d=1.000,fade=t=out:st=8.000:d=2.000[v0]"))
+        assertTrue("主音频应带 afade=t=in 与 afade=t=out：$graph", graph.contains("afade=t=in:st=0:d=0.500,afade=t=out:st=8.500:d=1.500[a0]"))
+        val bgmFadeIdx = graph.indexOf("afade=t=in:st=0:d=1.000")
+        val bgmDelayIdx = graph.indexOf("adelay=2000|2000")
+        assertTrue("BGM afade 必须在 adelay 之前：$graph", bgmFadeIdx in 0 until bgmDelayIdx)
+        assertTrue("amix 必须禁用归一化且防跳音：$graph", graph.contains("amix=inputs=2:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.99:level=disabled[aout]"))
+        assertTrue("软字幕输入下标应为 2（0=视频, 1=BGM）：$args", args.contains("2:s:0"))
+    }
+
+    @Test
+    fun `画幅规格与画质CRF正确写入FFmpeg参数`() {
+        val portraitCanvas = canvasOf(
+            listOf(SliceShape(1920, 1080, 30.0, true, true)),
+            ClipCanvasSettings(
+                aspectRatio = ClipAspectRatio.PORTRAIT_9_16,
+                resolution = ClipResolutionPreset.P1080,
+                fps = ClipFpsPreset.FPS60,
+                quality = ClipExportQuality.ULTRA,
+            ),
+        )
+        assertEquals(1080, portraitCanvas.width)
+        assertEquals(1920, portraitCanvas.height)
+        assertEquals(60.0, portraitCanvas.fps, 0.001)
+        val args = buildExportArgs(
+            plan = ready(videoSlice("a.mp4", 0L, 2_000L)),
+            shapes = listOf(SliceShape(1920, 1080, 30.0, true, true)),
+            canvas = portraitCanvas,
+            encoder = GpuEncoder.CPU,
+            output = out,
+            qualityCrf = ClipExportQuality.ULTRA.crf,
+        )
+        val crfIdx = args.indexOf("-crf")
+        assertTrue("应写入超清 CRF=16：$args", crfIdx >= 0 && args[crfIdx + 1] == "16")
+    }
+
+    @Test
+    fun `画面变换模糊背景与基础调色正确生成FFmpeg滤镜链`() {
+        val colorOnly = ExportSlice(
+            file = File("v.mp4"),
+            inMillis = 0L,
+            outMillis = 5_000L,
+            atMillis = 0L,
+            colorAdjust = ClipColorAdjust(brightness = 0.2f, contrast = 0.3f, saturation = -0.2f, temperature = 0.5f, sharpen = 0.5f),
+        )
+        val colorGraph = buildFilterGraph(
+            plan = ExportPlan.Ready(listOf(colorOnly), emptyList(), 5_000L, 0L),
+            shapes = listOf(SliceShape(1280, 720, 30.0, true, true)),
+            canvas = canvas,
+            silentAudioIndex = emptyMap(),
+        )
+        assertTrue("调色应先切 rgb24 并含 lutrgb：$colorGraph", colorGraph.contains("format=rgb24,lutrgb=r='clip(val*1.3+12.75,0,255)'"))
+        assertTrue("饱和度与色温应合并为单次 colorchannelmixer：$colorGraph", colorGraph.contains("colorchannelmixer=rr=") && colorGraph.contains(":rg=") && colorGraph.contains(":bb="))
+        assertTrue("锐化应含 unsharp：$colorGraph", colorGraph.contains("unsharp=5:5:0.9:5:5:0.0"))
+        assertFalse("纯调色不应再使用仅 Y 轴的 eq 或触发 boxblur：$colorGraph", colorGraph.contains("eq=") || colorGraph.contains("boxblur"))
+
+        val tinyBlur = buildFilterGraph(
+            plan = ExportPlan.Ready(
+                listOf(
+                    ExportSlice(
+                        file = File("tiny.mp4"),
+                        inMillis = 0L,
+                        outMillis = 2_000L,
+                        atMillis = 0L,
+                        transform = ClipTransformSettings(scale = 0.5f, backgroundMode = ClipBackgroundMode.BLUR),
+                    ),
+                ),
+                emptyList(),
+                2_000L,
+                0L,
+            ),
+            shapes = listOf(SliceShape(2, 2, 30.0, true, true)),
+            canvas = Canvas(2, 2, 30.0),
+            silentAudioIndex = emptyMap(),
+        )
+        assertFalse("极小画布 2x2 必须跳过非法 boxblur：$tinyBlur", tinyBlur.contains("boxblur"))
+
+        val transformed = ExportSlice(
+            file = File("v.mp4"),
+            inMillis = 0L,
+            outMillis = 5_000L,
+            atMillis = 0L,
+            transform = ClipTransformSettings(
+                scale = 0.5f,
+                offsetX = 0.25f,
+                offsetY = -0.1f,
+                rotationDeg = 90f,
+                flipH = true,
+                flipV = false,
+                opacity = 0.8f,
+                backgroundMode = ClipBackgroundMode.BLUR,
+            ),
+            colorAdjust = ClipColorAdjust(brightness = 0.1f),
+        )
+        val tGraph = buildFilterGraph(
+            plan = ExportPlan.Ready(listOf(transformed), emptyList(), 5_000L, 0L),
+            shapes = listOf(SliceShape(1280, 720, 30.0, true, true)),
+            canvas = canvas,
+            silentAudioIndex = emptyMap(),
+        )
+        assertTrue("模糊背景应含 split 与 boxblur：$tGraph", tGraph.contains("split[bgsrc0][fgsrc0]") && tGraph.contains("boxblur="))
+        assertTrue("水平翻转与 0.5 倍缩放应生效：$tGraph", tGraph.contains("hflip,scale=640:360:force_original_aspect_ratio=decrease"))
+        assertTrue("透明度与旋转应走 rgba 与透明底：$tGraph", tGraph.contains("format=rgba,colorchannelmixer=aa=0.8,rotate="))
+        assertTrue("叠加偏移应为 (W-w)/2+320 与 (H-h)/2-72：$tGraph", tGraph.contains("overlay=x=(W-w)/2+320:y=(H-h)/2-72:"))
+        assertFalse("不应引入冲突标签 [vout]：$tGraph", tGraph.contains("[vout][v0]"))
+
+        val blackBg = transformed.copy(transform = transformed.transform.copy(backgroundMode = ClipBackgroundMode.BLACK, flipH = false, flipV = true, rotationDeg = 0f, opacity = 1f))
+        val bGraph = buildFilterGraph(
+            plan = ExportPlan.Ready(listOf(blackBg), emptyList(), 5_000L, 0L),
+            shapes = listOf(SliceShape(1280, 720, 30.0, true, true)),
+            canvas = canvas,
+            silentAudioIndex = emptyMap(),
+        )
+        assertTrue("纯黑背景应使用 color 源：$bGraph", bGraph.contains("color=c=black:s=1280x720:"))
+        assertTrue("垂直翻转应生效：$bGraph", bGraph.contains("vflip,scale=640:360"))
+    }
+
+    @Test
+    fun `片段转场混排生成零漂移tpad加xfade与闪黑闪白滤镜链`() {
+        val s0 = ExportSlice(
+            file = File("a.mp4"),
+            inMillis = 0L,
+            outMillis = 3_000L,
+            atMillis = 0L,
+            transitionOut = ClipTransition(ClipTransitionType.WIPE_LEFT, 600L),
+        )
+        val s1 = ExportSlice(
+            file = File("b.mp4"),
+            inMillis = 0L,
+            outMillis = 4_000L,
+            atMillis = 3_000L,
+            transitionOut = ClipTransition(ClipTransitionType.FADE_WHITE, 800L),
+        )
+        val s2 = ExportSlice(
+            file = File("c.mp4"),
+            inMillis = 0L,
+            outMillis = 2_000L,
+            atMillis = 7_000L,
+        )
+        val graph = buildFilterGraph(
+            plan = ExportPlan.Ready(listOf(s0, s1, s2), emptyList(), 9_000L, 0L),
+            shapes = List(3) { SliceShape(1280, 720, 30.0, true, true) },
+            canvas = canvas,
+            silentAudioIndex = emptyMap(),
+        )
+        assertTrue("s0 尾应补 clone 帧 0.300s 且统一 timebase：$graph", graph.contains("tpad=stop_mode=clone:stop_duration=0.300,settb=AVTB[vg0]"))
+        assertTrue("s1 首补 clone 帧 0.300s 且尾做闪白 fade：$graph", graph.contains("fade=t=out:st=3.600:d=0.400:c=white,tpad=start_mode=clone:start_duration=0.300,settb=AVTB[vg1]"))
+        assertTrue("s2 首应做闪白 fade 且统一 timebase：$graph", graph.contains("fade=t=in:st=0:d=0.400:c=white,settb=AVTB[vg2]"))
+        assertTrue("s0->s1 应使用 xfade wipeleft offset=2.700 且保持 AVTB：$graph", graph.contains("[vg0][vg1]xfade=transition=wipeleft:duration=0.600:offset=2.700,settb=AVTB[vx0]"))
+        assertTrue("s1->s2 闪白应无缝 concat 并保持 AVTB 到 [vout]：$graph", graph.contains("[vx0][vg2]concat=n=2:v=1:a=0,settb=AVTB[vout]"))
+        assertTrue("音频应同步 afade 后 concat 到 [aout]：$graph", graph.contains("[ag0][ag1][ag2]concat=n=3:v=0:a=1[aout]"))
+        assertFalse("中间节点不得含 [vout]：$graph", graph.contains("[vout]["))
+    }
+
+    @Test
+    fun `画中画叠加滤镜正确偏移输入下标与enable区间`() {
+        val pip = ExportPipSlice(
+            file = File("logo.png"),
+            startAtMillis = 1_000L,
+            durationMillis = 3_000L,
+            posX = 0.8f,
+            posY = 0.2f,
+            scale = 0.25f,
+            opacity = 0.8f,
+            isStill = true,
+        )
+        val plan = ExportPlan.Ready(
+            slices = listOf(videoSlice("a.mp4", 0L, 6_000L)),
+            notes = emptyList(),
+            filmMillis = 6_000L,
+            estimatedBytes = 0L,
+            pipSlices = listOf(pip),
+        )
+        val args = buildExportArgs(
+            plan = plan,
+            shapes = listOf(SliceShape(1280, 720, 30.0, true, true)),
+            canvas = canvas,
+            encoder = GpuEncoder.CPU,
+            output = out,
+        )
+        val graph = args[args.indexOf("-filter_complex") + 1]
+        assertTrue("应包含 PiP 缩放透明与时间偏移：$graph", graph.contains("[1:v]scale=320:180:force_original_aspect_ratio=decrease,format=rgba,colorchannelmixer=aa=0.8,setpts=PTS-STARTPTS+1.000/TB[pip0]"))
+        assertTrue("应包含 enable 区间与居中坐标：$graph", graph.contains("overlay=x=1024-(w/2):y=144-(h/2):enable='between(t,1.000,4.000)':eof_action=pass[vout]"))
+        assertTrue("静态 PNG 应走 image2 loop 1：$args", args.contains("image2") && args.any { it.endsWith("logo.png") })
+    }
 }
