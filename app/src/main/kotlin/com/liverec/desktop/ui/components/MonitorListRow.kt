@@ -62,7 +62,6 @@ internal fun MonitorListRow(
     actions: @Composable () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
     val shape = RoundedCornerShape(10.dp)
     val room = row.streamer
@@ -79,30 +78,30 @@ internal fun MonitorListRow(
         status.tone == DesktopStatusTone.Critical -> AppleColors.DangerText
         else -> AppleColors.LabelSecondary
     }
-    val background by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.AccentSoft
-            !suppressHover && hovered -> AppleColors.CardHover
-            else -> AppleColors.CardBackground
-        },
-        animationSpec = AppMotion.quickTween(),
-        label = "monitor_row_bg",
-    )
-    // 自定义 Layout 替代逐行 BoxWithConstraints，窗口拉伸期 0 Subcomposition 且首帧列宽与窄窗隐藏头像语义完全一致。
+    // 自定义 Layout 替代逐行 BoxWithConstraints，升级为精致玻璃列表卡（带轻 3D 微倾 + 鼠标局部追光边缘，无整行变灰）。
     Box(
         modifier = Modifier.fillMaxWidth()
             .then(if (isDragOverlay) Modifier else Modifier.testTag("monitor-row:${room.id}"))
-            .desktopFluidScale(
-                interaction,
-                enabled = !isDragOverlay && !suppressHover,
-                hoverScale = 1.006f,
-                pressScale = 0.992f,
-                liftDp = (-1.5).dp,
-                joinDock = false,
+            .desktopPressScale(interaction, enabled = !isDragOverlay && !suppressHover, targetScale = 0.992f)
+            .luminous3dCard(
+                shape = shape,
+                accentColor = if (row.activeRecording) {
+                    com.liverec.desktop.ui.theme.StatusColors.Recording
+                } else {
+                    AppleColors.Accent
+                },
+                selected = selected,
+                allowMotion = !isDragOverlay && !suppressHover,
+                maxTiltX = 2.4f,
+                maxTiltY = 3.0f,
+                liftDp = 2.dp,
+                scaleBoost = 0.008f,
+                cornerRadiusDp = 10.dp,
+                showStarGlint = false,
+                idleBreathEnabled = false,
+                ambientSeed = room.id,
             )
-            .clip(shape).background(background)
-            .keyboardFocusRing(focused, shape)
-            .border(1.dp, if (selected) AppleColors.HairlineActive else AppleColors.HairlineBorder, shape),
+            .keyboardFocusRing(focused, shape),
     ) {
         Layout(
             modifier = Modifier.fillMaxWidth().heightIn(min = 72.dp)

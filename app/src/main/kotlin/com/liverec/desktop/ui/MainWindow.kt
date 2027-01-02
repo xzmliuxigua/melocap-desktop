@@ -124,6 +124,7 @@ import com.liverec.desktop.ui.components.DockItemWrapper
 import com.liverec.desktop.ui.components.DockPreset
 import com.liverec.desktop.ui.components.DockScope
 import com.liverec.desktop.ui.components.LocalDockContainerState
+import com.liverec.desktop.ui.components.cursorRevealGlass
 import com.liverec.desktop.ui.components.desktopFluidScale
 import com.liverec.desktop.ui.components.dockIconBloom
 import com.liverec.desktop.ui.components.dockPointerTrack
@@ -163,7 +164,6 @@ import com.liverec.desktop.ui.components.WindowChromeActions
 import com.liverec.desktop.ui.components.WindowDragHandleArea
 import com.liverec.desktop.ui.components.WindowEdgeResizeHandles
 import com.liverec.desktop.ui.components.WindowResizeFreezeHost
-import com.liverec.desktop.ui.components.animateHoverWash
 import com.liverec.desktop.ui.components.appleCardSurface
 import com.liverec.desktop.ui.components.desktopCanvasAtmosphere
 import com.liverec.desktop.ui.components.desktopPressScale
@@ -2060,20 +2060,26 @@ private fun MacSidebarShell(
                         if (!expanded) Spacer(Modifier.weight(1f))
                         val collapseInteraction = remember { MutableInteractionSource() }
                         val collapseHovered by collapseInteraction.collectIsHoveredAsState()
-                        val collapseWash = animateHoverWash(hovered = collapseHovered, lightAlpha = 0.06f, darkAlpha = 0.085f)
                         val collapseTint by animateColorAsState(
                             targetValue = if (collapseHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                             animationSpec = AppMotion.quickTween(150),
                             label = "sidebar_collapse_tint",
                         )
+                        val collapseShape = RoundedCornerShape(8.dp)
                         AppTooltip(text = if (expanded) strings.collapseNavigation else strings.expandNavigation) {
                             Box(
                                 modifier = Modifier
                                     .size(28.dp)
                                     .guideAnchor(GuideAnchorId.SIDEBAR_COLLAPSE_TOGGLE)
                                     .desktopFluidScale(collapseInteraction, hoverScale = 1.12f, pressScale = 0.92f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(collapseWash)
+                                    .clip(collapseShape)
+                                    .cursorRevealGlass(
+                                        shape = collapseShape,
+                                        fillPeakAlpha = if (isDark) 0.13f else 0.08f,
+                                        borderPeakAlpha = if (isDark) 0.54f else 0.40f,
+                                        minRadiusDp = 32.dp,
+                                        maxRadiusDp = 42.dp,
+                                    )
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(
                                         interactionSource = collapseInteraction,
@@ -2134,9 +2140,11 @@ private fun MacSidebarShell(
                             }
                         }
 
-                        val indicatorFill = if (isDark) Color.White.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.048f)
-                        val indicatorStroke = if (isDark) Color.White.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.04f)
                         val accent = AppleColors.Accent
+                        val glassTop = if (isDark) Color.White.copy(alpha = 0.105f) else Color.White.copy(alpha = 0.84f)
+                        val glassBottom = if (isDark) Color.White.copy(alpha = 0.042f) else Color.White.copy(alpha = 0.52f)
+                        val glassRimTop = if (isDark) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.95f)
+                        val glassRimBottom = if (isDark) accent.copy(alpha = 0.22f) else accent.copy(alpha = 0.18f)
                         Spacer(
                             modifier = Modifier
                                 .matchParentSize()
@@ -2144,7 +2152,7 @@ private fun MacSidebarShell(
                                     state = dockState,
                                     cornerRadius = 9.dp,
                                     suppressedKey = selected,
-                                    suppressedAlphaMultiplier = 0.35f,
+                                    suppressedAlphaMultiplier = 0.42f,
                                 )
                                 .drawBehind {
                                     val bounds = targetBounds ?: return@drawBehind
@@ -2152,18 +2160,27 @@ private fun MacSidebarShell(
                                     if (h <= 0.5f) return@drawBehind
                                     val y = indicatorY.value
                                     val cornerPx = 9.dp.toPx()
+                                    val rr = CornerRadius(cornerPx, cornerPx)
                                     drawRoundRect(
-                                        color = indicatorFill,
+                                        brush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                                            colors = listOf(glassTop, glassBottom),
+                                            startY = y,
+                                            endY = y + h,
+                                        ),
                                         topLeft = Offset(0f, y),
                                         size = Size(size.width, h),
-                                        cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                        cornerRadius = rr,
                                     )
                                     drawRoundRect(
-                                        color = indicatorStroke,
-                                        topLeft = Offset(0f, y),
-                                        size = Size(size.width, h),
-                                        cornerRadius = CornerRadius(cornerPx, cornerPx),
-                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.7.dp.toPx()),
+                                        brush = androidx.compose.ui.graphics.Brush.linearGradient(
+                                            colors = listOf(glassRimTop, glassRimBottom),
+                                            start = Offset(0f, y),
+                                            end = Offset(size.width, y + h),
+                                        ),
+                                        topLeft = Offset(0.45.dp.toPx(), y + 0.45.dp.toPx()),
+                                        size = Size((size.width - 0.9.dp.toPx()).coerceAtLeast(1f), (h - 0.9.dp.toPx()).coerceAtLeast(1f)),
+                                        cornerRadius = CornerRadius((cornerPx - 0.45.dp.toPx()).coerceAtLeast(0f), (cornerPx - 0.45.dp.toPx()).coerceAtLeast(0f)),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.9.dp.toPx()),
                                     )
                                     val travelDeltaDp = abs(bounds.first - y) / density
                                     val barHeightPx = (16f + (travelDeltaDp * 0.14f).coerceAtMost(8f)).dp.toPx()
@@ -2261,15 +2278,21 @@ private fun MacSidebarShell(
                 } else {
                     val collapsedDiskInteraction = remember { MutableInteractionSource() }
                     val collapsedDiskHovered by collapsedDiskInteraction.collectIsHoveredAsState()
-                    val collapsedDiskWash = animateHoverWash(hovered = collapsedDiskHovered, lightAlpha = 0.06f, darkAlpha = 0.085f)
+                    val collapsedDiskShape = RoundedCornerShape(8.dp)
                     AppTooltip(text = strings.sidebarDiskOpenUsageHint) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(32.dp)
                                 .desktopFluidScale(collapsedDiskInteraction, hoverScale = 1.14f, pressScale = 0.92f)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(collapsedDiskWash)
+                                .clip(collapsedDiskShape)
+                                .cursorRevealGlass(
+                                    shape = collapsedDiskShape,
+                                    fillPeakAlpha = if (isDark) 0.13f else 0.08f,
+                                    borderPeakAlpha = if (isDark) 0.54f else 0.40f,
+                                    minRadiusDp = 34.dp,
+                                    maxRadiusDp = 46.dp,
+                                )
                                 .pointerHoverIcon(PointerIcon.Hand)
                                 .clickable(
                                     interactionSource = collapsedDiskInteraction,
@@ -2301,6 +2324,7 @@ private fun MacSidebarShell(
                             text = strings.versionTooltip,
                             modifier = Modifier.weight(1f, fill = false),
                         ) {
+                            val verShape = RoundedCornerShape(6.dp)
                             Text(
                                 text = AppVersion.display,
                                 style = TabularNumberStyle,
@@ -2310,8 +2334,14 @@ private fun MacSidebarShell(
                                 color = if (verHovered) AppleColors.LabelPrimary else AppleColors.LabelSecondary,
                                 modifier = Modifier
                                     .desktopFluidScale(verInteraction, hoverScale = 1.05f, pressScale = 0.96f)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(animateHoverWash(hovered = verHovered))
+                                    .clip(verShape)
+                                    .cursorRevealGlass(
+                                        shape = verShape,
+                                        fillPeakAlpha = if (isDark) 0.11f else 0.06f,
+                                        borderPeakAlpha = if (isDark) 0.46f else 0.34f,
+                                        minRadiusDp = 34.dp,
+                                        maxRadiusDp = 52.dp,
+                                    )
                                     .pointerHoverIcon(PointerIcon.Hand)
                                     .clickable(
                                         interactionSource = verInteraction,
@@ -2365,13 +2395,12 @@ private fun SidebarLanguagePill(
     val isDark = AppleColors.isDark
     var expanded by remember { mutableStateOf(false) }
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val pillShape = RoundedCornerShape(7.dp)
     val bg by animateColorAsState(
-        targetValue = when {
-            expanded -> AppleColors.AccentSoft
-            hovered -> AppleColors.SurfaceElevated
-            else -> AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
+        targetValue = if (expanded) {
+            AppleColors.AccentSoft
+        } else {
+            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
         },
         animationSpec = AppMotion.quickTween(),
         label = "lang_toggle_bg",
@@ -2389,6 +2418,13 @@ private fun SidebarLanguagePill(
                     )
                     .clip(pillShape)
                     .background(bg)
+                    .cursorRevealGlass(
+                        shape = pillShape,
+                        fillPeakAlpha = if (isDark) 0.13f else 0.075f,
+                        borderPeakAlpha = if (isDark) 0.56f else 0.42f,
+                        minRadiusDp = 30.dp,
+                        maxRadiusDp = 50.dp,
+                    )
                     .border(
                         0.7.dp,
                         if (expanded) AppleColors.Accent.copy(alpha = 0.55f) else AppleColors.HairlineBorder.copy(alpha = 0.85f),
@@ -2438,21 +2474,22 @@ private fun SidebarLanguagePill(
             AppLanguage.entries.forEach { lang ->
                 val active = lang == currentLanguage
                 val itemInteraction = remember(lang) { MutableInteractionSource() }
-                val itemHovered by itemInteraction.collectIsHoveredAsState()
-                val itemBg = animateHoverWash(
-                    hovered = itemHovered,
-                    tint = if (active) AppleColors.Accent else null,
-                    lightAlpha = 0.05f,
-                    darkAlpha = 0.07f,
-                    tintAlpha = 0.08f,
-                )
+                val langItemShape = RoundedCornerShape(8.dp)
                 DropdownMenuItem(
                     modifier = Modifier
                         .height(34.dp)
                         .padding(horizontal = 4.dp, vertical = 1.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(langItemShape)
                         .background(if (active) AppleColors.AccentSoft.copy(alpha = 0.55f) else Color.Transparent)
-                        .background(itemBg)
+                        .cursorRevealGlass(
+                            shape = langItemShape,
+                            tintColor = if (active) AppleColors.Accent else null,
+                            fillPeakAlpha = if (isDark) 0.11f else 0.06f,
+                            borderPeakAlpha = if (isDark) 0.46f else 0.34f,
+                            minRadiusDp = 44.dp,
+                            maxRadiusDp = 86.dp,
+                            radiusFactor = 0.44f,
+                        )
                         .pointerHoverIcon(PointerIcon.Hand),
                     interactionSource = itemInteraction,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -2499,17 +2536,8 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
     val themeController = LocalThemeTransitionController.current
     val toggleCenterHolder = remember { OffsetHolder() }
     val themeInteraction = remember { MutableInteractionSource() }
-    val themeHovered by themeInteraction.collectIsHoveredAsState()
     val pillShape = RoundedCornerShape(7.dp)
-    val themeBg by animateColorAsState(
-        targetValue = if (themeHovered) {
-            AppleColors.SurfaceElevated
-        } else {
-            AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
-        },
-        animationSpec = AppMotion.quickTween(),
-        label = "theme_toggle_bg",
-    )
+    val themeBg = AppleColors.SurfaceElevated.copy(alpha = if (isDark) 0.50f else 0.55f)
     val iconRotationState = animateFloatAsState(
         targetValue = if (isDark) 0f else 180f,
         animationSpec = AppMotion.NavIndicatorSpring,
@@ -2530,6 +2558,14 @@ private fun SidebarThemeTogglePill(isDark: Boolean, compact: Boolean = false) {
                 )
                 .clip(pillShape)
                 .background(themeBg)
+                .cursorRevealGlass(
+                    shape = pillShape,
+                    tintColor = if (isDark) null else AppleColors.SystemOrange,
+                    fillPeakAlpha = if (isDark) 0.13f else 0.08f,
+                    borderPeakAlpha = if (isDark) 0.56f else 0.44f,
+                    minRadiusDp = 30.dp,
+                    maxRadiusDp = 50.dp,
+                )
                 .border(0.7.dp, AppleColors.HairlineBorder.copy(alpha = 0.85f), pillShape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(interactionSource = themeInteraction, indication = null, role = Role.Button) {
@@ -2598,14 +2634,6 @@ private fun SidebarTelemetrySectionShell(
     val barColor = if (isLowDisk) AppleColors.SystemRed else AppleColors.Accent
     val barTrack = AppleColors.SurfaceElevated
     val diskInteraction = remember { MutableInteractionSource() }
-    val diskHovered by diskInteraction.collectIsHoveredAsState()
-    val diskBg = animateHoverWash(
-        hovered = diskHovered,
-        tint = if (isLowDisk) AppleColors.SystemRed else null,
-        lightAlpha = 0.05f,
-        darkAlpha = 0.07f,
-        tintAlpha = 0.09f,
-    )
     val diskShape = remember { RoundedCornerShape(9.dp) }
 
     Column(
@@ -2622,7 +2650,15 @@ private fun SidebarTelemetrySectionShell(
                     .fillMaxWidth()
                     .desktopFluidScale(diskInteraction, hoverScale = 1.022f, pressScale = 0.98f)
                     .clip(diskShape)
-                    .background(diskBg)
+                    .cursorRevealGlass(
+                        shape = diskShape,
+                        tintColor = if (isLowDisk) AppleColors.SystemRed else null,
+                        fillPeakAlpha = if (AppleColors.isDark) 0.11f else 0.062f,
+                        borderPeakAlpha = if (AppleColors.isDark) 0.50f else 0.36f,
+                        minRadiusDp = 50.dp,
+                        maxRadiusDp = 92.dp,
+                        radiusFactor = 0.50f,
+                    )
                     .pointerHoverIcon(PointerIcon.Hand)
                     .clickable(
                         interactionSource = diskInteraction,
@@ -2769,22 +2805,11 @@ internal fun MacSidebarItem(
         animationSpec = AppMotion.quickTween(150),
         label = "sidebar_hover_ink",
     )
-    // 当处于侧边栏共享 Dock 容器内时，悬停柔光由 drawDockHoverPill 液态滑移统一绘制，消除逐格闪断；
-    // 独立使用时（如测试或单独渲染）仍自带丝滑悬停柔光过渡。
-    val standaloneHoverWash = animateHoverWash(
-        hovered = hovered && (!selected || !useSharedIndicator),
-        lightAlpha = 0.055f,
-        darkAlpha = 0.08f,
-    )
+    // 悬停改为局部鼠标追光（绝不整框变灰）；处于共享 Dock 容器内时统一由容器连续液态追光绘制并照亮邻近边缘。
     val baseBackground = when {
         useSharedIndicator -> Color.Transparent
         selected -> AppleColors.AccentSoft
         else -> AppleColors.SidebarBackground
-    }
-    val overlayBackground = when {
-        useSharedIndicator && inDock -> Color.Transparent
-        selected && !useSharedIndicator -> Color.Transparent
-        else -> standaloneHoverWash
     }
     val restingInk = lerp(AppleColors.LabelSecondary, AppleColors.LabelPrimary, hoverInkProgress)
     val iconInk = lerp(restingInk, AppleColors.Accent, selectedProgress)
@@ -2821,7 +2846,20 @@ internal fun MacSidebarItem(
                     .fillMaxWidth()
                     .clip(itemShape)
                     .background(baseBackground)
-                    .background(overlayBackground)
+                    .then(
+                        if (!inDock && (!selected || !useSharedIndicator)) {
+                            Modifier.cursorRevealGlass(
+                                shape = itemShape,
+                                fillPeakAlpha = if (AppleColors.isDark) 0.13f else 0.08f,
+                                borderPeakAlpha = if (AppleColors.isDark) 0.52f else 0.38f,
+                                minRadiusDp = 42.dp,
+                                maxRadiusDp = 82.dp,
+                                radiusFactor = 0.46f,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .border(
                         width = borderWidth,
                         color = selectedBorder,

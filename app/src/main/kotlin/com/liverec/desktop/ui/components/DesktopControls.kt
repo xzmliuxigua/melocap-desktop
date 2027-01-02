@@ -107,6 +107,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.progressBarRangeInfo
@@ -158,18 +159,13 @@ fun DesktopFilterPill(
     val focused by interaction.collectIsFocusedAsState()
 
     val bg by animateColorAsState(
-        targetValue = when {
-            selected -> AppleColors.AccentSoft
-            hovered && enabled -> AppleColors.CardHover
-            else -> AppleColors.CardBackground
-        },
+        targetValue = if (selected) AppleColors.AccentSoft else AppleColors.CardBackground,
         animationSpec = AppMotion.quickTween(),
         label = "pill_bg",
     )
     val border by animateColorAsState(
         targetValue = when {
-            selected -> AppleColors.Accent.copy(alpha = 0.35f)
-            hovered && enabled -> AppleColors.HairlineBorderLight
+            selected -> AppleColors.Accent.copy(alpha = 0.38f)
             else -> AppleColors.HairlineBorder
         },
         animationSpec = AppMotion.quickTween(),
@@ -198,6 +194,16 @@ fun DesktopFilterPill(
             )
             .clip(AppDimens.RadiusControl)
             .background(bg)
+            .cursorRevealGlass(
+                shape = AppDimens.RadiusControl,
+                enabled = enabled,
+                tintColor = if (selected) AppleColors.Accent else null,
+                fillPeakAlpha = if (AppleColors.isDark) 0.12f else 0.068f,
+                borderPeakAlpha = if (AppleColors.isDark) 0.56f else 0.42f,
+                minRadiusDp = 44.dp,
+                maxRadiusDp = 76.dp,
+                radiusFactor = 0.58f,
+            )
             .border(0.8.dp, border, AppDimens.RadiusControl)
             .keyboardFocusRing(focused, AppDimens.RadiusControl)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
@@ -322,6 +328,14 @@ fun <T> DesktopSegmentedControl(
                                     dockScaleCap = 1.045f,
                                 )
                                 .clip(innerShape)
+                                .cursorRevealGlass(
+                                    shape = innerShape,
+                                    enabled = enabled && !isSelected,
+                                    fillPeakAlpha = if (AppleColors.isDark) 0.11f else 0.058f,
+                                    borderPeakAlpha = if (AppleColors.isDark) 0.44f else 0.30f,
+                                    minRadiusDp = 38.dp,
+                                    maxRadiusDp = 64.dp,
+                                )
                                 .keyboardFocusRing(focused, innerShape)
                                 .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)
                                 .semantics { this.selected = isSelected }
@@ -381,27 +395,17 @@ fun <T> DesktopDropdown(
         if (!dropdownEnabled) expanded = false
     }
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
 
     val borderColor by animateColorAsState(
         targetValue = when {
             expanded -> AppleColors.Accent
-            hovered && dropdownEnabled -> AppleColors.HairlineBorderLight
             else -> AppleColors.HairlineBorder
         },
         animationSpec = AppMotion.quickTween(),
         label = "dropdown_border",
     )
-    val bgColor by animateColorAsState(
-        targetValue = if (hovered && dropdownEnabled && !expanded) {
-            AppleColors.CardHover
-        } else {
-            AppleColors.CardBackground
-        },
-        animationSpec = AppMotion.quickTween(),
-        label = "dropdown_bg",
-    )
+    val bgColor = AppleColors.CardBackground
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = AppMotion.PressSpring,
@@ -436,6 +440,15 @@ fun <T> DesktopDropdown(
                 )
                 .clip(AppDimens.RadiusControl)
                 .background(bgColor)
+                .cursorRevealGlass(
+                    shape = AppDimens.RadiusControl,
+                    enabled = dropdownEnabled && !expanded,
+                    fillPeakAlpha = if (AppleColors.isDark) 0.09f else 0.048f,
+                    borderPeakAlpha = if (AppleColors.isDark) 0.50f else 0.36f,
+                    minRadiusDp = 52.dp,
+                    maxRadiusDp = 110.dp,
+                    radiusFactor = 0.42f,
+                )
                 .keyboardFocusRing(focused, AppDimens.RadiusControl)
                 .border(0.9.dp, borderColor, AppDimens.RadiusControl)
                 .pointerHoverIcon(if (dropdownEnabled) PointerIcon.Hand else PointerIcon.Default)
@@ -492,20 +505,21 @@ fun <T> DesktopDropdown(
             options.forEach { option ->
                 val isCurrent = option == selected
                 val rowInteraction = remember(option) { MutableInteractionSource() }
-                val rowHovered by rowInteraction.collectIsHoveredAsState()
-                val rowBg = animateHoverWash(
-                    hovered = rowHovered,
-                    tint = if (isCurrent) AppleColors.Accent else null,
-                    lightAlpha = 0.05f,
-                    darkAlpha = 0.07f,
-                    tintAlpha = 0.08f,
-                )
+                val rowShape = RoundedCornerShape(8.dp)
                 DropdownMenuItem(
                     modifier = Modifier
                         .padding(horizontal = 4.dp, vertical = 1.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(rowShape)
                         .background(if (isCurrent) AppleColors.AccentSoft.copy(alpha = 0.55f) else Color.Transparent)
-                        .background(rowBg)
+                        .cursorRevealGlass(
+                            shape = rowShape,
+                            tintColor = if (isCurrent) AppleColors.Accent else null,
+                            fillPeakAlpha = if (dark) 0.11f else 0.06f,
+                            borderPeakAlpha = if (dark) 0.46f else 0.32f,
+                            minRadiusDp = 46.dp,
+                            maxRadiusDp = 92.dp,
+                            radiusFactor = 0.42f,
+                        )
                         .pointerHoverIcon(PointerIcon.Hand),
                     interactionSource = rowInteraction,
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1312,9 +1326,16 @@ fun Modifier.appleCardSurface(
     shape: Shape = AppDimens.RadiusCard,
     elevated: Boolean = false,
     accentColor: Color? = null,
+    revealOnHover: Boolean = true,
 ): Modifier = composed {
     val dark = AppleColors.isDark
     val cardBg = AppleColors.CardBackground
+    val glowAccent = accentColor ?: AppleColors.Accent
+    val glassAlpha = if (dark) (if (elevated) 0.91f else 0.94f) else (if (elevated) 0.93f else 0.96f)
+    val baseTop = if (dark) lerp(cardBg, Color.White, 0.042f) else Color.White
+    val baseBottom = if (dark) lerp(cardBg, Color.Black, 0.08f) else lerp(cardBg, Color(0xFFEDF3FA), 0.28f)
+    val tintedTop = (if (accentColor != null) lerp(baseTop, accentColor, if (dark) 0.045f else 0.02f) else baseTop).copy(alpha = glassAlpha)
+    val tintedBottom = (if (accentColor != null) lerp(baseBottom, accentColor, if (dark) 0.06f else 0.028f) else baseBottom).copy(alpha = (glassAlpha + 0.02f).coerceAtMost(0.98f))
     val hairline = AppleColors.HairlineBorder
     val cornerDp = if (shape == AppDimens.RadiusCard) 12.dp else AppDimens.RoomCardRadius
     val isResizing = LocalIsWindowResizing.current
@@ -1322,7 +1343,7 @@ fun Modifier.appleCardSurface(
         isResizing -> this.lightweightCardShadow(
             shape = shape,
             contactColor = if (dark) {
-                Color.Black.copy(alpha = if (elevated) 0.44f else 0.32f)
+                Color.Black.copy(alpha = if (elevated) 0.44f else 0.34f)
             } else {
                 Color(0xFF0F172A).copy(alpha = if (elevated) 0.10f else 0.07f)
             },
@@ -1330,57 +1351,105 @@ fun Modifier.appleCardSurface(
         )
         dark -> this.softCardShadow(
             shape = shape,
-            ambientColor = Color.Black.copy(alpha = if (elevated) 0.42f else 0.28f),
-            ambientBlur = if (elevated) 10.dp else 6.dp,
-            ambientOffsetY = if (elevated) 4.dp else 2.5.dp,
-            contactColor = Color.Black.copy(alpha = if (elevated) 0.50f else 0.36f),
-            contactBlur = if (elevated) 3.dp else 2.dp,
-            contactOffsetY = if (elevated) 2.dp else 1.5.dp,
+            ambientColor = (if (accentColor != null) lerp(Color.Black, accentColor, 0.28f) else Color.Black)
+                .copy(alpha = if (elevated) 0.48f else 0.34f),
+            ambientBlur = if (elevated) 11.dp else 7.5.dp,
+            ambientOffsetY = if (elevated) 4.dp else 3.dp,
+            contactColor = Color.Black.copy(alpha = if (elevated) 0.54f else 0.40f),
+            contactBlur = if (elevated) 3.5.dp else 2.2.dp,
+            contactOffsetY = if (elevated) 2.5.dp else 1.8.dp,
         )
         else -> this.softCardShadow(
             shape = shape,
-            ambientColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.09f else 0.055f),
-            ambientBlur = if (elevated) 10.dp else 6.dp,
-            ambientOffsetY = if (elevated) 4.dp else 2.dp,
-            contactColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.07f else 0.045f),
-            contactBlur = 1.6.dp,
-            contactOffsetY = 1.2.dp,
+            ambientColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.11f else 0.07f),
+            ambientBlur = if (elevated) 10.dp else 7.dp,
+            ambientOffsetY = if (elevated) 4.dp else 2.5.dp,
+            contactColor = Color(0xFF0F172A).copy(alpha = if (elevated) 0.085f else 0.055f),
+            contactBlur = 1.8.dp,
+            contactOffsetY = 1.4.dp,
         )
-    }
-    val borderColor = if (accentColor != null) {
-        lerp(hairline, accentColor, if (dark) 0.22f else 0.16f)
-    } else {
-        hairline
     }
     base
         .clip(shape)
-        .background(cardBg)
+        .background(Brush.verticalGradient(colors = listOf(tintedTop, tintedBottom)))
         .then(
             if (isResizing) {
                 Modifier
             } else {
                 Modifier.drawWithCache {
                     val cornerPx = cornerDp.toPx()
-                    val inset = 0.85.dp.toPx()
-                    val topRibbonStart = cornerPx.coerceAtMost(size.width * 0.20f)
-                    val topRibbonEnd = (size.width - topRibbonStart).coerceAtLeast(topRibbonStart + 12f)
-                    val topHighlight = Brush.horizontalGradient(
+                    val inset = 0.95.dp.toPx()
+                    val innerSize = Size(
+                        (size.width - inset * 2f).coerceAtLeast(1f),
+                        (size.height - inset * 2f).coerceAtLeast(1f),
+                    )
+                    val innerRadius = CornerRadius(
+                        (cornerPx - inset).coerceAtLeast(1f),
+                        (cornerPx - inset).coerceAtLeast(1f),
+                    )
+                    val stroke1 = Stroke(width = 1.0.dp.toPx())
+                    val orbCenter = Offset(size.width * 0.90f, size.height * 0.08f)
+                    val orbRadius = minOf(maxOf(size.width * 0.28f, 96.dp.toPx()), 180.dp.toPx())
+                    val orbTint = if (accentColor != null) lerp(Color.White, accentColor, 0.50f) else Color.White
+                    val cornerOrb = Brush.radialGradient(
+                        0.0f to orbTint.copy(alpha = if (dark) 0.055f else 0.045f),
+                        0.55f to orbTint.copy(alpha = if (dark) 0.018f else 0.015f),
+                        1.0f to Color.Transparent,
+                        center = orbCenter,
+                        radius = orbRadius,
+                    )
+                    val rimTailTint = if (accentColor != null) {
+                        lerp(if (dark) Color.Black else Color(0xFF0F172A), accentColor, 0.24f)
+                    } else {
+                        if (dark) Color.Black else Color(0xFF0F172A)
+                    }
+                    val rimBrush = Brush.linearGradient(
+                        0.00f to Color.White.copy(alpha = if (dark) 0.22f else 0.92f),
+                        0.32f to (if (accentColor != null) lerp(Color.White, accentColor, 0.22f) else Color.White)
+                            .copy(alpha = if (dark) 0.10f else 0.42f),
+                        0.68f to Color.Transparent,
+                        1.00f to rimTailTint.copy(alpha = if (dark) 0.16f else 0.075f),
+                        start = Offset.Zero,
+                        end = Offset(size.width * 0.72f, size.height),
+                    )
+                    val topRibbonStart = size.width * 0.06f
+                    val topRibbonEnd = (size.width * 0.94f).coerceAtLeast(topRibbonStart + 16f)
+                    val ribbonTail = if (accentColor != null) lerp(Color.White, accentColor, 0.26f) else Color.White
+                    val topRibbon = Brush.horizontalGradient(
                         0.0f to Color.Transparent,
-                        0.22f to Color.White.copy(alpha = if (dark) 0.07f else 0.65f),
-                        0.50f to Color.White.copy(alpha = if (dark) 0.11f else 0.90f),
-                        0.78f to Color.White.copy(alpha = if (dark) 0.07f else 0.65f),
+                        0.28f to Color.White.copy(alpha = if (dark) 0.16f else 0.58f),
+                        0.54f to Color.White.copy(alpha = if (dark) 0.36f else 0.92f),
+                        0.78f to ribbonTail.copy(alpha = if (dark) 0.18f else 0.52f),
                         1.0f to Color.Transparent,
                         startX = topRibbonStart,
                         endX = topRibbonEnd,
                     )
+                    val topGlossH = 24.dp.toPx().coerceAtMost(size.height * 0.24f)
+                    val topGloss = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = if (dark) 0.045f else 0.38f),
+                        1.0f to Color.Transparent,
+                        startY = 0f,
+                        endY = topGlossH.coerceAtLeast(1f),
+                    )
                     onDrawWithContent {
+                        drawCircle(brush = cornerOrb, radius = orbRadius, center = orbCenter)
+                        if (topGlossH > 1f) {
+                            drawRect(brush = topGloss, topLeft = Offset.Zero, size = Size(size.width, topGlossH))
+                        }
                         drawContent()
+                        drawRoundRect(
+                            brush = rimBrush,
+                            topLeft = Offset(inset, inset),
+                            size = innerSize,
+                            cornerRadius = innerRadius,
+                            style = stroke1,
+                        )
                         if (topRibbonEnd > topRibbonStart + 8f) {
                             drawLine(
-                                brush = topHighlight,
+                                brush = topRibbon,
                                 start = Offset(topRibbonStart, inset),
                                 end = Offset(topRibbonEnd, inset),
-                                strokeWidth = 0.95.dp.toPx(),
+                                strokeWidth = 1.1.dp.toPx(),
                                 cap = StrokeCap.Round,
                             )
                         }
@@ -1388,10 +1457,52 @@ fun Modifier.appleCardSurface(
                 }
             },
         )
-        .border(
-            width = if (elevated) 1.dp else 0.85.dp,
-            color = borderColor,
-            shape = shape,
+        .then(
+            if (revealOnHover && !isResizing) {
+                Modifier.cursorRevealGlass(
+                    shape = shape,
+                    tintColor = glowAccent,
+                    fillPeakAlpha = if (dark) 0.075f else 0.042f,
+                    borderPeakAlpha = if (dark) 0.54f else 0.42f,
+                    borderWidth = 1.15.dp,
+                    minRadiusDp = 90.dp,
+                    maxRadiusDp = 175.dp,
+                    radiusFactor = 0.36f,
+                    drawSurfaceUnderContent = true,
+                    drawTopEdgeCatch = true,
+                )
+            } else {
+                Modifier
+            },
+        )
+        .then(
+            if (isResizing) {
+                Modifier.border(
+                    width = if (elevated) 1.dp else 0.85.dp,
+                    color = if (accentColor != null) lerp(hairline, accentColor, if (dark) 0.22f else 0.16f) else hairline,
+                    shape = shape,
+                )
+            } else {
+                Modifier.border(
+                    width = if (elevated) 1.0.dp else 0.9.dp,
+                    brush = Brush.linearGradient(
+                        0.0f to if (dark) {
+                            (if (accentColor != null) lerp(Color.White, accentColor, 0.24f) else Color.White)
+                                .copy(alpha = if (elevated) 0.36f else 0.28f)
+                        } else {
+                            (if (accentColor != null) lerp(Color.White, accentColor, 0.22f) else Color.White)
+                                .copy(alpha = 0.88f)
+                        },
+                        0.45f to hairline.copy(alpha = if (dark) 0.85f else 1f),
+                        1.0f to if (accentColor != null) {
+                            if (dark) accentColor.copy(alpha = 0.32f) else lerp(Color(0xFFBAC8DC), accentColor, 0.24f)
+                        } else {
+                            if (dark) hairline.copy(alpha = 0.72f) else Color(0xFFC5D0E0)
+                        },
+                    ),
+                    shape = shape,
+                )
+            },
         )
 }
 
@@ -1420,10 +1531,10 @@ fun Modifier.luminous3dCard(
     secondaryAccent: Color? = null,
     selected: Boolean = false,
     allowMotion: Boolean = true,
-    maxTiltX: Float = 3.2f,
-    maxTiltY: Float = 4.0f,
-    liftDp: Dp = 3.dp,
-    scaleBoost: Float = 0.012f,
+    maxTiltX: Float = 5.2f,
+    maxTiltY: Float = 6.4f,
+    liftDp: Dp = 4.dp,
+    scaleBoost: Float = 0.016f,
     cornerRadiusDp: Dp = 12.dp,
     showStarGlint: Boolean = false,
     idleBreathEnabled: Boolean = true,
@@ -1437,7 +1548,10 @@ fun Modifier.luminous3dCard(
     val isResizing = LocalIsWindowResizing.current
     val effects3d = LocalCard3dEffectsEnabled.current
     val ambientAnimating = LocalCardAmbientAnimating.current
+    val hasRealWindow = LocalWindowDragScope.current != null
+    val windowFocused = !hasRealWindow || LocalWindowInfo.current.isWindowFocused
     val motionEnabled = allowMotion && effects3d && !isResizing
+    val hoverMotionEnabled = motionEnabled && windowFocused
     val state = remember { Luminous3dCardState() }
     val ambientPhase = rememberCardAmbientPhase(enabled = motionEnabled && idleBreathEnabled)
     val ambientOffset = remember(ambientSeed) {
@@ -1449,8 +1563,8 @@ fun Modifier.luminous3dCard(
             state.widthPx = sz.width.toFloat().coerceAtLeast(1f)
             state.heightPx = sz.height.toFloat().coerceAtLeast(1f)
         }
-        .pointerInput(motionEnabled) {
-            if (!motionEnabled) {
+        .pointerInput(hoverMotionEnabled) {
+            if (!hoverMotionEnabled) {
                 state.hoverAlpha.snapTo(0f)
                 return@pointerInput
             }
@@ -1496,7 +1610,7 @@ fun Modifier.luminous3dCard(
                         translationY = -g * liftDp.toPx()
                         scaleX = 1f + scaleBoost * g
                         scaleY = 1f + scaleBoost * g
-                        cameraDistance = 12.5f * density
+                        cameraDistance = 11.5f * density
                     }
                 }
             },
@@ -1535,7 +1649,23 @@ fun Modifier.luminous3dCard(
             }
         }
         .clip(shape)
-        .background(if (isDark) lerp(cardBg, primary, 0.025f) else cardBg)
+        .background(
+            Brush.linearGradient(
+                0.00f to lerp(
+                    if (isDark) lerp(cardBg, Color.White, 0.055f) else Color.White,
+                    primary,
+                    if (isDark) 0.085f else 0.032f,
+                ).copy(alpha = if (isDark) 0.90f else 0.94f),
+                0.55f to lerp(cardBg, primary, if (isDark) 0.075f else 0.036f).copy(alpha = if (isDark) 0.93f else 0.95f),
+                1.00f to lerp(
+                    if (isDark) lerp(cardBg, Color.Black, 0.10f) else lerp(cardBg, Color(0xFFECF3FA), 0.36f),
+                    secondary,
+                    if (isDark) 0.10f else 0.052f,
+                ).copy(alpha = if (isDark) 0.95f else 0.97f),
+                start = Offset.Zero,
+                end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY),
+            ),
+        )
         .then(
             if (isResizing) {
                 Modifier
@@ -1594,11 +1724,44 @@ fun Modifier.luminous3dCard(
                         startX = bandL,
                         endX = bandR,
                     )
-                    val sheenRadius = 175.dp.toPx()
+                    val sheenRadius = 160.dp.toPx()
+                    val staticDiagSheen = Brush.linearGradient(
+                        0.00f to Color.Transparent,
+                        0.28f to Color.Transparent,
+                        0.45f to Color.White.copy(alpha = if (isDark) 0.048f else 0.16f),
+                        0.54f to lerp(Color.White, primary, 0.30f).copy(alpha = if (isDark) 0.036f else 0.075f),
+                        0.68f to Color.Transparent,
+                        1.00f to secondary.copy(alpha = if (isDark) 0.035f else 0.03f),
+                        start = Offset.Zero,
+                        end = Offset(size.width, size.height),
+                    )
+                    val topGlossH = 26.dp.toPx().coerceAtMost(size.height * 0.25f)
+                    val topGlassSheen = Brush.verticalGradient(
+                        0.0f to Color.White.copy(alpha = if (isDark) 0.055f else 0.36f),
+                        1.0f to Color.Transparent,
+                        startY = 0f,
+                        endY = topGlossH.coerceAtLeast(1f),
+                    )
+                    val bottomStripH = 10.dp.toPx().coerceAtMost(size.height * 0.16f)
+                    val bottomStripTop = (size.height - bottomStripH).coerceAtLeast(0f)
+                    val bottomThickness = Brush.verticalGradient(
+                        0.0f to Color.Transparent,
+                        1.0f to if (isDark) Color.Black.copy(alpha = 0.18f) else lerp(Color(0xFF0F172A), primary, 0.20f).copy(alpha = 0.045f),
+                        startY = bottomStripTop,
+                        endY = size.height,
+                    )
                     onDrawWithContent {
                         val g = if (motionEnabled) state.hoverAlpha.value else 0f
+                        // 底层玻璃折射：角光球、斜切玻璃带与柔和鼠标追光置于内容之下，保证封面/文字清晰不发白
                         drawCircle(brush = cornerOrb, radius = orbRadius, center = orbCenter)
-                        drawContent()
+                        drawRect(brush = staticDiagSheen)
+                        if (topGlossH > 1f) {
+                            drawRect(
+                                brush = topGlassSheen,
+                                topLeft = Offset.Zero,
+                                size = Size(size.width, topGlossH),
+                            )
+                        }
                         if (g > 0.01f) {
                             val nx = state.normX()
                             val ny = state.normY()
@@ -1606,9 +1769,9 @@ fun Modifier.luminous3dCard(
                             drawRect(
                                 brush = Brush.linearGradient(
                                     0.00f to Color.Transparent,
-                                    0.32f to primary.copy(alpha = (if (isDark) 0.05f else 0.03f) * g),
-                                    0.50f to Color.White.copy(alpha = (if (isDark) 0.09f else 0.22f) * g),
-                                    0.68f to secondary.copy(alpha = (if (isDark) 0.05f else 0.03f) * g),
+                                    0.28f to primary.copy(alpha = (if (isDark) 0.09f else 0.05f) * g),
+                                    0.47f to Color.White.copy(alpha = (if (isDark) 0.14f else 0.22f) * g),
+                                    0.64f to secondary.copy(alpha = (if (isDark) 0.09f else 0.05f) * g),
                                     1.00f to Color.Transparent,
                                     start = Offset(size.width * 0.18f + shift, 0f),
                                     end = Offset(size.width * 0.82f + shift, size.height),
@@ -1616,14 +1779,23 @@ fun Modifier.luminous3dCard(
                             )
                             drawCircle(
                                 brush = Brush.radialGradient(
-                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.09f else 0.18f) * g),
-                                    0.45f to primary.copy(alpha = (if (isDark) 0.08f else 0.05f) * g),
+                                    0.00f to Color.White.copy(alpha = (if (isDark) 0.16f else 0.24f) * g),
+                                    0.42f to primary.copy(alpha = (if (isDark) 0.15f else 0.08f) * g),
                                     1.00f to Color.Transparent,
                                     center = Offset(state.pointerX, state.pointerY),
                                     radius = sheenRadius,
                                 ),
                                 radius = sheenRadius,
                                 center = Offset(state.pointerX, state.pointerY),
+                            )
+                        }
+                        drawContent()
+                        // 顶层玻璃厚边与锐利倒角折射（仅沿着边缘与局部受光，不遮挡内容）
+                        if (bottomStripH > 1f) {
+                            drawRect(
+                                brush = bottomThickness,
+                                topLeft = Offset(0f, bottomStripTop),
+                                size = Size(size.width, bottomStripH),
                             )
                         }
                         drawRoundRect(
@@ -1655,7 +1827,7 @@ fun Modifier.luminous3dCard(
                                 bevelStartX = bandL,
                                 bevelEndX = bandR,
                                 bevelY = rimY,
-                                starCenter = if (showStarGlint) Offset.Zero else null,
+                                starCenter = null,
                             )
                         }
                         if (g > 0.01f) {
@@ -1716,19 +1888,19 @@ fun Modifier.luminous3dCard(
                     width = if (selected) 1.25.dp else 0.95.dp,
                     brush = Brush.linearGradient(
                         0.0f to if (isDark) {
-                            if (selected) lerp(Color.White, primary, 0.45f).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.14f)
+                            lerp(Color.White, primary, if (selected) 0.42f else 0.22f).copy(alpha = if (selected) 0.84f else 0.34f)
                         } else {
-                            if (selected) primary.copy(alpha = 0.72f) else lerp(hairline, primary, 0.12f)
+                            if (selected) primary.copy(alpha = 0.80f) else lerp(Color.White, primary, 0.20f).copy(alpha = 0.88f)
                         },
                         0.5f to if (isDark) {
-                            if (selected) primary.copy(alpha = 0.42f) else hairline.copy(alpha = 0.85f)
+                            if (selected) primary.copy(alpha = 0.50f) else hairline.copy(alpha = 0.85f)
                         } else {
-                            if (selected) primary.copy(alpha = 0.48f) else hairline
+                            if (selected) primary.copy(alpha = 0.50f) else hairline
                         },
                         1.0f to if (isDark) {
-                            if (selected) secondary.copy(alpha = 0.62f) else lerp(hairline, secondary, 0.24f)
+                            if (selected) secondary.copy(alpha = 0.76f) else lerp(hairline, secondary, 0.34f)
                         } else {
-                            if (selected) secondary.copy(alpha = 0.64f) else lerp(hairline, secondary, 0.16f)
+                            if (selected) secondary.copy(alpha = 0.74f) else lerp(Color(0xFFC5D0E0), secondary, 0.30f)
                         },
                     ),
                     shape = shape,
@@ -1738,17 +1910,47 @@ fun Modifier.luminous3dCard(
 }
 
 /**
- * 主画布顶部极轻中性受光氛围（深色模式下保留极微弱顶部受光，浅色模式保持纯净无偏色底色）。
+ * 主画布静态光学氛围底光（零空闲动画功耗）：
+ * 为全软件通透玻璃卡片提供可折射的极淡天光与低饱和对角环境光晕，深浅双主题均清润克制不抢视线。
  */
 fun Modifier.desktopCanvasAtmosphere(): Modifier = composed {
-    if (!AppleColors.isDark) return@composed this
-    this.drawBehind {
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.0f to Color.White.copy(alpha = 0.01f),
-                0.16f to Color.Transparent,
-            ),
+    val isDark = AppleColors.isDark
+    val accent = AppleColors.Accent
+    this.drawWithCache {
+        val topWash = if (isDark) {
+            Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = 0.022f),
+                0.24f to Color.Transparent,
+            )
+        } else {
+            Brush.verticalGradient(
+                0.0f to Color.White.copy(alpha = 0.55f),
+                0.30f to Color.Transparent,
+            )
+        }
+        val c1 = if (isDark) Offset(size.width * 0.88f, size.height * 0.06f) else Offset(size.width * 0.86f, size.height * 0.08f)
+        val r1 = maxOf(size.width * (if (isDark) 0.46f else 0.48f), if (isDark) 340f else 360f)
+        val orb1 = Brush.radialGradient(
+            0.0f to accent.copy(alpha = if (isDark) 0.048f else 0.062f),
+            0.55f to accent.copy(alpha = if (isDark) 0.015f else 0.018f),
+            1.0f to Color.Transparent,
+            center = c1,
+            radius = r1,
         )
+        val c2 = if (isDark) Offset(size.width * 0.14f, size.height * 0.88f) else Offset(size.width * 0.12f, size.height * 0.86f)
+        val r2 = maxOf(size.width * (if (isDark) 0.42f else 0.44f), if (isDark) 300f else 320f)
+        val orb2 = Brush.radialGradient(
+            0.0f to (if (isDark) Color(0xFF3B82F6).copy(alpha = 0.036f) else Color(0xFF60A5FA).copy(alpha = 0.055f)),
+            (if (isDark) 0.6f else 0.58f) to Color.Transparent,
+            1.0f to Color.Transparent,
+            center = c2,
+            radius = r2,
+        )
+        onDrawBehind {
+            drawRect(brush = topWash)
+            drawCircle(brush = orb1, radius = r1, center = c1)
+            drawCircle(brush = orb2, radius = r2, center = c2)
+        }
     }
 }
 
@@ -1881,25 +2083,27 @@ private fun AppleContextMenuRow(
     val interaction = remember(item.label) { MutableInteractionSource() }
     val hovered by interaction.collectIsHoveredAsState()
     val tint = if (danger) AppleColors.SystemRed else null
-    val bg = animateHoverWash(
-        hovered = hovered,
-        tint = tint,
-        lightAlpha = 0.06f,
-        darkAlpha = 0.085f,
-        tintAlpha = 0.12f,
-    )
     val ink = when {
         danger && hovered -> AppleColors.DangerText
         danger -> AppleColors.DangerText.copy(alpha = 0.88f)
         else -> AppleColors.LabelPrimary
     }
+    val rowShape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(31.dp)
             .desktopPressScale(interaction, targetScale = 0.98f)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
+            .clip(rowShape)
+            .cursorRevealGlass(
+                shape = rowShape,
+                tintColor = tint,
+                fillPeakAlpha = if (AppleColors.isDark) (if (danger) 0.16f else 0.11f) else (if (danger) 0.10f else 0.062f),
+                borderPeakAlpha = if (AppleColors.isDark) (if (danger) 0.58f else 0.48f) else (if (danger) 0.44f else 0.34f),
+                minRadiusDp = 44.dp,
+                maxRadiusDp = 92.dp,
+                radiusFactor = 0.44f,
+            )
             .hoverable(interaction)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(interactionSource = interaction, indication = null, onClick = onInvoke)
@@ -2040,20 +2244,13 @@ private fun DesktopActionButtonFrame(
 
     val bg: Color
     val borderColor: Color?
+    val useCursorReveal: Boolean
     when {
         ghost -> {
-            bg = if (ghostHoverWash) {
-                animateHoverWash(
-                    hovered = enabled && hovered,
-                    tint = if (danger) AppleColors.SystemRed else null,
-                    lightAlpha = 0.06f,
-                    darkAlpha = 0.09f,
-                    tintAlpha = 0.12f,
-                )
-            } else {
-                Color.Transparent
-            }
+            // 默认 ghost 保持 100% 纯透明贴合艺术渐变背景；hoverWash=true 时使用局部追光而非整框铺灰
+            bg = Color.Transparent
             borderColor = null
+            useCursorReveal = ghostHoverWash
         }
         tonal -> {
             val tonalBase = when {
@@ -2061,42 +2258,27 @@ private fun DesktopActionButtonFrame(
                 isDark -> Color.White
                 else -> Color.Black
             }
-            val tonalTargetAlpha = when {
+            val tonalRestingAlpha = when {
                 !enabled -> if (danger) 0.06f else if (isDark) 0.045f else 0.03f
-                hovered && danger -> 0.18f
                 danger -> 0.11f
-                hovered && isDark -> 0.14f
                 isDark -> 0.085f
-                hovered -> 0.095f
                 else -> 0.055f
             }
-            val tonalAlpha by animateFloatAsState(
-                targetValue = tonalTargetAlpha,
-                animationSpec = AppMotion.quickTween(),
-                label = "tonal_btn_alpha",
-            )
-            bg = tonalBase.copy(alpha = tonalAlpha)
+            bg = tonalBase.copy(alpha = tonalRestingAlpha)
             borderColor = null
+            useCursorReveal = true
         }
         else -> {
             val restingSecondaryBg = AppleColors.CardBackground
-            val dangerHoverBg = lerp(AppleColors.CardHover, AppleColors.SystemRed, if (isDark) 0.14f else 0.07f)
-            val hoveredSecondaryBg = if (danger) dangerHoverBg else AppleColors.CardHover
             val animatedBg by animateColorAsState(
-                targetValue = when {
-                    !enabled -> restingSecondaryBg.copy(alpha = 0.5f)
-                    hovered -> hoveredSecondaryBg
-                    else -> restingSecondaryBg
-                },
+                targetValue = if (!enabled) restingSecondaryBg.copy(alpha = 0.5f) else restingSecondaryBg,
                 animationSpec = AppMotion.quickTween(),
                 label = "secondary_btn_bg",
             )
             val animatedBorder by animateColorAsState(
                 targetValue = when {
                     !enabled -> AppleColors.HairlineBorder.copy(alpha = 0.5f)
-                    hovered && danger -> AppleColors.SystemRed.copy(alpha = 0.58f)
                     danger -> AppleColors.SystemRed.copy(alpha = 0.36f)
-                    hovered -> AppleColors.HairlineBorderLight
                     else -> AppleColors.HairlineBorder
                 },
                 animationSpec = AppMotion.quickTween(),
@@ -2104,6 +2286,7 @@ private fun DesktopActionButtonFrame(
             )
             bg = animatedBg
             borderColor = animatedBorder
+            useCursorReveal = true
         }
     }
 
@@ -2134,6 +2317,32 @@ private fun DesktopActionButtonFrame(
             )
             .clip(shape)
             .background(bg)
+            .then(
+                if (useCursorReveal) {
+                    Modifier.cursorRevealGlass(
+                        shape = shape,
+                        enabled = enabled,
+                        tintColor = if (danger) AppleColors.SystemRed else null,
+                        surfaceColorOverride = if (tonal && !danger && !isDark) Color.Black else null,
+                        fillPeakAlpha = when {
+                            tonal && danger -> if (isDark) 0.16f else 0.11f
+                            tonal && !isDark -> 0.085f
+                            ghost -> if (isDark) 0.12f else 0.068f
+                            else -> if (isDark) 0.105f else 0.056f
+                        },
+                        borderPeakAlpha = when {
+                            danger -> if (isDark) 0.62f else 0.48f
+                            tonal -> if (isDark) 0.46f else 0.30f
+                            else -> if (isDark) 0.56f else 0.42f
+                        },
+                        minRadiusDp = 46.dp,
+                        maxRadiusDp = 84.dp,
+                        radiusFactor = 0.62f,
+                    )
+                } else {
+                    Modifier
+                },
+            )
             .keyboardFocusRing(focused, shape)
             .then(if (borderColor != null) Modifier.border(0.8.dp, borderColor, shape) else Modifier)
             .pointerHoverIcon(if (enabled) PointerIcon.Hand else PointerIcon.Default)

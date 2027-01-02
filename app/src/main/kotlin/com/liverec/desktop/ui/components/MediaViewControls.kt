@@ -116,12 +116,13 @@ internal fun CompactViewSelector(mode: MediaViewMode, onChange: (MediaViewMode) 
                                     dockScaleCap = 1.14f,
                                 )
                                 .clip(shape)
-                                .background(
-                                    animateHoverWash(
-                                        hovered = hovered && !active,
-                                        lightAlpha = 0.04f,
-                                        darkAlpha = 0.06f,
-                                    ),
+                                .cursorRevealGlass(
+                                    shape = shape,
+                                    enabled = !active,
+                                    fillPeakAlpha = if (AppleColors.isDark) 0.12f else 0.07f,
+                                    borderPeakAlpha = if (AppleColors.isDark) 0.50f else 0.38f,
+                                    minRadiusDp = 28.dp,
+                                    maxRadiusDp = 42.dp,
                                 )
                                 .keyboardFocusRing(focused, shape)
                                 .pointerHoverIcon(PointerIcon.Hand)
@@ -361,26 +362,7 @@ internal fun MediaListItem(
     val ls = LocalAppStrings.current.library
     val isDark = AppleColors.isDark
     val interaction = remember { MutableInteractionSource() }
-    val hovered by interaction.collectIsHoveredAsState()
     val activeSelected = selectionMode && selected
-    val bg by animateColorAsState(
-        targetValue = when {
-            activeSelected -> AppleColors.AccentSoft.copy(alpha = if (isDark) 0.58f else 0.78f)
-            hovered -> AppleColors.CardHover
-            else -> AppleColors.CardBackground
-        },
-        animationSpec = AppMotion.quickTween(),
-        label = "media_list_item_bg",
-    )
-    val border by animateColorAsState(
-        targetValue = when {
-            activeSelected -> AppleColors.Accent.copy(alpha = 0.68f)
-            hovered -> AppleColors.HairlineBorderLight
-            else -> AppleColors.HairlineBorder
-        },
-        animationSpec = AppMotion.quickTween(),
-        label = "media_list_item_border",
-    )
     val effectiveOnClick = if (selectionMode && onToggleSelect != null) onToggleSelect else onActivate
 
     Row(
@@ -391,10 +373,10 @@ internal fun MediaListItem(
                 shape = AppDimens.RadiusCard,
                 accentColor = AppleColors.Accent,
                 selected = activeSelected,
-                maxTiltX = 2.2f,
-                maxTiltY = 2.6f,
-                liftDp = 2.dp,
-                scaleBoost = 0.006f,
+                maxTiltX = 3.4f,
+                maxTiltY = 4.2f,
+                liftDp = 2.6.dp,
+                scaleBoost = 0.01f,
                 showStarGlint = false,
                 idleBreathEnabled = false,
                 ambientSeed = title,

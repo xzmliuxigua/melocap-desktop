@@ -23,14 +23,17 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -350,15 +353,13 @@ fun DockScope(
     state: DockContainerState = rememberDockContainerState(preset),
     content: @Composable (DockContainerState) -> Unit,
 ) {
-    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val hasRealWindow = LocalWindowDragScope.current != null
+    val windowFocused = !hasRealWindow || LocalWindowInfo.current.isWindowFocused
     val isResizing = LocalIsWindowResizing.current
     val isDragging = LocalIsWindowDragging.current
     val motionAllowed = rememberRecordingPulseAllowed()
-    var wasWindowFocused by remember { mutableStateOf(windowFocused) }
     LaunchedEffect(windowFocused, isResizing, isDragging, motionAllowed) {
-        val lostFocus = wasWindowFocused && !windowFocused
-        wasWindowFocused = windowFocused
-        if (lostFocus || isResizing || isDragging || !motionAllowed) {
+        if (!windowFocused || isResizing || isDragging || !motionAllowed) {
             state.clearPointer()
         }
     }
@@ -374,10 +375,12 @@ fun Modifier.dockPointerTrack(
     state: DockContainerState,
     enabled: Boolean = true,
 ): Modifier = composed {
+    val hasRealWindow = LocalWindowDragScope.current != null
+    val windowFocused = !hasRealWindow || LocalWindowInfo.current.isWindowFocused
     val isResizing = LocalIsWindowResizing.current
     val isDragging = LocalIsWindowDragging.current
     val motionAllowed = rememberRecordingPulseAllowed()
-    val active = enabled && motionAllowed && !isResizing && !isDragging
+    val active = enabled && motionAllowed && !isResizing && !isDragging && windowFocused
 
     this
         .onGloballyPositioned { coords ->
@@ -408,8 +411,9 @@ fun Modifier.dockPointerTrack(
 }
 
 /**
- * 液态跟手悬停柔光底片：光标在侧边栏或顶部标签条上连续滑过时，
- * 柔和的半透明圆角胶囊顺滑追随指针在各项之间流动，彻底取代生硬的逐格瞬亮。
+ * 连续液态玻璃近距追光（Fluent Reveal / Apple Liquid Glass）：
+ * - 彻底取消整格实心铺灰胶囊，改为追踪实时光标坐标的柔和局部径向光斑 + 邻近边框高光；
+ * - 光标移过某一项的边缘时，相邻项靠近鼠标的那一段边框也会柔和受光，像光线洒在磨砂玻璃上一样连贯自然。
  */
 fun Modifier.drawDockHoverPill(
     state: DockContainerState,
@@ -417,21 +421,28 @@ fun Modifier.drawDockHoverPill(
     fillColor: Color? = null,
     strokeColor: Color? = null,
     suppressedKey: Any? = null,
-    suppressedAlphaMultiplier: Float = 0.35f,
+    suppressedAlphaMultiplier: Float = 0.42f,
     insetHorizontal: Dp = 0.dp,
     insetVertical: Dp = 0.dp,
 ): Modifier = composed {
     val isDark = AppleColors.isDark
+    val accent = AppleColors.Accent
     val isResizing = LocalIsWindowResizing.current
     val motionAllowed = rememberRecordingPulseAllowed()
-    val resolvedFill = fillColor ?: if (isDark) Color.White.copy(alpha = 0.068f) else Color.Black.copy(alpha = 0.044f)
-    val resolvedStroke = strokeColor ?: if (isDark) Color.White.copy(alpha = 0.075f) else Color.Black.copy(alpha = 0.045f)
+    val resolvedFill = fillColor ?: if (isDark) {
+        lerp(Color.White, accent, 0.22f).copy(alpha = 0.135f)
+    } else {
+        lerp(Color(0xFF334155), accent, 0.56f).copy(alpha = 0.082f)
+    }
+    val resolvedStroke = strokeColor ?: if (isDark) {
+        lerp(Color.White, accent, 0.36f).copy(alpha = 0.52f)
+    } else {
+        lerp(Color(0xFF475569), accent, 0.58f).copy(alpha = 0.38f)
+    }
 
-    val pillX = remember { Animatable(0f) }
-    val pillY = remember { Animatable(0f) }
-    val pillW = remember { Animatable(0f) }
-    val pillH = remember { Animatable(0f) }
-    val pillAlpha = remember { Animatable(0f) }
+    val lightX = remember { Animatable(0f) }
+    val lightY = remember { Animatable(0f) }
+    val lightAlpha = remember { Animatable(0f) }
     var initialized by remember { mutableStateOf(false) }
 
     val suppressedState = remember { mutableStateOf(suppressedKey) }
@@ -439,83 +450,137 @@ fun Modifier.drawDockHoverPill(
 
     LaunchedEffect(state, isResizing, motionAllowed) {
         if (isResizing) {
-            pillAlpha.snapTo(0f)
+            lightAlpha.snapTo(0f)
             return@LaunchedEffect
         }
         var alphaJob: Job? = null
-        var rectJob: Job? = null
-        snapshotFlow { state.findHoveredItemLocalRect() to suppressedState.value }.collect { (hit, currentSuppressed) ->
-            if (hit == null) {
+        var posJob: Job? = null
+        var lastTargetAlpha = 0f
+        snapshotFlow {
+            val ptr = state.pointerInRoot
+            val localPtr = ptr?.let { it - state.containerOriginInRoot }
+            localPtr to state.findHoveredItemLocalRect()?.first
+        }.collect { (localPtr, hoveredKey) ->
+            if (localPtr == null || !localPtr.x.isFinite() || !localPtr.y.isFinite()) {
+                lastTargetAlpha = 0f
                 alphaJob?.cancel()
                 alphaJob = launch {
                     if (motionAllowed) {
-                        pillAlpha.animateTo(0f, tween(150, easing = AppMotion.EaseOutFluid))
+                        lightAlpha.animateTo(0f, tween(200, easing = AppMotion.EaseOutFluid))
                     } else {
-                        pillAlpha.snapTo(0f)
+                        lightAlpha.snapTo(0f)
                     }
                 }
             } else {
-                val (key, rect) = hit
-                val targetAlpha = if (currentSuppressed != null && currentSuppressed == key) {
-                    suppressedAlphaMultiplier
-                } else {
-                    1f
+                val suppressedNow = suppressedState.value
+                val targetAlpha = when {
+                    suppressedNow != null && suppressedNow == hoveredKey ->
+                        suppressedAlphaMultiplier.coerceIn(0.28f, 0.72f)
+                    hoveredKey == null && lastTargetAlpha > 0f ->
+                        // 光标划过相邻项之间的几像素缝隙时沿用上次亮度，避免在选中项边缘瞬间闪跳
+                        lastTargetAlpha
+                    else -> 1f
                 }
-                val wasHidden = !initialized || pillAlpha.value < 0.03f
+                val wasHidden = !initialized || lightAlpha.value < 0.02f
+                val alphaChanged = kotlin.math.abs(targetAlpha - lastTargetAlpha) > 0.001f
+                lastTargetAlpha = targetAlpha
                 if (wasHidden || !motionAllowed) {
                     initialized = true
-                    rectJob?.cancel()
+                    posJob?.cancel()
+                    lightX.snapTo(localPtr.x)
+                    lightY.snapTo(localPtr.y)
                     alphaJob?.cancel()
-                    pillX.snapTo(rect.left)
-                    pillY.snapTo(rect.top)
-                    pillW.snapTo(rect.width)
-                    pillH.snapTo(rect.height)
                     alphaJob = launch {
                         if (motionAllowed) {
-                            pillAlpha.animateTo(targetAlpha, tween(140, easing = AppMotion.EaseOutFluid))
+                            lightAlpha.animateTo(targetAlpha, CursorRevealEnterSpring)
                         } else {
-                            pillAlpha.snapTo(targetAlpha)
+                            lightAlpha.snapTo(targetAlpha)
                         }
                     }
                 } else {
-                    rectJob?.cancel()
-                    rectJob = launch {
-                        launch { pillX.animateTo(rect.left, AppMotion.DockHoverPillSpring) }
-                        launch { pillY.animateTo(rect.top, AppMotion.DockHoverPillSpring) }
-                        launch { pillW.animateTo(rect.width, AppMotion.DockHoverPillSpring) }
-                        launch { pillH.animateTo(rect.height, AppMotion.DockHoverPillSpring) }
+                    posJob?.cancel()
+                    posJob = launch {
+                        launch { lightX.animateTo(localPtr.x, AppMotion.DockHoverPillSpring) }
+                        launch { lightY.animateTo(localPtr.y, AppMotion.DockHoverPillSpring) }
                     }
-                    alphaJob?.cancel()
-                    alphaJob = launch {
-                        pillAlpha.animateTo(targetAlpha, tween(130, easing = AppMotion.EaseOutFluid))
+                    if (alphaChanged) {
+                        alphaJob?.cancel()
+                        alphaJob = launch {
+                            lightAlpha.animateTo(targetAlpha, tween(140, easing = AppMotion.EaseOutFluid))
+                        }
                     }
                 }
             }
         }
     }
 
-    this.drawBehind {
-        val alpha = pillAlpha.value
-        val w = pillW.value - insetHorizontal.toPx() * 2f
-        val h = pillH.value - insetVertical.toPx() * 2f
-        if (alpha <= 0.005f || w <= 1f || h <= 1f) return@drawBehind
-        val x = pillX.value + insetHorizontal.toPx()
-        val y = pillY.value + insetVertical.toPx()
-        val r = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-        drawRoundRect(
-            color = resolvedFill.copy(alpha = resolvedFill.alpha * alpha),
-            topLeft = Offset(x, y),
-            size = Size(w, h),
-            cornerRadius = r,
-        )
-        if (resolvedStroke.alpha > 0f) {
-            drawRoundRect(
-                color = resolvedStroke.copy(alpha = resolvedStroke.alpha * alpha),
-                topLeft = Offset(x, y),
-                size = Size(w, h),
-                cornerRadius = r,
-                style = Stroke(width = 0.65.dp.toPx()),
+    this.drawWithCache {
+        val spotRadius = (if (isDark) 82.dp else 76.dp).toPx()
+        val rimRadius = (if (isDark) 96.dp else 90.dp).toPx()
+        val insetH = insetHorizontal.toPx()
+        val insetV = insetVertical.toPx()
+        val cornerPx = cornerRadius.toPx()
+        val borderStrokePx = 0.95.dp.toPx()
+        val borderInset = borderStrokePx * 0.5f
+        val innerCorner = (cornerPx - borderInset).coerceAtLeast(0f)
+        val rr = CornerRadius(cornerPx, cornerPx)
+        val innerRr = CornerRadius(innerCorner, innerCorner)
+        val strokePeakColor = if (isDark) Color.White else lerp(Color.White, resolvedStroke, 0.54f)
+        val strokePeakAlpha = (resolvedStroke.alpha * 1.1f).coerceAtMost(0.9f)
+        val strokeStyle = Stroke(width = borderStrokePx)
+        val reachLimitSq = (rimRadius + 4.dp.toPx()).let { it * it }
+
+        onDrawBehind {
+            val alpha = lightAlpha.value
+            if (alpha <= 0.004f) return@onDrawBehind
+            val origin = state.containerOriginInRoot
+            val center = Offset(lightX.value, lightY.value)
+
+            val fillBrush = Brush.radialGradient(
+                0.00f to resolvedFill.copy(alpha = resolvedFill.alpha * alpha),
+                0.48f to resolvedFill.copy(alpha = resolvedFill.alpha * 0.36f * alpha),
+                1.00f to Color.Transparent,
+                center = center,
+                radius = spotRadius,
             )
+            val strokeBrush = Brush.radialGradient(
+                0.00f to strokePeakColor.copy(alpha = strokePeakAlpha * alpha),
+                0.38f to resolvedStroke.copy(alpha = resolvedStroke.alpha * alpha),
+                0.72f to resolvedStroke.copy(alpha = resolvedStroke.alpha * 0.34f * alpha),
+                1.00f to Color.Transparent,
+                center = center,
+                radius = rimRadius,
+            )
+
+            for ((_, entry) in state.items) {
+                val r = entry.rootRect
+                if (r.width <= 0.5f || r.height <= 0.5f) continue
+                val lx = r.left - origin.x + insetH
+                val ly = r.top - origin.y + insetV
+                val lw = (r.width - insetH * 2f).coerceAtLeast(0f)
+                val lh = (r.height - insetV * 2f).coerceAtLeast(0f)
+                if (lw <= 1f || lh <= 1f) continue
+                // 快速剔除远离光斑半径的子项，仅对鼠标附近的项与相邻边绘制局部玻璃受光
+                val nearX = center.x.coerceIn(lx, lx + lw)
+                val nearY = center.y.coerceIn(ly, ly + lh)
+                val dx = center.x - nearX
+                val dy = center.y - nearY
+                if (dx * dx + dy * dy > reachLimitSq) continue
+
+                drawRoundRect(
+                    brush = fillBrush,
+                    topLeft = Offset(lx, ly),
+                    size = Size(lw, lh),
+                    cornerRadius = rr,
+                )
+                drawRoundRect(
+                    brush = strokeBrush,
+                    topLeft = Offset(lx + borderInset, ly + borderInset),
+                    size = Size((lw - borderStrokePx).coerceAtLeast(1f), (lh - borderStrokePx).coerceAtLeast(1f)),
+                    cornerRadius = innerRr,
+                    style = strokeStyle,
+                )
+            }
         }
     }
 }
